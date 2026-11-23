@@ -1,0 +1,8 @@
+/* Sanitized legacy Production Repo theme overrides for ds-extract evaluation */
+:root {
+  --brand-primary: #2563eb;
+  --brand-surface: #ffffff;
+  --brand-canvas: #f8fafc;
+  --brand-border: #e2e8f0;
+  --brand-radius-md: 6px;
+}
