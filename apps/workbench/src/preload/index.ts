@@ -44,6 +44,10 @@ const palladioApi: PalladioDesktopApi = {
     captureRoute: (input) => ipcRenderer.invoke("palladio:runtime:captureRoute", input),
   },
   canvas: {
+    load: (projectId, draftId) => ipcRenderer.invoke("palladio:canvas:load", projectId, draftId),
+    save: (input) => ipcRenderer.invoke("palladio:canvas:save", input),
+    listScenes: (projectId, draftId) =>
+      ipcRenderer.invoke("palladio:canvas:listScenes", projectId, draftId),
     getInspectorOverlayScript: (selectionEnabled) =>
       ipcRenderer.invoke("palladio:canvas:getOverlayScript", selectionEnabled),
     resolveElement: (input) => ipcRenderer.invoke("palladio:canvas:resolveElement", input),
@@ -97,6 +101,8 @@ const palladioApi: PalladioDesktopApi = {
     ensureSession: (input) => ipcRenderer.invoke("palladio:acp:ensureSession", input),
     getSession: (projectId, draftId) =>
       ipcRenderer.invoke("palladio:acp:getSession", projectId, draftId),
+    setConfigOption: (projectId, draftId, configId, value) =>
+      ipcRenderer.invoke("palladio:acp:setConfigOption", projectId, draftId, configId, value),
     sendPrompt: (userText, context) =>
       ipcRenderer.invoke("palladio:acp:sendPrompt", userText, context),
     resolvePermission: (projectId, draftId, requestId, decision) =>

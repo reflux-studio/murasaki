@@ -1,30 +1,26 @@
 import {
   AlertCircleIcon,
+  ArrowLeftIcon,
   BookOpenIcon,
-  BotIcon,
   BoxIcon,
   CheckCircle2Icon,
+  CheckIcon,
+  ChevronsUpDownIcon,
   GitBranchIcon,
-  GitCompareIcon,
-  LayersIcon,
-  PlayIcon,
+  PanelLeftIcon,
   PlusIcon,
-  RefreshCwIcon,
-  ServerIcon,
+  SearchIcon,
   SettingsIcon,
-  ShieldCheckIcon,
-  SquareIcon,
-  TerminalIcon,
+  TagIcon,
   Trash2Icon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AcpSidebar } from "@/components/AcpSidebar";
+import { CommandPalette } from "@/components/CommandPalette";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
+import { SettingsModal } from "@/components/SettingsModal";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
@@ -33,11 +29,17 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   Select,
   SelectContent,
@@ -46,8 +48,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Separator } from "@/components/ui/separator";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import {
@@ -58,14 +58,11 @@ import {
 import { CanvasPreviewView } from "@/views/CanvasPreviewView";
 import { DesignSystemView } from "@/views/DesignSystemView";
 import { ReviewDiffView } from "@/views/ReviewDiffView";
-import { SettingsView } from "@/views/SettingsView";
+import { StudioHomeView } from "@/views/StudioHomeView";
 import type { UiLibraryPreset } from "../../shared/ipc-types";
-
-const WORKING_TREE_VALUE = "__working__";
 
 export function App() {
   const {
-    initialized,
     busy,
     errorMessage,
     statusBanner,
@@ -80,23 +77,22 @@ export function App() {
     drafts,
     activeDraftId,
     servers,
-    auditReport,
     settings,
+    systemInfo,
     clearMessages,
     setActiveTab,
     setSidebarOpen,
+    setSettingsOpen,
+    setCommandPaletteOpen,
     bootstrapAll,
     refreshDesignSystem,
-    refreshProjectAndDrafts,
+    openProjectWorkspace,
     initDesignSystem,
     releaseDesignSystem,
     initProject,
     createDraft,
     switchDraft,
     discardDraft,
-    startServer,
-    stopServer,
-    runBaselineAudit,
     handleAcpEvent,
   } = useWorkbenchStore();
 
@@ -123,10 +119,6 @@ export function App() {
   const [newDraftId, setNewDraftId] = useState("req-11");
   const [newDraftTitle, setNewDraftTitle] = useState("Requirement 11 Drawer Flow");
 
-  const [logsDrawerOpen, setLogsDrawerOpen] = useState(false);
-  const [serverLogs, setServerLogs] = useState("");
-  const [activeLogKey, setActiveLogKey] = useState("");
-
   useEffect(() => {
     void bootstrapAll();
     const unsub = window.palladio.acp.onEvent((ev) => {
@@ -149,6 +141,77 @@ export function App() {
       mq.removeEventListener("change", listener);
     };
   }, [settings.theme]);
+
+  // Global Studio Keyboard Shortcuts (⌘K, ⌘,, ⌘\, ⌘J, 1/2/3)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCommandPaletteOpen(!useWorkbenchStore.getState().commandPaletteOpen);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === ",") {
+        e.preventDefault();
+        setSettingsOpen(!useWorkbenchStore.getState().settingsOpen);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && (e.key === "\\" || e.key.toLowerCase() === "j")) {
+        e.preventDefault();
+        setSidebarOpen(!useWorkbenchStore.getState().sidebarOpen);
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
+      ) {
+        return;
+      }
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        e.key.toLowerCase() === "z" &&
+        useWorkbenchStore.getState().activeTab === "canvas"
+      ) {
+        e.preventDefault();
+        if (e.shiftKey) {
+          void useWorkbenchStore.getState().redoCanvas();
+        } else {
+          void useWorkbenchStore.getState().undoCanvas();
+        }
+        return;
+      }
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        e.key.toLowerCase() === "y" &&
+        useWorkbenchStore.getState().activeTab === "canvas"
+      ) {
+        e.preventDefault();
+        void useWorkbenchStore.getState().redoCanvas();
+        return;
+      }
+      if (
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        useWorkbenchStore.getState().activeTab !== "home"
+      ) {
+        if (e.key === "1") setActiveTab("canvas");
+        else if (e.key === "2") setActiveTab("design-system");
+        else if (e.key === "3") setActiveTab("review");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [setCommandPaletteOpen, setSettingsOpen, setSidebarOpen, setActiveTab]);
+
+  useEffect(() => {
+    if (!statusBanner || errorMessage) return;
+    const timer = window.setTimeout(() => {
+      clearMessages();
+    }, 3600);
+    return () => window.clearTimeout(timer);
+  }, [statusBanner, errorMessage, clearMessages]);
 
   useEffect(() => {
     if (newDsOpen) {
@@ -191,728 +254,615 @@ export function App() {
     selectedModalDs && selectedModalDs.currentVersion === null && newProjDsReleases.length === 0,
   );
 
-  const currentServer = servers.find(
-    (s) => s.alive && s.projectId === selectedProjectId && s.draftId === (activeDraftId ?? null),
-  );
-
-  const openLogsFor = async (key: string) => {
-    const content = await window.palladio.runtime.readLogs({ key, tailLines: 60 });
-    setActiveLogKey(key);
-    setServerLogs(content || "(No log output yet)");
-    setLogsDrawerOpen(true);
-  };
+  const activeProject = projects.find((p) => p.id === selectedProjectId);
+  const activeDs = designSystems.find((d) => d.id === selectedDsId);
+  const liveCount = servers.filter((s) => s.alive).length;
+  const isMac =
+    systemInfo?.platform === "darwin" || navigator.platform.toLowerCase().includes("mac");
+  const isHome = activeTab === "home";
 
   return (
     <TooltipProvider>
       <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
-        {/* Top Bar powered by official shadcn Tabs & Buttons */}
-        <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b bg-card px-4">
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="flex shrink-0 items-center gap-2">
-              <div className="flex size-7 items-center justify-center rounded-md bg-foreground text-xs font-bold text-background">
-                P
+        {/* Integrated 44px Studio Top Bar (macOS hiddenInset drag region) */}
+        <header
+          className={cn(
+            "app-drag-region relative flex h-11 shrink-0 items-center justify-between gap-3 border-b bg-card pr-3",
+            isMac ? "pl-[92px]" : "pl-3",
+          )}
+        >
+          {/* Left: Home / Workspace Breadcrumb */}
+          <div className="app-no-drag flex min-w-0 items-center gap-1.5">
+            {isHome ? (
+              <div className="flex items-center gap-2 text-[13px]">
+                <span className="flex size-5 items-center justify-center rounded-[5px] bg-foreground font-mono text-[11px] font-semibold text-background">
+                  P
+                </span>
+                <span className="font-semibold tracking-tight text-foreground">Palladio</span>
+                <span className="text-muted-foreground/45">/</span>
+                <span className="text-muted-foreground">Workspace</span>
               </div>
-              <div className="flex items-baseline gap-1.5">
-                <span className="text-sm font-semibold tracking-tight">Palladio</span>
-                <span className="font-mono text-[10px] text-muted-foreground">WORKBENCH</span>
-              </div>
-            </div>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setSidebarOpen(!sidebarOpen)}
+                  title={sidebarOpen ? "Hide Agent panel (⌘\\)" : "Show Agent panel (⌘\\)"}
+                  aria-pressed={sidebarOpen}
+                  className={cn(
+                    "flex size-7 items-center justify-center rounded-md transition-colors",
+                    sidebarOpen
+                      ? "bg-accent text-foreground"
+                      : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+                  )}
+                >
+                  <PanelLeftIcon className="size-3.5" />
+                </button>
 
-            <Tabs
-              value={activeTab === "settings" ? "" : activeTab}
-              onValueChange={(value) => {
-                if (value) setActiveTab(value as WorkbenchTab);
-              }}
-            >
-              <TabsList>
-                <TabsTrigger value="canvas">
-                  <LayersIcon data-icon="inline-start" /> Canvas
-                </TabsTrigger>
-                <TabsTrigger value="design-system">
-                  <BookOpenIcon data-icon="inline-start" /> Design System
-                </TabsTrigger>
-                <TabsTrigger value="review">
-                  <GitCompareIcon data-icon="inline-start" /> Review & Diff
-                </TabsTrigger>
-              </TabsList>
-            </Tabs>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("home")}
+                  title="Back to Studio Home"
+                  className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                >
+                  <ArrowLeftIcon className="size-3.5" />
+                </button>
+
+                {activeTab === "design-system" ? (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        className="flex h-7 max-w-64 items-center gap-1.5 rounded-md px-2 text-[13px] transition-colors hover:bg-accent"
+                      >
+                        <BookOpenIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                        <span className="truncate font-medium text-foreground">
+                          {activeDs?.name ?? "Design System"}
+                        </span>
+                        <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                          {selectedDsVersion ? `v${selectedDsVersion}` : "working"}
+                        </span>
+                        <ChevronsUpDownIcon className="size-3 shrink-0 text-muted-foreground" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start" className="w-60">
+                      <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
+                        Design Systems
+                      </DropdownMenuLabel>
+                      {designSystems.map((ds) => (
+                        <DropdownMenuItem
+                          key={ds.id}
+                          onClick={() => void refreshDesignSystem(ds.id, undefined)}
+                          className="justify-between"
+                        >
+                          <span className="truncate">{ds.name}</span>
+                          {ds.id === selectedDsId && <CheckIcon className="size-3.5" />}
+                        </DropdownMenuItem>
+                      ))}
+                      {selectedDsId && (
+                        <>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
+                            Version snapshot
+                          </DropdownMenuLabel>
+                          <DropdownMenuItem
+                            onClick={() => void refreshDesignSystem(selectedDsId, undefined)}
+                            className="justify-between"
+                          >
+                            <span>Working tree (latest)</span>
+                            {!selectedDsVersion && <CheckIcon className="size-3.5" />}
+                          </DropdownMenuItem>
+                          {dsVersions.map((v) => (
+                            <DropdownMenuItem
+                              key={v.tag}
+                              onClick={() => void refreshDesignSystem(selectedDsId, v.version)}
+                              className="justify-between font-mono text-xs"
+                            >
+                              <span>{v.tag}</span>
+                              {selectedDsVersion === v.version && (
+                                <CheckIcon className="size-3.5" />
+                              )}
+                            </DropdownMenuItem>
+                          ))}
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            onSelect={() => requestAnimationFrame(() => setReleaseOpen(true))}
+                          >
+                            <TagIcon className="size-3.5" />
+                            Release SemVer tag…
+                          </DropdownMenuItem>
+                        </>
+                      )}
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        onSelect={() => requestAnimationFrame(() => setNewDsOpen(true))}
+                      >
+                        <PlusIcon className="size-3.5" />
+                        New Design System…
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                ) : (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        className="flex h-7 max-w-72 items-center gap-1.5 rounded-md px-2 text-[13px] transition-colors hover:bg-accent"
+                      >
+                        <BoxIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                        <span className="truncate font-medium text-foreground">
+                          {activeProject?.name ?? "No Project"}
+                        </span>
+                        <span className="text-muted-foreground/45">/</span>
+                        <span className="truncate font-mono text-xs text-muted-foreground">
+                          {activeDraftId ?? "main"}
+                        </span>
+                        <ChevronsUpDownIcon className="size-3 shrink-0 text-muted-foreground" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start" className="w-64">
+                      <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
+                        Projects
+                      </DropdownMenuLabel>
+                      {projects.map((p) => (
+                        <DropdownMenuItem
+                          key={p.id}
+                          onClick={() => void openProjectWorkspace(p.id)}
+                          className="justify-between"
+                        >
+                          <span className="truncate">{p.name}</span>
+                          {p.id === selectedProjectId && <CheckIcon className="size-3.5" />}
+                        </DropdownMenuItem>
+                      ))}
+                      <DropdownMenuItem
+                        onSelect={() => requestAnimationFrame(() => setNewProjOpen(true))}
+                      >
+                        <PlusIcon className="size-3.5" />
+                        New Project…
+                      </DropdownMenuItem>
+
+                      {selectedProjectId && (
+                        <>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
+                            Isolated Drafts ({drafts.length})
+                          </DropdownMenuLabel>
+                          {drafts.map((d) => (
+                            <DropdownMenuItem
+                              key={d.id}
+                              onClick={() => void switchDraft(d.id)}
+                              className="justify-between"
+                            >
+                              <span className="flex min-w-0 items-center gap-1.5 truncate font-mono text-xs">
+                                <GitBranchIcon className="size-3 shrink-0 text-muted-foreground" />
+                                <span className="truncate">{d.id}</span>
+                              </span>
+                              {d.id === activeDraftId && <CheckIcon className="size-3.5" />}
+                            </DropdownMenuItem>
+                          ))}
+                          <DropdownMenuItem
+                            onSelect={() => requestAnimationFrame(() => setNewDraftOpen(true))}
+                          >
+                            <PlusIcon className="size-3.5" />
+                            New Draft worktree…
+                          </DropdownMenuItem>
+                          {activeDraftId && (
+                            <DropdownMenuItem
+                              onClick={() => void discardDraft(activeDraftId)}
+                              className="text-destructive focus:text-destructive"
+                            >
+                              <Trash2Icon className="size-3.5" />
+                              Discard {activeDraftId}
+                            </DropdownMenuItem>
+                          )}
+                        </>
+                      )}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                )}
+              </>
+            )}
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
-            {auditReport && (
-              <Badge variant={auditReport.passed ? "secondary" : "destructive"}>
-                {auditReport.passed
-                  ? "Audit Passed"
-                  : `${auditReport.blockingIssues.length} Blocking`}
-              </Badge>
+          {/* Center: Minimal Segmented Workspace Switcher */}
+          {!isHome && (
+            <div className="app-no-drag absolute left-1/2 -translate-x-1/2">
+              <div className="inline-flex h-7 items-center gap-0.5 rounded-lg bg-muted p-0.5">
+                {(
+                  [
+                    { id: "canvas", label: "Canvas" },
+                    { id: "design-system", label: "Design System" },
+                    { id: "review", label: "Review" },
+                  ] as Array<{ id: WorkbenchTab; label: string }>
+                ).map((tab) => {
+                  const active = activeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setActiveTab(tab.id)}
+                      className={cn(
+                        "h-6 rounded-md px-2.5 text-xs transition-colors",
+                        active
+                          ? "bg-card font-medium text-foreground shadow-2xs"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Right: Quiet Utilities (Live pill on Home, ⌘K, Settings) */}
+          <div className="app-no-drag flex shrink-0 items-center gap-1.5">
+            {isHome && liveCount > 0 && (
+              <span className="inline-flex h-7 items-center gap-1.5 rounded-full border bg-background px-2.5 text-[11px] text-muted-foreground">
+                <span className="size-1.5 rounded-full bg-live" />
+                <span className="tabular-nums">{liveCount} live</span>
+              </span>
             )}
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy || !selectedProjectId}
-              onClick={runBaselineAudit}
+            <button
+              type="button"
+              onClick={() => setCommandPaletteOpen(true)}
+              title="Command palette (⌘K)"
+              className="flex h-7 items-center gap-1.5 rounded-md border bg-background/70 px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             >
-              <ShieldCheckIcon data-icon="inline-start" /> Baseline Audit
-            </Button>
-            <Button
-              size="icon-sm"
-              variant="outline"
-              disabled={busy}
-              onClick={bootstrapAll}
-              title="Refresh sandboxes"
-            >
-              <RefreshCwIcon className={cn(busy && "animate-spin")} />
-            </Button>
-            <Button
-              size="icon-sm"
-              variant={activeTab === "settings" ? "default" : "outline"}
-              onClick={() => setActiveTab(activeTab === "settings" ? "canvas" : "settings")}
+              <SearchIcon className="size-3" />
+              <span className="font-mono text-[10.5px]">⌘K</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
               aria-label="Open Settings"
-              title="Workbench Settings"
+              title="Settings (⌘,)"
+              className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             >
-              <SettingsIcon />
-            </Button>
-            <Button
-              size="sm"
-              variant={sidebarOpen ? "default" : "outline"}
-              onClick={() => setSidebarOpen(!sidebarOpen)}
-            >
-              <BotIcon data-icon="inline-start" /> Agent
-            </Button>
+              <SettingsIcon className="size-3.5" />
+            </button>
           </div>
         </header>
 
-        {/* Alert / Status Banner */}
+        {/* Floating Non-Intrusive Toast Banner (bottom-right, never covers header/pills/dock) */}
         {(errorMessage || statusBanner) && (
-          <div className="shrink-0 border-b bg-background px-4 py-2">
-            <Alert variant={errorMessage ? "destructive" : "default"}>
-              {errorMessage ? <AlertCircleIcon /> : <CheckCircle2Icon />}
-              <AlertTitle>{errorMessage ? "Action Blocked" : "Workspace Status"}</AlertTitle>
-              <AlertDescription className="flex items-center justify-between gap-3">
-                <span>{errorMessage ?? statusBanner}</span>
-                <Button size="icon-xs" variant="ghost" onClick={clearMessages}>
-                  <XIcon />
-                </Button>
-              </AlertDescription>
-            </Alert>
+          <div className="pointer-events-none fixed right-4 bottom-4 z-50">
+            <div
+              role="status"
+              className={cn(
+                "pointer-events-auto flex max-w-md items-center gap-2.5 rounded-xl border bg-card px-3.5 py-2 text-xs shadow-lg",
+                errorMessage ? "border-destructive/40 text-destructive" : "text-foreground",
+              )}
+            >
+              {errorMessage ? (
+                <AlertCircleIcon className="size-3.5 shrink-0" />
+              ) : (
+                <CheckCircle2Icon className="size-3.5 shrink-0 text-live" />
+              )}
+              <span className="line-clamp-2">{errorMessage ?? statusBanner}</span>
+              <button
+                type="button"
+                onClick={clearMessages}
+                className="ml-1 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <XIcon className="size-3" />
+              </button>
+            </div>
           </div>
         )}
 
-        {/* Workspace Body */}
+        {/* Main Body: Studio Home OR Two-Pane Workspace (Left ACP + Right Stage) */}
         <div className="flex min-h-0 flex-1 overflow-hidden">
-          {/* Left Navigation & Manual Dev Server Rail */}
-          <aside className="flex w-72 shrink-0 flex-col overflow-hidden border-r bg-sidebar">
-            <ScrollArea className="min-h-0 flex-1 overflow-hidden">
-              <div className="flex min-w-0 flex-col gap-4 p-3">
-                {/* DesignSystem Switcher */}
-                <div className="flex min-w-0 flex-col gap-2">
-                  <div className="flex min-w-0 items-center justify-between gap-2">
-                    <span className="flex min-w-0 items-center gap-1.5 truncate text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                      <BookOpenIcon className="size-3.5 shrink-0" />
-                      <span className="truncate">DesignSystem</span>
-                    </span>
-                    <Dialog open={newDsOpen} onOpenChange={setNewDsOpen}>
-                      <DialogTrigger asChild>
-                        <Button
-                          size="icon-xs"
-                          variant="ghost"
-                          className="shrink-0"
-                          title="Create DesignSystem"
-                        >
-                          <PlusIcon />
-                        </Button>
-                      </DialogTrigger>
-                      <DialogContent>
-                        <DialogHeader>
-                          <DialogTitle>Initialize DesignSystem Sandbox</DialogTitle>
-                          <DialogDescription>
-                            Create an isolated 5-layer living DesignSystem repository.
-                          </DialogDescription>
-                        </DialogHeader>
-                        <FieldGroup>
-                          <Field>
-                            <FieldLabel htmlFor="new-ds-id">Identifier</FieldLabel>
-                            <Input
-                              id="new-ds-id"
-                              value={newDsId}
-                              onChange={(e) => setNewDsId(e.target.value)}
-                              placeholder="kebab-case id (e.g. acme-ds)"
-                            />
-                          </Field>
-                          <Field>
-                            <FieldLabel htmlFor="new-ds-name">Display Name</FieldLabel>
-                            <Input
-                              id="new-ds-name"
-                              value={newDsName}
-                              onChange={(e) => setNewDsName(e.target.value)}
-                              placeholder="Acme Design System"
-                            />
-                          </Field>
-                          <Field orientation="horizontal">
-                            <Checkbox
-                              id="auto-release-ds"
-                              checked={autoReleaseInitial}
-                              onCheckedChange={(checked) => setAutoReleaseInitial(Boolean(checked))}
-                            />
-                            <FieldLabel htmlFor="auto-release-ds" className="text-xs font-normal">
-                              Publish initial SemVer tag (v0.1.0) immediately so Projects can bind
-                            </FieldLabel>
-                          </Field>
-                        </FieldGroup>
-                        <DialogFooter>
-                          <Button variant="outline" onClick={() => setNewDsOpen(false)}>
-                            Cancel
-                          </Button>
-                          <Button
-                            disabled={busy || !newDsId.trim() || !newDsName.trim()}
-                            onClick={async () => {
-                              const ok = await initDesignSystem(
-                                { id: newDsId.trim(), name: newDsName.trim() },
-                                { autoReleaseInitial },
-                              );
-                              if (ok) setNewDsOpen(false);
-                            }}
-                          >
-                            Initialize
-                          </Button>
-                        </DialogFooter>
-                      </DialogContent>
-                    </Dialog>
-                  </div>
-
-                  <Select
-                    value={selectedDsId ?? undefined}
-                    onValueChange={(value) => void refreshDesignSystem(value, undefined)}
-                    disabled={designSystems.length === 0}
-                  >
-                    <SelectTrigger className="w-full min-w-0 overflow-hidden" size="sm">
-                      <SelectValue placeholder="No DesignSystem yet" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        {designSystems.map((ds) => (
-                          <SelectItem key={ds.id} value={ds.id}>
-                            {ds.name} ({ds.currentVersion ? `v${ds.currentVersion}` : "unreleased"})
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-
-                  {selectedDsId && (
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <Select
-                        value={selectedDsVersion ?? WORKING_TREE_VALUE}
-                        onValueChange={(value) =>
-                          void refreshDesignSystem(
-                            selectedDsId,
-                            value === WORKING_TREE_VALUE ? undefined : value,
-                          )
-                        }
-                      >
-                        <SelectTrigger
-                          className="min-w-0 flex-1 overflow-hidden font-mono"
-                          size="sm"
-                        >
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectGroup>
-                            <SelectItem value={WORKING_TREE_VALUE}>
-                              Working Tree (latest)
-                            </SelectItem>
-                            {dsVersions.map((v) => (
-                              <SelectItem key={v.tag} value={v.version}>
-                                {v.tag}
-                              </SelectItem>
-                            ))}
-                          </SelectGroup>
-                        </SelectContent>
-                      </Select>
-
-                      <Dialog open={releaseOpen} onOpenChange={setReleaseOpen}>
-                        <DialogTrigger asChild>
-                          <Button size="sm" variant="outline" className="shrink-0">
-                            Release
-                          </Button>
-                        </DialogTrigger>
-                        <DialogContent>
-                          <DialogHeader>
-                            <DialogTitle>Release SemVer ({selectedDsId})</DialogTitle>
-                            <DialogDescription>
-                              Create an immutable version tag for downstream Projects to pin.
-                            </DialogDescription>
-                          </DialogHeader>
-                          <FieldGroup>
-                            <Field>
-                              <FieldLabel>Version Bump</FieldLabel>
-                              <Select
-                                value={releaseBump}
-                                onValueChange={(v) =>
-                                  setReleaseBump(v as "patch" | "minor" | "major")
-                                }
-                              >
-                                <SelectTrigger className="w-full">
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  <SelectGroup>
-                                    <SelectItem value="patch">patch</SelectItem>
-                                    <SelectItem value="minor">minor</SelectItem>
-                                    <SelectItem value="major">major</SelectItem>
-                                  </SelectGroup>
-                                </SelectContent>
-                              </Select>
-                            </Field>
-                            <Field>
-                              <FieldLabel htmlFor="release-notes">Release Notes</FieldLabel>
-                              <Input
-                                id="release-notes"
-                                value={releaseNotes}
-                                onChange={(e) => setReleaseNotes(e.target.value)}
-                                placeholder="Release notes..."
-                              />
-                            </Field>
-                          </FieldGroup>
-                          <DialogFooter>
-                            <Button variant="outline" onClick={() => setReleaseOpen(false)}>
-                              Cancel
-                            </Button>
-                            <Button
-                              disabled={busy}
-                              onClick={async () => {
-                                if (selectedDsId) {
-                                  const ok = await releaseDesignSystem(
-                                    selectedDsId,
-                                    releaseBump,
-                                    releaseNotes,
-                                  );
-                                  if (ok) setReleaseOpen(false);
-                                }
-                              }}
-                            >
-                              Tag Release
-                            </Button>
-                          </DialogFooter>
-                        </DialogContent>
-                      </Dialog>
-                    </div>
-                  )}
-                </div>
-
-                <Separator />
-
-                {/* Project Switcher */}
-                <div className="flex min-w-0 flex-col gap-2">
-                  <div className="flex min-w-0 items-center justify-between gap-2">
-                    <span className="flex min-w-0 items-center gap-1.5 truncate text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                      <BoxIcon className="size-3.5 shrink-0" />
-                      <span className="truncate">Project Sandbox</span>
-                    </span>
-                    <Dialog open={newProjOpen} onOpenChange={setNewProjOpen}>
-                      <DialogTrigger asChild>
-                        <Button
-                          size="icon-xs"
-                          variant="ghost"
-                          className="shrink-0"
-                          disabled={designSystems.length === 0}
-                          title="Create pure-UI Project"
-                        >
-                          <PlusIcon />
-                        </Button>
-                      </DialogTrigger>
-                      <DialogContent>
-                        <DialogHeader>
-                          <DialogTitle>Initialize Pure-UI Project</DialogTitle>
-                          <DialogDescription>
-                            Create an isolated preview sandbox pinned to a released DesignSystem.
-                          </DialogDescription>
-                        </DialogHeader>
-                        <FieldGroup>
-                          <Field>
-                            <FieldLabel htmlFor="new-proj-id">Project Identifier</FieldLabel>
-                            <Input
-                              id="new-proj-id"
-                              value={newProjId}
-                              onChange={(e) => setNewProjId(e.target.value)}
-                              placeholder="project-id"
-                            />
-                          </Field>
-                          <Field>
-                            <FieldLabel htmlFor="new-proj-name">Project Name</FieldLabel>
-                            <Input
-                              id="new-proj-name"
-                              value={newProjName}
-                              onChange={(e) => setNewProjName(e.target.value)}
-                              placeholder="Project Name"
-                            />
-                          </Field>
-                          <Field>
-                            <FieldLabel>DesignSystem</FieldLabel>
-                            <Select value={newProjDsId} onValueChange={setNewProjDsId}>
-                              <SelectTrigger className="w-full">
-                                <SelectValue placeholder="Choose DesignSystem" />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectGroup>
-                                  {designSystems.map((ds) => (
-                                    <SelectItem key={ds.id} value={ds.id}>
-                                      {ds.name} (
-                                      {ds.currentVersion ? `v${ds.currentVersion}` : "unreleased"})
-                                    </SelectItem>
-                                  ))}
-                                </SelectGroup>
-                              </SelectContent>
-                            </Select>
-                          </Field>
-                          <div className="grid grid-cols-2 gap-3">
-                            <Field>
-                              <FieldLabel>Pinned SemVer</FieldLabel>
-                              <Select
-                                value={newProjDsVersion || "v0.1.0-pending"}
-                                onValueChange={setNewProjDsVersion}
-                                disabled={newProjDsReleases.length === 0}
-                              >
-                                <SelectTrigger className="w-full font-mono">
-                                  <SelectValue placeholder="v0.1.0" />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  <SelectGroup>
-                                    {newProjDsReleases.length === 0 ? (
-                                      <SelectItem value="v0.1.0-pending">
-                                        v0.1.0 (will release)
-                                      </SelectItem>
-                                    ) : (
-                                      newProjDsReleases.map((ver) => (
-                                        <SelectItem key={ver} value={ver}>
-                                          v{ver}
-                                        </SelectItem>
-                                      ))
-                                    )}
-                                  </SelectGroup>
-                                </SelectContent>
-                              </Select>
-                            </Field>
-                            <Field>
-                              <FieldLabel>UI Library</FieldLabel>
-                              <Select
-                                value={newProjUiLibrary}
-                                onValueChange={(v) => setNewProjUiLibrary(v as UiLibraryPreset)}
-                              >
-                                <SelectTrigger className="w-full">
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  <SelectGroup>
-                                    <SelectItem value="shadcn">shadcn</SelectItem>
-                                    <SelectItem value="base-ui">base-ui</SelectItem>
-                                    <SelectItem value="antd">antd</SelectItem>
-                                  </SelectGroup>
-                                </SelectContent>
-                              </Select>
-                            </Field>
-                          </div>
-                          {needsInitialRelease && (
-                            <Alert>
-                              <AlertCircleIcon />
-                              <AlertTitle>Initial SemVer Release Required</AlertTitle>
-                              <AlertDescription>
-                                DesignSystem &ldquo;{newProjDsId}&rdquo; has no published SemVer tag
-                                yet. Confirm below to publish{" "}
-                                <span className="font-mono">v0.1.0</span> and bind this Project
-                                atomically.
-                              </AlertDescription>
-                            </Alert>
-                          )}
-                        </FieldGroup>
-                        <DialogFooter>
-                          <Button variant="outline" onClick={() => setNewProjOpen(false)}>
-                            Cancel
-                          </Button>
-                          <Button
-                            disabled={
-                              busy || !newProjDsId || !newProjId.trim() || !newProjName.trim()
-                            }
-                            onClick={async () => {
-                              const ok = await initProject({
-                                id: newProjId.trim(),
-                                name: newProjName.trim(),
-                                designSystemId: newProjDsId,
-                                designSystemVersion: needsInitialRelease
-                                  ? undefined
-                                  : newProjDsVersion || undefined,
-                                uiLibrary: newProjUiLibrary,
-                                releaseInitialIfNeeded: true,
-                              });
-                              if (ok) setNewProjOpen(false);
-                            }}
-                          >
-                            {needsInitialRelease
-                              ? "Release v0.1.0 & Create Project"
-                              : "Create Project"}
-                          </Button>
-                        </DialogFooter>
-                      </DialogContent>
-                    </Dialog>
-                  </div>
-
-                  <Select
-                    value={selectedProjectId ?? undefined}
-                    onValueChange={(value) => void refreshProjectAndDrafts(value)}
-                    disabled={projects.length === 0}
-                  >
-                    <SelectTrigger className="w-full min-w-0 overflow-hidden" size="sm">
-                      <SelectValue placeholder="No Project yet" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        {projects.map((p) => (
-                          <SelectItem key={p.id} value={p.id}>
-                            {p.name} (@{p.designSystem.version})
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <Separator />
-
-                {/* Draft Switcher */}
-                <div className="flex min-w-0 flex-col gap-2">
-                  <div className="flex min-w-0 items-center justify-between gap-2">
-                    <span className="flex min-w-0 items-center gap-1.5 truncate text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                      <GitBranchIcon className="size-3.5 shrink-0" />
-                      <span className="truncate">Isolated Drafts ({drafts.length})</span>
-                    </span>
-                    <Dialog open={newDraftOpen} onOpenChange={setNewDraftOpen}>
-                      <DialogTrigger asChild>
-                        <Button
-                          size="icon-xs"
-                          variant="ghost"
-                          className="shrink-0"
-                          disabled={!selectedProjectId}
-                          title="Create isolated Draft"
-                        >
-                          <PlusIcon />
-                        </Button>
-                      </DialogTrigger>
-                      <DialogContent>
-                        <DialogHeader>
-                          <DialogTitle>Create Isolated Draft</DialogTitle>
-                          <DialogDescription>
-                            Spawn a clean worktree on Project &ldquo;{selectedProjectId}&rdquo;.
-                          </DialogDescription>
-                        </DialogHeader>
-                        <FieldGroup>
-                          <Field>
-                            <FieldLabel htmlFor="new-draft-id">Draft Identifier</FieldLabel>
-                            <Input
-                              id="new-draft-id"
-                              value={newDraftId}
-                              onChange={(e) => setNewDraftId(e.target.value)}
-                              placeholder="draft-id (e.g. req-11)"
-                            />
-                            <FieldDescription>
-                              Lowercase letters, numbers, and hyphens only.
-                            </FieldDescription>
-                          </Field>
-                          <Field>
-                            <FieldLabel htmlFor="new-draft-title">Requirement Title</FieldLabel>
-                            <Input
-                              id="new-draft-title"
-                              value={newDraftTitle}
-                              onChange={(e) => setNewDraftTitle(e.target.value)}
-                              placeholder="Requirement title"
-                            />
-                          </Field>
-                        </FieldGroup>
-                        <DialogFooter>
-                          <Button variant="outline" onClick={() => setNewDraftOpen(false)}>
-                            Cancel
-                          </Button>
-                          <Button
-                            disabled={busy || !newDraftId.trim() || !newDraftTitle.trim()}
-                            onClick={async () => {
-                              const ok = await createDraft({
-                                id: newDraftId.trim(),
-                                title: newDraftTitle.trim(),
-                              });
-                              if (ok) setNewDraftOpen(false);
-                            }}
-                          >
-                            Create Draft
-                          </Button>
-                        </DialogFooter>
-                      </DialogContent>
-                    </Dialog>
-                  </div>
-
-                  <div className="flex min-w-0 flex-col gap-1.5">
-                    {drafts.length === 0 ? (
-                      <div className="rounded-lg border border-dashed p-2.5 text-xs wrap-break-word text-muted-foreground">
-                        No active Drafts. Create one for isolated edits.
-                      </div>
-                    ) : (
-                      drafts.map((draft) => {
-                        const isActive = draft.id === activeDraftId;
-                        return (
-                          <div
-                            key={draft.id}
-                            className={cn(
-                              "flex min-w-0 items-center justify-between gap-1 rounded-lg border px-2 py-1 text-xs",
-                              isActive
-                                ? "border-primary/40 bg-primary/8 text-primary"
-                                : "bg-card text-card-foreground",
-                            )}
-                          >
-                            <Button
-                              size="xs"
-                              variant="ghost"
-                              onClick={() => void switchDraft(draft.id)}
-                              className="min-w-0 flex-1 justify-start overflow-hidden font-medium"
-                            >
-                              <span className="truncate">{draft.id}</span>
-                            </Button>
-                            <Button
-                              size="icon-xs"
-                              variant="ghost"
-                              className="shrink-0"
-                              onClick={() => void discardDraft(draft.id)}
-                              title="Discard Draft worktree"
-                            >
-                              <Trash2Icon />
-                            </Button>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
-              </div>
-            </ScrollArea>
-
-            {/* Manual Dev Server Control Panel (Ticket 09 AC #4) + Rail Settings Footer */}
-            <div className="flex shrink-0 flex-col gap-2 border-t p-3">
-              <Card size="sm" className="min-w-0">
-                <CardHeader className="flex flex-row items-center justify-between gap-2">
-                  <CardTitle className="flex min-w-0 items-center gap-1.5 text-xs">
-                    <ServerIcon className="size-3.5 shrink-0 text-primary" />
-                    <span className="truncate">Dev Server</span>
-                  </CardTitle>
-                  <Badge variant={currentServer ? "secondary" : "outline"} className="shrink-0">
-                    {currentServer ? `:${currentServer.port}` : "Stopped"}
-                  </Badge>
-                </CardHeader>
-                <CardContent className="flex flex-col gap-2">
-                  {selectedProjectId && (
-                    <div className="flex items-center gap-1.5">
-                      {currentServer ? (
-                        <>
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            className="flex-1"
-                            disabled={busy}
-                            onClick={() => stopServer(activeDraftId ?? undefined)}
-                          >
-                            <SquareIcon data-icon="inline-start" /> Stop
-                          </Button>
-                          <Button
-                            size="xs"
-                            variant="secondary"
-                            onClick={() => openLogsFor(currentServer.key)}
-                          >
-                            <TerminalIcon data-icon="inline-start" /> Logs
-                          </Button>
-                        </>
-                      ) : (
-                        <Button
-                          size="xs"
-                          className="w-full"
-                          disabled={busy}
-                          onClick={() => startServer(activeDraftId ?? undefined)}
-                        >
-                          <PlayIcon data-icon="inline-start" /> Start Preview
-                        </Button>
-                      )}
-                    </div>
-                  )}
-
-                  {servers.length > 0 && (
-                    <>
-                      <Separator />
-                      <div className="flex flex-col gap-1">
-                        {servers.map((srv) => (
-                          <div
-                            key={srv.key}
-                            className="flex min-w-0 items-center justify-between gap-2 font-mono text-[10px] text-muted-foreground"
-                          >
-                            <span className="min-w-0 flex-1 truncate">
-                              {srv.alive ? "●" : "○"} {srv.key}
-                            </span>
-                            <Button
-                              size="xs"
-                              variant="link"
-                              onClick={() => openLogsFor(srv.key)}
-                              className="h-auto shrink-0 p-0 font-mono text-[10px]"
-                            >
-                              :{srv.port}
-                            </Button>
-                          </div>
-                        ))}
-                      </div>
-                    </>
-                  )}
-                </CardContent>
-              </Card>
-
-              <Button
-                size="sm"
-                variant={activeTab === "settings" ? "secondary" : "ghost"}
-                className="w-full justify-start"
-                onClick={() => setActiveTab("settings")}
-              >
-                <SettingsIcon data-icon="inline-start" /> Workbench Settings
-              </Button>
-            </div>
-          </aside>
-
-          {/* Main Active Workbench Pane */}
-          <main className="min-w-0 flex-1 overflow-hidden">
-            <ErrorBoundary resetKey={activeTab} title="Workbench View Error">
-              {!initialized ? (
-                <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-                  Initializing Palladio Core...
-                </div>
-              ) : activeTab === "canvas" ? (
-                <CanvasPreviewView />
-              ) : activeTab === "design-system" ? (
-                <DesignSystemView />
-              ) : activeTab === "review" ? (
-                <ReviewDiffView />
-              ) : (
-                <SettingsView />
-              )}
+          {isHome ? (
+            <ErrorBoundary title="Studio Home">
+              <StudioHomeView
+                onNewDesignSystem={() => setNewDsOpen(true)}
+                onNewProject={() => setNewProjOpen(true)}
+              />
             </ErrorBoundary>
-          </main>
-
-          {/* Toggleable ACP Local Coding Agent Sidebar */}
-          {sidebarOpen && <AcpSidebar />}
+          ) : (
+            <>
+              {sidebarOpen && <AcpSidebar onCreateDraft={() => setNewDraftOpen(true)} />}
+              <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
+                <ErrorBoundary key={activeTab} resetKey={activeTab} title={`${activeTab} view`}>
+                  {activeTab === "canvas" && <CanvasPreviewView />}
+                  {activeTab === "design-system" && (
+                    <DesignSystemView onOpenRelease={() => setReleaseOpen(true)} />
+                  )}
+                  {activeTab === "review" && <ReviewDiffView />}
+                </ErrorBoundary>
+              </main>
+            </>
+          )}
         </div>
 
-        {/* Server Logs Modal */}
-        <Dialog open={logsDrawerOpen} onOpenChange={setLogsDrawerOpen}>
-          <DialogContent className="sm:max-w-2xl">
+        {/* Global Overlays */}
+        <CommandPalette />
+        <SettingsModal />
+
+        {/* Initialize DesignSystem Modal */}
+        <Dialog open={newDsOpen} onOpenChange={setNewDsOpen}>
+          <DialogContent className="max-w-md">
             <DialogHeader>
-              <DialogTitle>Dev Server Output ({activeLogKey})</DialogTitle>
+              <DialogTitle>Initialize Design System</DialogTitle>
               <DialogDescription>
-                Live stdout/stderr log tail captured from managed Vite child process.
+                Create an isolated 5-layer living DesignSystem repository.
               </DialogDescription>
             </DialogHeader>
-            <ScrollArea className="max-h-80 rounded-md bg-foreground p-3 text-background">
-              <pre className="overflow-x-auto font-mono text-[11px]">{serverLogs}</pre>
-            </ScrollArea>
+            <FieldGroup>
+              <Field>
+                <FieldLabel htmlFor="new-ds-id">Identifier</FieldLabel>
+                <Input
+                  id="new-ds-id"
+                  value={newDsId}
+                  onChange={(e) => setNewDsId(e.target.value)}
+                  placeholder="kebab-case id (e.g. acme-ds)"
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="new-ds-name">Display name</FieldLabel>
+                <Input
+                  id="new-ds-name"
+                  value={newDsName}
+                  onChange={(e) => setNewDsName(e.target.value)}
+                  placeholder="Acme Design System"
+                />
+              </Field>
+              <Field orientation="horizontal">
+                <Checkbox
+                  id="auto-release-ds"
+                  checked={autoReleaseInitial}
+                  onCheckedChange={(checked) => setAutoReleaseInitial(Boolean(checked))}
+                />
+                <FieldLabel htmlFor="auto-release-ds" className="text-xs font-normal">
+                  Publish initial SemVer tag (v0.1.0) immediately so Projects can bind
+                </FieldLabel>
+              </Field>
+            </FieldGroup>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setNewDsOpen(false)}>
+                Cancel
+              </Button>
+              <Button
+                disabled={busy || !newDsId.trim() || !newDsName.trim()}
+                onClick={async () => {
+                  const ok = await initDesignSystem(
+                    { id: newDsId.trim(), name: newDsName.trim() },
+                    { autoReleaseInitial },
+                  );
+                  if (ok) setNewDsOpen(false);
+                }}
+              >
+                Initialize
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* Release DesignSystem SemVer Modal */}
+        <Dialog open={releaseOpen} onOpenChange={setReleaseOpen}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>Release Design System version</DialogTitle>
+              <DialogDescription>
+                Create an immutable SemVer tag for{" "}
+                <span className="font-mono text-foreground">{selectedDsId}</span>.
+              </DialogDescription>
+            </DialogHeader>
+            <FieldGroup>
+              <Field>
+                <FieldLabel>Version bump</FieldLabel>
+                <Select
+                  value={releaseBump}
+                  onValueChange={(v) => setReleaseBump(v as "patch" | "minor" | "major")}
+                >
+                  <SelectTrigger size="sm">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value="patch">Patch (bug fix / token tweak)</SelectItem>
+                      <SelectItem value="minor">Minor (new component / pattern)</SelectItem>
+                      <SelectItem value="major">Major (breaking contract change)</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="release-notes">Release notes</FieldLabel>
+                <Input
+                  id="release-notes"
+                  value={releaseNotes}
+                  onChange={(e) => setReleaseNotes(e.target.value)}
+                />
+              </Field>
+            </FieldGroup>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setReleaseOpen(false)}>
+                Cancel
+              </Button>
+              <Button
+                disabled={busy || !selectedDsId}
+                onClick={async () => {
+                  if (!selectedDsId) return;
+                  const ok = await releaseDesignSystem(selectedDsId, releaseBump, releaseNotes);
+                  if (ok) setReleaseOpen(false);
+                }}
+              >
+                Publish tag
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* Initialize Pure-UI Project Modal */}
+        <Dialog open={newProjOpen} onOpenChange={setNewProjOpen}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>Create Pure-UI Project</DialogTitle>
+              <DialogDescription>
+                Bind a versioned DesignSystem and scaffold an isolated React + Vite sandbox with
+                starter multi-state scenes.
+              </DialogDescription>
+            </DialogHeader>
+            <FieldGroup>
+              <Field>
+                <FieldLabel htmlFor="new-proj-id">Project ID</FieldLabel>
+                <Input
+                  id="new-proj-id"
+                  value={newProjId}
+                  onChange={(e) => setNewProjId(e.target.value)}
+                  placeholder="crm-admin"
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="new-proj-name">Display name</FieldLabel>
+                <Input
+                  id="new-proj-name"
+                  value={newProjName}
+                  onChange={(e) => setNewProjName(e.target.value)}
+                  placeholder="CRM Admin Console"
+                />
+              </Field>
+              <Field>
+                <FieldLabel>DesignSystem</FieldLabel>
+                <Select value={newProjDsId} onValueChange={setNewProjDsId}>
+                  <SelectTrigger size="sm">
+                    <SelectValue placeholder="Select DesignSystem" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {designSystems.map((ds) => (
+                        <SelectItem key={ds.id} value={ds.id}>
+                          {ds.name} ({ds.currentVersion ? `v${ds.currentVersion}` : "unreleased"})
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                {needsInitialRelease && (
+                  <FieldDescription>
+                    This DesignSystem has no published tag yet. Clicking below will tag{" "}
+                    <span className="font-mono">v0.1.0</span> automatically before binding.
+                  </FieldDescription>
+                )}
+              </Field>
+              {newProjDsReleases.length > 0 && (
+                <Field>
+                  <FieldLabel>Pinned version</FieldLabel>
+                  <Select value={newProjDsVersion} onValueChange={setNewProjDsVersion}>
+                    <SelectTrigger size="sm" className="font-mono">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        {newProjDsReleases.map((ver) => (
+                          <SelectItem key={ver} value={ver}>
+                            v{ver}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                </Field>
+              )}
+              <Field>
+                <FieldLabel>UI library preset</FieldLabel>
+                <Select
+                  value={newProjUiLibrary}
+                  onValueChange={(v) => setNewProjUiLibrary(v as UiLibraryPreset)}
+                >
+                  <SelectTrigger size="sm">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value="shadcn">shadcn/ui + Tailwind</SelectItem>
+                      <SelectItem value="base-ui">Base UI + Tailwind</SelectItem>
+                      <SelectItem value="antd">Ant Design</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </Field>
+            </FieldGroup>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setNewProjOpen(false)}>
+                Cancel
+              </Button>
+              <Button
+                disabled={busy || !newProjId.trim() || !newProjName.trim() || !newProjDsId}
+                onClick={async () => {
+                  const ok = await initProject({
+                    id: newProjId.trim(),
+                    name: newProjName.trim(),
+                    designSystemId: newProjDsId,
+                    designSystemVersion: needsInitialRelease
+                      ? "0.1.0"
+                      : newProjDsVersion || selectedModalDs?.currentVersion || "0.1.0",
+                    uiLibrary: newProjUiLibrary,
+                    releaseInitialIfNeeded: needsInitialRelease,
+                  });
+                  if (ok) {
+                    setNewProjOpen(false);
+                    setActiveTab("canvas");
+                  }
+                }}
+              >
+                {needsInitialRelease ? "Release v0.1.0 & Create" : "Create Project"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* New Draft Worktree Modal */}
+        <Dialog open={newDraftOpen} onOpenChange={setNewDraftOpen}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>Create isolated Draft</DialogTitle>
+              <DialogDescription>
+                Spin up a dedicated Git worktree branch so explorations never touch your accepted
+                main baseline.
+              </DialogDescription>
+            </DialogHeader>
+            <FieldGroup>
+              <Field>
+                <FieldLabel htmlFor="new-draft-id">Draft ID</FieldLabel>
+                <Input
+                  id="new-draft-id"
+                  value={newDraftId}
+                  onChange={(e) => setNewDraftId(e.target.value)}
+                  placeholder="req-11"
+                  className="font-mono"
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="new-draft-title">Requirement title</FieldLabel>
+                <Input
+                  id="new-draft-title"
+                  value={newDraftTitle}
+                  onChange={(e) => setNewDraftTitle(e.target.value)}
+                  placeholder="Requirement 11 Drawer Flow"
+                />
+              </Field>
+            </FieldGroup>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setNewDraftOpen(false)}>
+                Cancel
+              </Button>
+              <Button
+                disabled={busy || !newDraftId.trim()}
+                onClick={async () => {
+                  const ok = await createDraft({
+                    id: newDraftId.trim(),
+                    title: newDraftTitle.trim() || newDraftId.trim(),
+                  });
+                  if (ok) setNewDraftOpen(false);
+                }}
+              >
+                Create Draft
+              </Button>
+            </DialogFooter>
           </DialogContent>
         </Dialog>
       </div>

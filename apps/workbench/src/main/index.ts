@@ -7,13 +7,20 @@ let runtime: WorkbenchCoreRuntime | null = null;
 let isShuttingDown = false;
 
 function createWindow(): BrowserWindow {
+  const isMac = process.platform === "darwin";
   const win = new BrowserWindow({
     width: 1520,
     height: 940,
     minWidth: 1120,
     minHeight: 720,
-    backgroundColor: "#F8F7F4",
-    title: "Palladio Workbench",
+    backgroundColor: "#F7F7F6",
+    title: "Palladio",
+    ...(isMac
+      ? {
+          titleBarStyle: "hiddenInset" as const,
+          trafficLightPosition: { x: 16, y: 15 },
+        }
+      : {}),
     webPreferences: {
       preload: path.join(import.meta.dirname, "../preload/index.cjs"),
       contextIsolation: true,

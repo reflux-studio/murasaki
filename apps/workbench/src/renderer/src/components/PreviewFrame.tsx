@@ -18,6 +18,28 @@ export interface PreviewSelectedElement {
   bounds?: { x: number; y: number; width: number; height: number };
   dataSource?: string;
   debugStack?: string;
+  append?: boolean;
+}
+
+export interface PreviewHostKeyEvent {
+  phase: "down" | "up";
+  code: string;
+  key: string;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  repeat: boolean;
+}
+
+export interface PreviewHostWheelEvent {
+  deltaX: number;
+  deltaY: number;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+  clientX: number;
+  clientY: number;
 }
 
 export interface PreviewFrameHandle {
@@ -32,27 +54,35 @@ export interface PreviewFrameProps {
   src: string;
   title: string;
   selectionMode?: boolean;
+  selectedSelectors?: string[];
+  interactive?: boolean;
   className?: string;
   onReady?: () => void;
   onSelectElement?: (payload: PreviewSelectedElement) => void;
   onConsoleError?: (message: string) => void;
   onScroll?: (scrollY: number) => void;
+  onHostKey?: (event: PreviewHostKeyEvent) => void;
+  onHostWheel?: (event: PreviewHostWheelEvent) => void;
 }
 
 /**
  * Standard Chromium <iframe> preview surface communicating with Vite's /@palladio-bridge.js
- * plugin over origin-verified window.postMessage RPC (replacing legacy Electron <webview>).
+ * plugin over origin-verified window.postMessage RPC.
  */
 export const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function PreviewFrame(
   {
     src,
     title,
     selectionMode = false,
+    selectedSelectors,
+    interactive = true,
     className,
     onReady,
     onSelectElement,
     onConsoleError,
     onScroll,
+    onHostKey,
+    onHostWheel,
   },
   ref,
 ) {
@@ -65,8 +95,25 @@ export const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(fu
   const selectionModeRef = useRef(selectionMode);
   selectionModeRef.current = selectionMode;
 
-  const callbacksRef = useRef({ onReady, onSelectElement, onConsoleError, onScroll });
-  callbacksRef.current = { onReady, onSelectElement, onConsoleError, onScroll };
+  const selectedSelectorsRef = useRef<string[]>(selectedSelectors ?? []);
+  selectedSelectorsRef.current = selectedSelectors ?? [];
+
+  const callbacksRef = useRef({
+    onReady,
+    onSelectElement,
+    onConsoleError,
+    onScroll,
+    onHostKey,
+    onHostWheel,
+  });
+  callbacksRef.current = {
+    onReady,
+    onSelectElement,
+    onConsoleError,
+    onScroll,
+    onHostKey,
+    onHostWheel,
+  };
 
   const expectedOrigin = useMemo(() => {
     try {
@@ -143,8 +190,9 @@ export const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(fu
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
-      const iframeWindow = iframeRef.current?.contentWindow;
-      if (!iframeWindow || event.source !== iframeWindow) {
+      const iframeEl = iframeRef.current;
+      const iframeWindow = iframeEl?.contentWindow;
+      if (!iframeEl || !iframeWindow || event.source !== iframeWindow) {
         return;
       }
       if (expectedOrigin && event.origin !== expectedOrigin) {
@@ -159,6 +207,7 @@ export const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(fu
       switch (data.type) {
         case "ready": {
           postToFrame({ type: "set-selection-mode", enabled: selectionModeRef.current });
+          postToFrame({ type: "set-selected-selectors", selectors: selectedSelectorsRef.current });
           if (!isReadyNotifiedRef.current) {
             isReadyNotifiedRef.current = true;
             callbacksRef.current.onReady?.();
@@ -181,6 +230,36 @@ export const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(fu
           if (typeof data.scrollY === "number" && Number.isFinite(data.scrollY)) {
             callbacksRef.current.onScroll?.(data.scrollY);
           }
+          break;
+        }
+        case "host-key": {
+          callbacksRef.current.onHostKey?.({
+            phase: data.phase === "up" ? "up" : "down",
+            code: String(data.code ?? ""),
+            key: String(data.key ?? ""),
+            metaKey: Boolean(data.metaKey),
+            ctrlKey: Boolean(data.ctrlKey),
+            shiftKey: Boolean(data.shiftKey),
+            altKey: Boolean(data.altKey),
+            repeat: Boolean(data.repeat),
+          });
+          break;
+        }
+        case "host-wheel": {
+          const rect = iframeEl.getBoundingClientRect();
+          const scaleX = iframeEl.offsetWidth > 0 ? rect.width / iframeEl.offsetWidth : 1;
+          const scaleY = iframeEl.offsetHeight > 0 ? rect.height / iframeEl.offsetHeight : 1;
+          const localX = typeof data.clientX === "number" ? data.clientX : 0;
+          const localY = typeof data.clientY === "number" ? data.clientY : 0;
+          callbacksRef.current.onHostWheel?.({
+            deltaX: typeof data.deltaX === "number" ? data.deltaX : 0,
+            deltaY: typeof data.deltaY === "number" ? data.deltaY : 0,
+            ctrlKey: Boolean(data.ctrlKey),
+            metaKey: Boolean(data.metaKey),
+            shiftKey: Boolean(data.shiftKey),
+            clientX: rect.left + localX * scaleX,
+            clientY: rect.top + localY * scaleY,
+          });
           break;
         }
         case "dom-snapshot": {
@@ -209,6 +288,12 @@ export const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(fu
     postToFrame({ type: "set-selection-mode", enabled: selectionMode });
   }, [selectionMode, postToFrame]);
 
+  const selectorsKey = (selectedSelectors ?? []).join("\u0000");
+  useEffect(() => {
+    void selectorsKey;
+    postToFrame({ type: "set-selected-selectors", selectors: selectedSelectorsRef.current });
+  }, [selectorsKey, postToFrame]);
+
   return (
     <iframe
       key={`${src}::${reloadNonce}`}
@@ -216,8 +301,10 @@ export const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(fu
       src={src}
       title={title}
       className={className}
+      style={{ pointerEvents: interactive ? "auto" : "none" }}
       onLoad={() => {
         postToFrame({ type: "set-selection-mode", enabled: selectionModeRef.current });
+        postToFrame({ type: "set-selected-selectors", selectors: selectedSelectorsRef.current });
         if (!isReadyNotifiedRef.current && fallbackTimerRef.current === null) {
           fallbackTimerRef.current = window.setTimeout(() => {
             fallbackTimerRef.current = null;

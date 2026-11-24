@@ -1,0 +1,379 @@
+import {
+  AlertCircleIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  Loader2Icon,
+  RefreshCwIcon,
+  SearchIcon,
+  SettingsIcon,
+  SparklesIcon,
+} from "lucide-react";
+import { useMemo, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { cn } from "@/lib/utils";
+import { useWorkbenchStore } from "@/store/workbench-store";
+import type { AcpConfigOptionView } from "../../../shared/ipc-types";
+
+function shortAdapterName(name: string): string {
+  return name.replace(/\s*\(ACP\)\s*$/i, "").replace(/\s+CLI$/i, "");
+}
+
+function findOptionLabel(option: AcpConfigOptionView | undefined): string | null {
+  if (!option || option.currentValue === null) return null;
+  if (option.type === "boolean") {
+    return option.currentValue ? option.name : null;
+  }
+  const match = (option.options ?? []).find((c) => c.value === String(option.currentValue));
+  return match?.name ?? String(option.currentValue);
+}
+
+export function AgentHarnessPicker() {
+  const {
+    selectedProjectId,
+    activeDraftId,
+    adapters,
+    selectedAdapterId,
+    acpSessions,
+    acpConnecting,
+    acpError,
+    switchAcpAdapter,
+    ensureAcpSession,
+    setAcpConfigOption,
+    setSettingsOpen,
+  } = useWorkbenchStore();
+
+  const [open, setOpen] = useState(false);
+  const [modelQuery, setModelQuery] = useState("");
+
+  const draftKey =
+    selectedProjectId && activeDraftId ? `${selectedProjectId}::${activeDraftId}` : null;
+  const session = draftKey ? acpSessions[draftKey] : undefined;
+  const activeAdapter = adapters.find((a) => a.id === selectedAdapterId) ?? adapters[0];
+  const sessionMatchesAdapter = Boolean(session && session.adapterId === selectedAdapterId);
+  const configOptions = sessionMatchesAdapter ? (session?.configOptions ?? []) : [];
+
+  const modelOption = useMemo(
+    () => configOptions.find((o) => o.category === "model" || o.id === "model"),
+    [configOptions],
+  );
+  const thoughtOption = useMemo(
+    () =>
+      configOptions.find(
+        (o) => o.category === "thought_level" || o.id === "reasoning_effort" || o.id === "thinking",
+      ),
+    [configOptions],
+  );
+  const extraOptions = useMemo(
+    () =>
+      configOptions.filter(
+        (o) =>
+          o.id !== modelOption?.id &&
+          o.id !== thoughtOption?.id &&
+          o.category !== "mode" &&
+          o.id !== "mode",
+      ),
+    [configOptions, modelOption, thoughtOption],
+  );
+
+  const filteredModels = useMemo(() => {
+    const choices = modelOption?.options ?? [];
+    const q = modelQuery.trim().toLowerCase();
+    if (!q) return choices;
+    return choices.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.value.toLowerCase().includes(q) ||
+        (c.description?.toLowerCase().includes(q) ?? false),
+    );
+  }, [modelOption, modelQuery]);
+
+  const currentModelLabel = findOptionLabel(modelOption);
+  const currentThoughtLabel = findOptionLabel(thoughtOption);
+
+  const hasRightPane = Boolean(thoughtOption || extraOptions.length > 0);
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          disabled={!activeDraftId}
+          title="Switch ACP Harness, Model, and Reasoning Effort"
+          className={cn(
+            "inline-flex h-7 max-w-[215px] min-w-0 items-center gap-1.5 rounded-lg border border-transparent bg-muted/65 px-2 text-xs text-foreground transition-colors hover:border-border hover:bg-muted disabled:pointer-events-none disabled:opacity-50",
+            open && "border-border bg-muted",
+          )}
+        >
+          {acpConnecting ? (
+            <Loader2Icon className="size-3 shrink-0 animate-spin text-primary" />
+          ) : (
+            <span
+              className={cn(
+                "size-1.5 shrink-0 rounded-full",
+                sessionMatchesAdapter
+                  ? session?.isRunning
+                    ? "bg-primary"
+                    : "bg-live"
+                  : acpError
+                    ? "bg-destructive"
+                    : activeAdapter?.available
+                      ? "bg-muted-foreground/45"
+                      : "bg-destructive/70",
+              )}
+            />
+          )}
+          <span className="truncate font-medium">
+            {currentModelLabel ?? shortAdapterName(activeAdapter?.name ?? "Agent")}
+          </span>
+          {currentThoughtLabel && (
+            <span className="shrink-0 text-[11px] text-muted-foreground">
+              {currentThoughtLabel}
+            </span>
+          )}
+          <ChevronDownIcon className="size-3 shrink-0 text-muted-foreground" />
+        </button>
+      </PopoverTrigger>
+
+      <PopoverContent
+        side="top"
+        align="start"
+        sideOffset={8}
+        className={cn(
+          "overflow-hidden rounded-xl p-0 shadow-xl",
+          hasRightPane
+            ? "w-[488px] max-w-[calc(100vw-24px)]"
+            : "w-[360px] max-w-[calc(100vw-24px)]",
+        )}
+      >
+        <div className="flex h-[288px] min-w-0 overflow-hidden">
+          {/* Column 1: Local ACP Harnesses */}
+          <div className="flex w-[144px] shrink-0 flex-col border-r bg-sidebar/70 p-1.5">
+            <div className="px-2 py-1 text-[10.5px] font-medium text-muted-foreground">Harness</div>
+            <ScrollArea className="min-h-0 flex-1">
+              <div className="flex flex-col gap-0.5">
+                {adapters.map((adapter) => {
+                  const selected = adapter.id === selectedAdapterId;
+                  const ready =
+                    adapter.available &&
+                    (adapter.localAuthDetected || adapter.resolutionMode === "binary");
+                  return (
+                    <button
+                      key={adapter.id}
+                      type="button"
+                      disabled={!adapter.available}
+                      onClick={() => void switchAcpAdapter(adapter.id)}
+                      className={cn(
+                        "relative flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs transition-colors",
+                        selected
+                          ? "bg-accent font-medium text-foreground"
+                          : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+                        !adapter.available && "cursor-not-allowed opacity-45",
+                      )}
+                    >
+                      {selected && (
+                        <span className="absolute top-1.5 bottom-1.5 left-0.5 w-0.5 rounded-full bg-primary" />
+                      )}
+                      <span
+                        className={cn(
+                          "size-1.5 shrink-0 rounded-full",
+                          adapter.available
+                            ? ready
+                              ? "bg-live"
+                              : "bg-amber-500"
+                            : "bg-muted-foreground/40",
+                        )}
+                      />
+                      <span className="min-w-0 flex-1 truncate">
+                        {shortAdapterName(adapter.name)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </ScrollArea>
+            <div className="mt-1 border-t pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  setSettingsOpen(true);
+                }}
+                className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              >
+                <SettingsIcon className="size-3 shrink-0" />
+                <span className="truncate">Manage agents</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Column 2: Models */}
+          <div className="flex min-w-0 flex-1 flex-col bg-popover">
+            {modelOption && (modelOption.options?.length ?? 0) > 5 ? (
+              <div className="flex h-9 shrink-0 items-center gap-1.5 border-b px-2.5 text-muted-foreground">
+                <SearchIcon className="size-3 shrink-0" />
+                <input
+                  value={modelQuery}
+                  onChange={(e) => setModelQuery(e.target.value)}
+                  placeholder="Search models…"
+                  className="w-full min-w-0 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
+                />
+              </div>
+            ) : (
+              <div className="flex h-9 shrink-0 items-center justify-between border-b px-3 text-[11px] font-medium text-muted-foreground">
+                <span>Model</span>
+                <span className="truncate font-mono text-[10px] text-muted-foreground/80">
+                  {shortAdapterName(activeAdapter?.name ?? "")}
+                </span>
+              </div>
+            )}
+
+            <ScrollArea className="min-h-0 flex-1">
+              <div className="flex flex-col gap-0.5 p-1.5">
+                {acpConnecting ? (
+                  <div className="flex flex-col items-center justify-center gap-2 py-12 text-center text-xs text-muted-foreground">
+                    <Loader2Icon className="size-4 animate-spin text-primary" />
+                    <span>Connecting {shortAdapterName(activeAdapter?.name ?? "agent")}…</span>
+                  </div>
+                ) : acpError ? (
+                  <div className="flex flex-col gap-2.5 rounded-lg border border-destructive/25 bg-destructive/5 p-3 text-xs">
+                    <div className="flex items-start gap-1.5 text-destructive">
+                      <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0" />
+                      <span className="line-clamp-4 leading-relaxed">{acpError}</span>
+                    </div>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      className="self-start"
+                      onClick={() =>
+                        void ensureAcpSession({ adapterId: selectedAdapterId, silent: false })
+                      }
+                    >
+                      <RefreshCwIcon data-icon="inline-start" /> Retry connection
+                    </Button>
+                  </div>
+                ) : modelOption && filteredModels.length > 0 ? (
+                  filteredModels.map((choice) => {
+                    const active = String(modelOption.currentValue ?? "") === choice.value;
+                    return (
+                      <button
+                        key={choice.value}
+                        type="button"
+                        onClick={() => void setAcpConfigOption(modelOption.id, choice.value)}
+                        className={cn(
+                          "flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
+                          active
+                            ? "bg-accent font-medium text-foreground"
+                            : "text-foreground/85 hover:bg-accent/60 hover:text-foreground",
+                        )}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate">{choice.name}</div>
+                          {choice.description && (
+                            <div className="truncate text-[10.5px] text-muted-foreground">
+                              {choice.description}
+                            </div>
+                          )}
+                        </div>
+                        {active && <CheckIcon className="size-3.5 shrink-0 text-primary" />}
+                      </button>
+                    );
+                  })
+                ) : (
+                  <div className="flex flex-col items-start gap-2 p-3 text-xs text-muted-foreground">
+                    <div className="flex items-center gap-1.5 text-foreground">
+                      <SparklesIcon className="size-3.5 text-primary" />
+                      <span className="font-medium">Harness default</span>
+                    </div>
+                    <p className="leading-relaxed text-[11px]">
+                      {sessionMatchesAdapter
+                        ? "This ACP harness manages its model via its own CLI defaults."
+                        : "Connects automatically when you open a Draft or send your first turn."}
+                    </p>
+                    {!sessionMatchesAdapter && activeDraftId && (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={() =>
+                          void ensureAcpSession({ adapterId: selectedAdapterId, silent: false })
+                        }
+                      >
+                        <RefreshCwIcon data-icon="inline-start" /> Load models
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </ScrollArea>
+          </div>
+
+          {/* Column 3: Reasoning Effort & Extra Options */}
+          {hasRightPane && (
+            <div className="flex w-[144px] shrink-0 flex-col border-l bg-muted/20">
+              <div className="flex h-9 shrink-0 items-center justify-between border-b px-2.5 text-[11px] font-medium text-muted-foreground">
+                <span>{thoughtOption?.name ?? "Options"}</span>
+              </div>
+              <ScrollArea className="min-h-0 flex-1">
+                <div className="flex flex-col gap-2 p-1.5">
+                  {thoughtOption && (
+                    <div className="flex flex-col gap-0.5">
+                      {(thoughtOption.options ?? []).map((choice) => {
+                        const active = String(thoughtOption.currentValue ?? "") === choice.value;
+                        return (
+                          <button
+                            key={choice.value}
+                            type="button"
+                            onClick={() => void setAcpConfigOption(thoughtOption.id, choice.value)}
+                            className={cn(
+                              "flex h-7 w-full items-center justify-between gap-1.5 rounded-md px-2 text-left text-xs transition-colors",
+                              active
+                                ? "bg-accent font-medium text-foreground"
+                                : "text-foreground/80 hover:bg-accent/60 hover:text-foreground",
+                            )}
+                          >
+                            <span className="truncate">{choice.name}</span>
+                            {active && <CheckIcon className="size-3 shrink-0 text-primary" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {extraOptions.map((opt) => (
+                    <div key={opt.id} className="border-t pt-2">
+                      <div className="mb-1 px-2 text-[10.5px] font-medium text-muted-foreground">
+                        {opt.name}
+                      </div>
+                      <div className="flex flex-col gap-0.5">
+                        {(opt.options ?? []).map((choice) => {
+                          const active = String(opt.currentValue ?? "") === choice.value;
+                          return (
+                            <button
+                              key={choice.value}
+                              type="button"
+                              onClick={() => void setAcpConfigOption(opt.id, choice.value)}
+                              className={cn(
+                                "flex h-7 w-full items-center justify-between gap-1.5 rounded-md px-2 text-left text-xs transition-colors",
+                                active
+                                  ? "bg-accent font-medium text-foreground"
+                                  : "text-foreground/80 hover:bg-accent/60 hover:text-foreground",
+                              )}
+                            >
+                              <span className="truncate">{choice.name}</span>
+                              {active && <CheckIcon className="size-3 shrink-0 text-primary" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </ScrollArea>
+            </div>
+          )}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}

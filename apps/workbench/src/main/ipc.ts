@@ -6,6 +6,7 @@ import {
   AgentAdapterRegistry,
   type AgentAdapterSpec,
   AuditService,
+  CanvasService,
   CommentService,
   capturePreviewRoute,
   computeDomDiff,
@@ -129,6 +130,7 @@ export function registerWorkbenchIpc(
     draftService,
   });
   const devServerManager = new DevServerManager({ homeDir, projectService, draftService });
+  const canvasService = new CanvasService({ homeDir, projectService, draftService });
   const commentService = new CommentService({ homeDir, draftService });
   const variationService = new VariationService({ homeDir, draftService });
   const reviewDiffService = new ReviewDiffService({
@@ -288,7 +290,14 @@ export function registerWorkbenchIpc(
     });
   });
 
-  // Canvas inspection / source-map resolution channels
+  // Canvas manifest, scenes, inspection & source-map resolution channels
+  ipcMain.handle("palladio:canvas:load", (_e, projectId, draftId) =>
+    canvasService.load({ projectId, draftId }),
+  );
+  ipcMain.handle("palladio:canvas:save", (_e, input) => canvasService.save(input));
+  ipcMain.handle("palladio:canvas:listScenes", (_e, projectId, draftId) =>
+    canvasService.listScenes({ projectId, draftId }),
+  );
   ipcMain.handle("palladio:canvas:getOverlayScript", (_e, selectionEnabled) =>
     createInspectorOverlayScript({ selectionEnabled: Boolean(selectionEnabled) }),
   );
@@ -397,6 +406,9 @@ export function registerWorkbenchIpc(
   );
   ipcMain.handle("palladio:acp:getSession", (_e, projectId, draftId) =>
     acpSessionManager.getSessionSnapshot(projectId, draftId),
+  );
+  ipcMain.handle("palladio:acp:setConfigOption", (_e, projectId, draftId, configId, value) =>
+    acpSessionManager.setConfigOption({ projectId, draftId, configId, value }),
   );
   ipcMain.handle("palladio:acp:sendPrompt", (_e, userText, context) =>
     acpSessionManager.sendPrompt(userText, context),

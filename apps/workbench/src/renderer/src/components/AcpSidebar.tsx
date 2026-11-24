@@ -1,68 +1,57 @@
 import {
-  BotIcon,
+  CameraIcon,
   CheckIcon,
+  ChevronRightIcon,
+  CrosshairIcon,
+  GitBranchIcon,
+  Loader2Icon,
+  MessageSquareIcon,
   OctagonXIcon,
-  PlugZapIcon,
-  PlusIcon,
   SendIcon,
   ShieldAlertIcon,
-  SparklesIcon,
+  SlidersHorizontalIcon,
   WrenchIcon,
   XIcon,
 } from "lucide-react";
-import { useState } from "react";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
+import { useEffect, useRef, useState } from "react";
+import { AgentHarnessPicker } from "@/components/AgentHarnessPicker";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from "@/components/ui/dialog";
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from "@/components/ui/empty";
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Separator } from "@/components/ui/separator";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/store/workbench-store";
 
-export function AcpSidebar() {
+interface AcpSidebarProps {
+  onCreateDraft?: () => void;
+}
+
+const STARTER_PROMPTS = [
+  "Add a Drawer edit flow with error & submit result scenes in src/scenes/ and palladio.canvas.json",
+  "Audit this Draft against our DesignSystem tokens, components, and active DDRs",
+  "Refine the selected element's spacing and hierarchy while keeping all token bindings intact",
+];
+
+export function AcpSidebar({ onCreateDraft }: AcpSidebarProps) {
   const {
+    initialized,
     selectedProjectId,
     activeDraftId,
     adapters,
     selectedAdapterId,
     acpSessions,
+    acpConnecting,
     skills,
     activeSkillIds,
-    selectedElement,
+    selectedElements,
+    selectedFrameId,
+    canvasDoc,
     comments,
     lastCapture,
-    busy,
-    setSelectedAdapterId,
+    removeSelectedElement,
+    clearSelectedElements,
     toggleSkill,
-    registerCustomAdapter,
     ensureAcpSession,
     sendAcpPrompt,
     resolveAcpPermission,
@@ -70,316 +59,404 @@ export function AcpSidebar() {
   } = useWorkbenchStore();
 
   const [promptInput, setPromptInput] = useState("");
-  const [customOpen, setCustomOpen] = useState(false);
-  const [customId, setCustomId] = useState("custom-agent");
-  const [customName, setCustomName] = useState("Custom ACP Agent");
-  const [customCmd, setCustomCmd] = useState("");
-  const [customArgs, setCustomArgs] = useState("");
+  const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
+  const scrollAnchorRef = useRef<HTMLDivElement | null>(null);
+  const autoConnectAttemptedRef = useRef<string>("");
 
   const draftKey =
     selectedProjectId && activeDraftId ? `${selectedProjectId}::${activeDraftId}` : null;
   const session = draftKey ? acpSessions[draftKey] : undefined;
   const openCommentsCount = comments.filter((c) => c.status === "open").length;
+  const selectedFrame = selectedFrameId ? canvasDoc?.frames[selectedFrameId] : undefined;
+  const activeAdapter = adapters.find((a) => a.id === selectedAdapterId);
 
-  const handleSend = async () => {
-    const trimmed = promptInput.trim();
+  // Transparent background ACP auto-connect when entering a Draft with a ready local adapter
+  useEffect(() => {
+    if (!initialized || !selectedProjectId || !activeDraftId || !activeAdapter?.available) {
+      return;
+    }
+    const tupleKey = `${selectedProjectId}::${activeDraftId}::${selectedAdapterId}`;
+    if (session?.adapterId === selectedAdapterId || autoConnectAttemptedRef.current === tupleKey) {
+      return;
+    }
+    autoConnectAttemptedRef.current = tupleKey;
+    void ensureAcpSession({ adapterId: selectedAdapterId, silent: true });
+  }, [
+    initialized,
+    selectedProjectId,
+    activeDraftId,
+    selectedAdapterId,
+    activeAdapter?.available,
+    session?.adapterId,
+    ensureAcpSession,
+  ]);
+
+  const messageCount = session?.messages.length ?? 0;
+  useEffect(() => {
+    if (messageCount > 0) {
+      scrollAnchorRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [messageCount]);
+
+  const handleSend = async (overrideText?: string) => {
+    const trimmed = (overrideText ?? promptInput).trim();
     if (!trimmed) return;
-    setPromptInput("");
+    if (!overrideText) setPromptInput("");
     await sendAcpPrompt(trimmed);
   };
 
-  const handleAddCustom = async () => {
-    if (!customId.trim() || !customCmd.trim()) return;
-    await registerCustomAdapter({
-      id: customId.trim(),
-      name: customName.trim() || customId.trim(),
-      command: customCmd.trim(),
-      args: customArgs
-        .split(" ")
-        .map((a) => a.trim())
-        .filter(Boolean),
-      description: "Custom local stdio ACP agent",
-    });
-    setCustomOpen(false);
-  };
-
   return (
-    <aside className="flex h-full w-88 shrink-0 flex-col overflow-hidden border-l bg-card">
-      {/* Header: Local ACP Adapter Selector & 1:1 Draft Binding */}
-      <div className="flex flex-col gap-2.5 border-b bg-muted/30 p-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-xs font-semibold">
-            <BotIcon className="size-4 text-primary" /> Local ACP Agent
-          </div>
-          {session ? (
-            <Badge variant="secondary">Isolated: {session.draftId}</Badge>
+    <aside
+      className="flex h-full w-[340px] shrink-0 flex-col overflow-hidden border-r bg-sidebar"
+      aria-label="Local ACP Coding Agent"
+    >
+      {/* Clean Minimal Single-Row Header (44px) — no top dropdowns near traffic lights */}
+      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-3">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          {acpConnecting ? (
+            <Loader2Icon className="size-3 shrink-0 animate-spin text-primary" />
           ) : (
-            <Badge variant="outline">Disconnected</Badge>
+            <span
+              className={cn(
+                "size-2 shrink-0 rounded-full transition-colors",
+                session
+                  ? session.isRunning
+                    ? "bg-primary"
+                    : "bg-live"
+                  : activeAdapter?.available
+                    ? "bg-muted-foreground/45"
+                    : "bg-destructive/70",
+              )}
+              title={
+                session
+                  ? session.isRunning
+                    ? "Agent working"
+                    : `Connected to ${session.adapterId}`
+                  : "Auto-connecting in background"
+              }
+            />
+          )}
+          <span className="text-[13px] font-medium text-foreground">Agent</span>
+          {activeDraftId && (
+            <span className="truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground">
+              {activeDraftId}
+            </span>
           )}
         </div>
 
-        <div className="flex min-w-0 items-center gap-1.5">
-          <Select value={selectedAdapterId} onValueChange={setSelectedAdapterId}>
-            <SelectTrigger size="sm" className="min-w-0 flex-1 overflow-hidden">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {adapters.map((adapter) => (
-                  <SelectItem key={adapter.id} value={adapter.id}>
-                    {adapter.name} {adapter.available ? "(ready)" : "(not on PATH)"}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-
-          <Dialog open={customOpen} onOpenChange={setCustomOpen}>
-            <DialogTrigger asChild>
-              <Button size="icon-sm" variant="outline" title="Register custom ACP binary">
-                <PlusIcon />
-              </Button>
-            </DialogTrigger>
-            <DialogContent>
-              <DialogHeader>
-                <DialogTitle>Register Custom Local ACP Adapter</DialogTitle>
-                <DialogDescription>
-                  Configure any JSON-RPC 2.0 stdio ACP Coding Agent binary.
-                </DialogDescription>
-              </DialogHeader>
-              <FieldGroup>
-                <Field>
-                  <FieldLabel htmlFor="acp-custom-id">Adapter ID</FieldLabel>
-                  <Input
-                    id="acp-custom-id"
-                    value={customId}
-                    onChange={(e) => setCustomId(e.target.value)}
-                    placeholder="adapter-id"
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="acp-custom-name">Display Name</FieldLabel>
-                  <Input
-                    id="acp-custom-name"
-                    value={customName}
-                    onChange={(e) => setCustomName(e.target.value)}
-                    placeholder="Display Name"
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="acp-custom-cmd">Command Path</FieldLabel>
-                  <Input
-                    id="acp-custom-cmd"
-                    value={customCmd}
-                    onChange={(e) => setCustomCmd(e.target.value)}
-                    placeholder="Executable path or command"
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="acp-custom-args">Arguments</FieldLabel>
-                  <Input
-                    id="acp-custom-args"
-                    value={customArgs}
-                    onChange={(e) => setCustomArgs(e.target.value)}
-                    placeholder="Space-separated CLI args (optional)"
-                  />
-                </Field>
-              </FieldGroup>
-              <DialogFooter>
-                <Button variant="outline" onClick={() => setCustomOpen(false)}>
-                  Cancel
-                </Button>
-                <Button onClick={handleAddCustom}>Register</Button>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
-
-          <Button size="sm" disabled={busy || !activeDraftId} onClick={ensureAcpSession}>
-            <PlugZapIcon data-icon="inline-start" /> {session ? "Reconnect" : "Connect"}
-          </Button>
-        </div>
-
-        {/* Bundled Palladio Skills selector */}
-        <div className="flex flex-wrap gap-1">
-          {skills.map((skill) => {
-            const active = activeSkillIds.includes(skill.id);
-            return (
-              <Button
-                key={skill.id}
-                size="xs"
-                variant={active ? "secondary" : "outline"}
-                onClick={() => toggleSkill(skill.id)}
-                title={skill.description}
-                className="font-mono text-[10px]"
-              >
-                <SparklesIcon data-icon="inline-start" /> {skill.id}
-              </Button>
-            );
-          })}
-        </div>
+        <Popover>
+          <PopoverTrigger asChild>
+            <Button
+              size="xs"
+              variant="ghost"
+              className="h-7 shrink-0 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+              title="Configure attached Palladio Skills"
+            >
+              <SlidersHorizontalIcon className="size-3" />
+              <span className="tabular-nums">Skills ({activeSkillIds.length})</span>
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align="end" className="w-72 p-2.5">
+            <div className="mb-2 px-1 text-xs font-medium text-foreground">
+              Attached skills for this turn
+            </div>
+            <div className="flex flex-col gap-1">
+              {skills.map((skill) => {
+                const active = activeSkillIds.includes(skill.id);
+                const checkboxId = `acp-skill-${skill.id}`;
+                return (
+                  <div
+                    key={skill.id}
+                    className="flex items-start gap-2 rounded-md px-1.5 py-1.5 text-xs transition-colors hover:bg-accent"
+                  >
+                    <Checkbox
+                      id={checkboxId}
+                      checked={active}
+                      onCheckedChange={() => toggleSkill(skill.id)}
+                      className="mt-0.5"
+                    />
+                    <label htmlFor={checkboxId} className="min-w-0 flex-1 cursor-pointer">
+                      <div className="font-mono text-[11px] font-medium text-foreground">
+                        {skill.id}
+                      </div>
+                      <div className="line-clamp-2 text-[11px] text-muted-foreground">
+                        {skill.description}
+                      </div>
+                    </label>
+                  </div>
+                );
+              })}
+            </div>
+          </PopoverContent>
+        </Popover>
       </div>
 
-      {/* Transcript & Interactive Permission Prompts */}
+      {/* Conversation Stream */}
       <ScrollArea className="min-h-0 flex-1">
-        <div className="flex flex-col gap-2.5 p-3">
+        <div className="flex min-w-0 flex-col gap-3.5 p-3.5">
           {!activeDraftId ? (
-            <Empty className="border">
-              <EmptyHeader>
-                <EmptyMedia variant="icon">
-                  <BotIcon />
-                </EmptyMedia>
-                <EmptyTitle>No Draft Bound</EmptyTitle>
-                <EmptyDescription>
-                  Each ACP Agent session binds 1:1 to an isolated Draft worktree. Create or switch
-                  to a Draft first.
-                </EmptyDescription>
-              </EmptyHeader>
-            </Empty>
-          ) : !session ? (
-            <Empty className="border">
-              <EmptyHeader>
-                <EmptyMedia variant="icon">
-                  <PlugZapIcon />
-                </EmptyMedia>
-                <EmptyTitle>Ready to Connect</EmptyTitle>
-                <EmptyDescription>
-                  Click Connect or send a prompt to spawn your local ACP Coding Agent inside Draft{" "}
-                  <span className="font-mono text-foreground">{activeDraftId}</span> with Palladio
-                  MCP attached.
-                </EmptyDescription>
-              </EmptyHeader>
-            </Empty>
+            <div className="flex flex-col items-start gap-3 rounded-xl border bg-card p-4">
+              <div className="flex size-8 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+                <GitBranchIcon className="size-4" />
+              </div>
+              <div>
+                <div className="text-[13px] font-medium text-foreground">
+                  Start an isolated Draft
+                </div>
+                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                  ACP sessions always bind 1:1 to a Git worktree Draft so agent edits stay safely
+                  isolated from your accepted baseline.
+                </p>
+              </div>
+              {onCreateDraft && selectedProjectId && (
+                <Button size="sm" onClick={onCreateDraft}>
+                  New Draft
+                </Button>
+              )}
+            </div>
+          ) : !session || session.messages.length === 0 ? (
+            <div className="flex flex-col gap-4 py-2">
+              <div className="flex flex-col gap-1">
+                <div className="text-[13px] font-medium text-foreground">
+                  Draft{" "}
+                  <span className="font-mono text-xs text-muted-foreground">{activeDraftId}</span>
+                </div>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  Click or Shift+Click elements on the canvas to attach source context, or describe
+                  the next page, state, or design refinement.
+                </p>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                {STARTER_PROMPTS.map((suggestion) => (
+                  <button
+                    key={suggestion}
+                    type="button"
+                    onClick={() => setPromptInput(suggestion)}
+                    className="rounded-lg border bg-card px-3 py-2 text-left text-xs leading-relaxed text-foreground/85 transition-colors hover:border-foreground/20 hover:text-foreground"
+                  >
+                    {suggestion}
+                  </button>
+                ))}
+              </div>
+            </div>
           ) : (
-            <>
-              {session.messages.map((msg) => (
-                <Card
-                  key={msg.id}
-                  size="sm"
-                  className={cn(
-                    msg.role === "user"
-                      ? "ml-6 bg-foreground text-background"
-                      : "mr-3 bg-muted/40 text-foreground",
-                  )}
-                >
-                  <CardHeader>
-                    <CardTitle
-                      className={cn(
-                        "flex items-center justify-between text-[10px] font-medium",
-                        msg.role === "user" ? "text-background/70" : "text-muted-foreground",
-                      )}
-                    >
-                      <span>{msg.role === "user" ? "You" : session.adapterId}</span>
-                      {msg.stopReason && <span className="font-mono">{msg.stopReason}</span>}
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent className="flex flex-col gap-1.5 text-xs">
-                    {msg.text && (
-                      <div className="whitespace-pre-wrap leading-relaxed">{msg.text}</div>
-                    )}
-                    {msg.toolCalls && msg.toolCalls.length > 0 && (
-                      <div className="flex flex-col gap-1 pt-1">
-                        {msg.toolCalls.map((tc) => (
-                          <div
-                            key={tc.toolCallId}
-                            className="flex items-center justify-between rounded border bg-card px-2 py-1 font-mono text-[10px] text-foreground"
-                          >
-                            <span className="flex items-center gap-1 truncate">
-                              <WrenchIcon className="size-3 shrink-0 text-primary" />
-                              {tc.title}
-                            </span>
-                            <Badge variant={tc.status === "completed" ? "secondary" : "outline"}>
-                              {tc.status}
-                            </Badge>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </CardContent>
-                </Card>
-              ))}
+            session.messages.map((msg) => (
+              <div
+                key={msg.id}
+                className={cn("flex min-w-0 flex-col gap-1", msg.role === "user" && "items-end")}
+              >
+                {msg.role === "user" ? (
+                  <div className="max-w-[92%] break-words rounded-xl bg-muted px-3 py-2 text-[13px] leading-relaxed whitespace-pre-wrap text-foreground">
+                    {msg.text}
+                  </div>
+                ) : (
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <div className="text-[11px] font-medium text-muted-foreground">
+                      {activeAdapter?.name.replace(/\s*\(ACP\)\s*$/i, "") ?? "Agent"}
+                    </div>
+                    <div className="break-words text-[13px] leading-relaxed whitespace-pre-wrap text-foreground">
+                      {msg.text || "…"}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ))
+          )}
 
+          {/* Collapsible Tool Calls across messages */}
+          {session &&
+            (() => {
+              const allTools = session.messages.flatMap((m) => m.toolCalls ?? []);
+              if (allTools.length === 0) return null;
+              return (
+                <div className="flex flex-col gap-1">
+                  {allTools.map((tool) => {
+                    const isOpen = Boolean(expandedTools[tool.toolCallId]);
+                    return (
+                      <div
+                        key={tool.toolCallId}
+                        className="overflow-hidden rounded-lg border bg-card/80 text-xs"
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedTools((prev) => ({
+                              ...prev,
+                              [tool.toolCallId]: !prev[tool.toolCallId],
+                            }))
+                          }
+                          className="flex h-7 w-full items-center gap-1.5 px-2.5 text-left text-[11px] text-muted-foreground hover:text-foreground"
+                        >
+                          <ChevronRightIcon
+                            className={cn(
+                              "size-3 shrink-0 transition-transform",
+                              isOpen && "rotate-90",
+                            )}
+                          />
+                          <WrenchIcon className="size-3 shrink-0" />
+                          <span className="min-w-0 flex-1 truncate font-mono text-foreground/90">
+                            {tool.title}
+                          </span>
+                          <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                            {tool.status}
+                          </span>
+                        </button>
+                        {isOpen && (
+                          <pre className="max-h-36 overflow-auto border-t bg-muted/40 p-2 font-mono text-[10px] leading-relaxed text-muted-foreground">
+                            {JSON.stringify(
+                              { kind: tool.kind, status: tool.status, input: tool.rawInput },
+                              null,
+                              2,
+                            )}
+                          </pre>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+
+          {/* Pending Permission Requests */}
+          {session && session.pendingPermissions.length > 0 && (
+            <div className="flex flex-col gap-2">
               {session.pendingPermissions.map((perm) => (
-                <Alert key={perm.requestId}>
-                  <ShieldAlertIcon />
-                  <AlertTitle>Permission Required: {perm.title}</AlertTitle>
-                  <AlertDescription className="flex flex-wrap gap-1.5 pt-1">
+                <div
+                  key={perm.requestId}
+                  className="flex flex-col gap-2.5 rounded-xl border border-amber-500/30 bg-card p-3"
+                >
+                  <div className="flex items-start gap-2">
+                    <ShieldAlertIcon className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-medium text-foreground">Permission required</div>
+                      <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
+                        {perm.title}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap justify-end gap-1.5">
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => void resolveAcpPermission(perm.requestId, { cancelled: true })}
+                    >
+                      Deny
+                    </Button>
                     {perm.options.map((opt) => (
                       <Button
                         key={opt.optionId}
                         size="xs"
-                        variant={opt.kind.startsWith("reject") ? "outline" : "default"}
+                        variant={opt.kind.startsWith("allow") ? "default" : "outline"}
                         onClick={() =>
-                          resolveAcpPermission(perm.requestId, { optionId: opt.optionId })
+                          void resolveAcpPermission(perm.requestId, { optionId: opt.optionId })
                         }
                       >
-                        <CheckIcon data-icon="inline-start" /> {opt.name}
+                        <CheckIcon data-icon="inline-start" />
+                        {opt.name}
                       </Button>
                     ))}
-                    <Button
-                      size="xs"
-                      variant="destructive"
-                      onClick={() => resolveAcpPermission(perm.requestId, { cancelled: true })}
-                    >
-                      <XIcon data-icon="inline-start" /> Cancel
-                    </Button>
-                  </AlertDescription>
-                </Alert>
+                  </div>
+                </div>
               ))}
-            </>
+            </div>
           )}
+
+          <div ref={scrollAnchorRef} />
         </div>
       </ScrollArea>
 
-      <Separator />
+      {/* Composer with Multi-Element Context Chips & Seamless Harness/Model/Reasoning Picker */}
+      <div className="shrink-0 border-t bg-sidebar p-2.5">
+        {(selectedElements.length > 0 || selectedFrame || openCommentsCount > 0 || lastCapture) && (
+          <div className="mb-2 flex flex-wrap items-center gap-1">
+            {selectedFrame && (
+              <span className="inline-flex max-w-full items-center gap-1 rounded-md border bg-card px-2 py-0.5 font-mono text-[10.5px] text-foreground">
+                <span className="truncate">{selectedFrame.title}</span>
+              </span>
+            )}
+            {selectedElements.map((el) => {
+              const chipKey = `${el.frameId ?? ""}::${el.selector}`;
+              const label = el.sourceFile
+                ? `${el.sourceFile.split("/").pop()}:${el.sourceLine ?? 1}`
+                : (el.componentName ?? el.selector);
+              return (
+                <span
+                  key={chipKey}
+                  title={`${el.componentName ?? el.tagName} (${el.selector})`}
+                  className="inline-flex max-w-full items-center gap-1 rounded-md border border-selection/30 bg-selection/10 px-2 py-0.5 font-mono text-[10.5px] text-foreground"
+                >
+                  <CrosshairIcon className="size-2.5 shrink-0 text-selection" />
+                  <span className="max-w-44 truncate">{label}</span>
+                  <button
+                    type="button"
+                    onClick={() => removeSelectedElement(el.selector, el.frameId)}
+                    className="ml-0.5 rounded hover:bg-foreground/10"
+                    title="Remove element context"
+                  >
+                    <XIcon className="size-2.5" />
+                  </button>
+                </span>
+              );
+            })}
+            {selectedElements.length > 1 && (
+              <button
+                type="button"
+                onClick={clearSelectedElements}
+                className="px-1 text-[10.5px] text-muted-foreground hover:text-foreground"
+              >
+                Clear ({selectedElements.length})
+              </button>
+            )}
+            {openCommentsCount > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-md border bg-card px-2 py-0.5 font-mono text-[10.5px] text-muted-foreground">
+                <MessageSquareIcon className="size-2.5" />
+                {openCommentsCount} open
+              </span>
+            )}
+            {lastCapture && (
+              <span className="inline-flex items-center gap-1 rounded-md border bg-card px-2 py-0.5 font-mono text-[10.5px] text-muted-foreground">
+                <CameraIcon className="size-2.5" />
+                Snapshot
+              </span>
+            )}
+          </div>
+        )}
 
-      {/* Context Chips + Composer */}
-      <div className="flex flex-col gap-2 bg-muted/30 p-3">
-        <div className="flex flex-wrap items-center gap-1">
-          {selectedElement && (
-            <Badge>Selected: {selectedElement.componentName ?? selectedElement.selector}</Badge>
-          )}
-          {openCommentsCount > 0 && (
-            <Badge variant="outline">{openCommentsCount} open comment(s)</Badge>
-          )}
-          {lastCapture && (
-            <Badge variant="outline">{lastCapture.screenshots.length} screenshot(s)</Badge>
-          )}
-          {session && session.queueLength > 0 && (
-            <Badge variant="secondary">{session.queueLength} queued</Badge>
-          )}
-        </div>
-
-        <Textarea
-          rows={3}
-          value={promptInput}
-          disabled={!activeDraftId}
-          onChange={(e) => setPromptInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-              e.preventDefault();
-              void handleSend();
+        <div className="flex flex-col rounded-xl border bg-card p-2 transition-colors focus-within:border-foreground/25">
+          <Textarea
+            rows={3}
+            value={promptInput}
+            onChange={(e) => setPromptInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void handleSend();
+              }
+            }}
+            placeholder={
+              activeDraftId
+                ? "Ask agent to build pages, add states, or refine UI…"
+                : "Create or activate a Draft first…"
             }
-          }}
-          placeholder={
-            activeDraftId
-              ? "Instruct agent for this Draft (Cmd/Ctrl+Enter to send)..."
-              : "Create/select a Draft to enable chat..."
-          }
-        />
-
-        <div className="flex items-center justify-between">
-          {session?.isRunning ? (
-            <Button size="xs" variant="destructive" onClick={cancelAcpTurn}>
-              <OctagonXIcon data-icon="inline-start" /> Cancel Turn
-            </Button>
-          ) : (
-            <span className="font-mono text-[10px] text-muted-foreground">
-              MCP: palladio · 4 safe primitives
-            </span>
-          )}
-          <Button size="sm" disabled={!activeDraftId || !promptInput.trim()} onClick={handleSend}>
-            <SendIcon data-icon="inline-start" /> Send
-          </Button>
+            disabled={!activeDraftId}
+            className="min-h-14 resize-none border-0 bg-transparent p-1 text-[13px] shadow-none focus-visible:ring-0"
+          />
+          <div className="mt-1.5 flex items-center justify-between gap-2 px-0.5">
+            <AgentHarnessPicker />
+            {session?.isRunning ? (
+              <Button size="xs" variant="destructive" onClick={() => void cancelAcpTurn()}>
+                <OctagonXIcon data-icon="inline-start" /> Stop
+              </Button>
+            ) : (
+              <Button
+                size="xs"
+                disabled={!activeDraftId || !promptInput.trim()}
+                onClick={() => void handleSend()}
+              >
+                <SendIcon data-icon="inline-start" /> Send
+              </Button>
+            )}
+          </div>
         </div>
       </div>
     </aside>

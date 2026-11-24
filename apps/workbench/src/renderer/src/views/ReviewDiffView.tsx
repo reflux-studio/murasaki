@@ -1,27 +1,18 @@
 import {
   AlertTriangleIcon,
   CheckCircle2Icon,
+  CheckIcon,
   GitCompareIcon,
+  PanelRightIcon,
   PlayIcon,
   ShieldCheckIcon,
-  SparklesIcon,
   SquareIcon,
+  XIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PreviewFrame, type PreviewFrameHandle } from "@/components/PreviewFrame";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
-import {
-  Empty,
-  EmptyContent,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
@@ -32,7 +23,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Separator } from "@/components/ui/separator";
+import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/store/workbench-store";
 import type { DomDiffResult, PromoteGovernanceInput } from "../../../shared/ipc-types";
 
@@ -43,9 +34,12 @@ export function ReviewDiffView() {
     activeRoute,
     reviewSession,
     auditReport,
+    rightDrawer,
     busy,
+    setRightDrawer,
     startReview,
     stopReview,
+    runBaselineAudit,
     recordException,
     completeReviewAndMerge,
   } = useWorkbenchStore();
@@ -61,7 +55,6 @@ export function ReviewDiffView() {
 
   const [exceptionTargetId, setExceptionTargetId] = useState<string | null>(null);
   const [exceptionReason, setExceptionReason] = useState("");
-
   const [selectedProposalIds, setSelectedProposalIds] = useState<Record<string, boolean>>({});
   const [scopeOverrides, setScopeOverrides] = useState<Record<string, "project" | "design-system">>(
     {},
@@ -117,7 +110,7 @@ export function ReviewDiffView() {
         v2Ref.current.clearDiffHighlights();
       }
     } catch {
-      // Ignore transient load timing errors
+      // ignore transient load timing
     }
   }, [v1Ready, v2Ready, highlightDiff]);
 
@@ -127,194 +120,324 @@ export function ReviewDiffView() {
 
   if (!selectedProjectId || !activeDraftId) {
     return (
-      <div className="flex h-full items-center justify-center p-8">
-        <Empty className="max-w-md border">
-          <EmptyHeader>
-            <EmptyMedia variant="icon">
-              <GitCompareIcon />
-            </EmptyMedia>
-            <EmptyTitle>No Active Draft Selected</EmptyTitle>
-            <EmptyDescription>
-              Select a Project and create or activate a Draft to compare V1 baseline vs V2 Draft
-              changes.
-            </EmptyDescription>
-          </EmptyHeader>
-        </Empty>
+      <div className="canvas-dot-grid flex flex-1 items-center justify-center p-8">
+        <div className="flex max-w-sm flex-col items-center gap-2 rounded-xl border bg-card p-6 text-center shadow-xs">
+          <GitCompareIcon className="size-6 text-muted-foreground" />
+          <div className="text-sm font-medium">No active Draft</div>
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            Create or select an isolated Draft worktree to compare V1 baseline against V2 changes.
+          </p>
+        </div>
       </div>
     );
   }
 
   if (!reviewSession) {
     return (
-      <div className="flex h-full items-center justify-center p-8">
-        <Empty className="max-w-lg border bg-card shadow-xs">
-          <EmptyHeader>
-            <EmptyMedia variant="icon">
-              <GitCompareIcon />
-            </EmptyMedia>
-            <EmptyTitle>Side-by-Side V1 / V2 & DS Delta Review</EmptyTitle>
-            <EmptyDescription>
-              Palladio Core will launch an isolated read-only{" "}
-              <span className="font-mono text-foreground">V1</span> comparison worktree alongside
-              active <span className="font-mono text-foreground">V2</span> Draft (
-              <span className="font-mono text-foreground">{activeDraftId}</span>) on two dynamic
-              ports, compute <span className="font-mono text-foreground">Baseline Audit</span> +{" "}
-              <span className="font-mono text-foreground">DS Delta</span>, and verify everything
-              before explicit <span className="font-mono text-foreground">Promote</span>.
-            </EmptyDescription>
-          </EmptyHeader>
-          <EmptyContent>
-            <Button disabled={busy} onClick={startReview}>
-              <PlayIcon data-icon="inline-start" /> Start Dual-Port Review ({activeRoute})
-            </Button>
-          </EmptyContent>
-        </Empty>
+      <div className="canvas-dot-grid flex flex-1 items-center justify-center p-8">
+        <div className="flex max-w-md flex-col items-center gap-4 rounded-xl border bg-card p-7 text-center shadow-xs">
+          <div className="flex size-10 items-center justify-center rounded-xl bg-muted text-foreground">
+            <GitCompareIcon className="size-5" />
+          </div>
+          <div>
+            <div className="text-sm font-semibold text-foreground">
+              Side-by-Side V1 / V2 &amp; DS Delta Review
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+              Launches an isolated read-only <code className="font-mono text-foreground">V1</code>{" "}
+              baseline worktree alongside{" "}
+              <code className="font-mono text-foreground">{activeDraftId}</code> on two dynamic
+              ports with live DOM diffing and explicit Promote gates.
+            </p>
+          </div>
+          <Button disabled={busy} onClick={() => void startReview()}>
+            <PlayIcon data-icon="inline-start" />
+            {busy ? "Launching V1 / V2…" : "Start V1 / V2 Review"}
+          </Button>
+        </div>
       </div>
     );
   }
 
-  const routePath = reviewSession.route.startsWith("/")
-    ? reviewSession.route
-    : `/${reviewSession.route}`;
-  const v1Url = `${reviewSession.v1Url}${routePath}`;
-  const v2Url = `${reviewSession.v2Url}${routePath}`;
+  const normalizedRoute = activeRoute.startsWith("/") ? activeRoute : `/${activeRoute}`;
+  const v1Url = reviewSession.v1Url;
+  const v2Url = reviewSession.v2Url;
 
-  const report = auditReport ?? reviewSession.auditReport;
-  const pendingProposals = report.dsDelta.pendingProposals;
+  const pendingProposals = auditReport?.dsDelta.pendingProposals ?? [];
+  const blockingIssues = auditReport?.blockingIssues ?? [];
+  const selectedCount = pendingProposals.filter((p) => selectedProposalIds[p.id]).length;
+  const deltaOpen = rightDrawer === "delta";
 
-  const selectedPromotions: PromoteGovernanceInput[] = pendingProposals
-    .filter((p) => selectedProposalIds[p.id])
-    .map((p) => {
-      const targetScope = scopeOverrides[p.id] ?? p.scope;
-      return {
+  const handleMergeAndPromote = async () => {
+    const promotions: PromoteGovernanceInput[] = pendingProposals
+      .filter((p) => selectedProposalIds[p.id])
+      .map((p) => ({
         proposalId: p.id,
-        draftId: activeDraftId,
-        targetScope,
-        releaseBump: targetScope === "design-system" ? releaseBump : undefined,
-        releaseNotes: `Promoted from review of Draft ${activeDraftId}`,
-      };
-    });
+        targetScope: scopeOverrides[p.id] ?? p.scope,
+        releaseDesignSystemBump:
+          (scopeOverrides[p.id] ?? p.scope) === "design-system" ? releaseBump : undefined,
+      }));
+    await completeReviewAndMerge(
+      promotions,
+      `Promote & merge Draft ${activeDraftId} into project main`,
+    );
+  };
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
-      {/* Review Control Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-card px-4 py-2">
-        <div className="flex items-center gap-2">
-          <Badge variant="outline">V1 Baseline :{reviewSession.v1Port}</Badge>
-          <span className="text-xs text-muted-foreground">vs</span>
-          <Badge>
-            V2 Draft ({activeDraftId}) :{reviewSession.v2Port}
-          </Badge>
-          {domDiff && (
-            <div className="flex items-center gap-1.5">
-              <Badge variant="secondary">+{domDiff.added.length} added</Badge>
-              <Badge variant="outline">~{domDiff.modified.length} modified</Badge>
-              <Badge variant="destructive">-{domDiff.removed.length} removed</Badge>
-            </div>
-          )}
+    <div className="relative flex min-h-0 flex-1 overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Ryugi GroupVerdict-style Single-Row Inline Bar (44px) */}
+        <div className="flex h-11 shrink-0 items-center justify-between gap-3 border-b bg-card px-4 text-xs">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="rounded-md bg-foreground px-2 py-0.5 font-mono text-[11px] font-medium text-background">
+              {activeDraftId}
+            </span>
+            <span className="font-mono text-muted-foreground">{normalizedRoute}</span>
+            <span className="h-3.5 w-px bg-border" />
+            {domDiff ? (
+              <span className="flex items-center gap-2 font-mono tabular-nums text-[11px]">
+                <span className="text-live">+{domDiff.added.length}</span>
+                <span className="text-amber-600 dark:text-amber-400">
+                  ~{domDiff.modified.length}
+                </span>
+                <span className="text-destructive">-{domDiff.removed.length}</span>
+              </span>
+            ) : (
+              <span className="text-muted-foreground">Computing diff…</span>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSyncScroll((v) => !v)}
+              className={cn(
+                "h-7 rounded-md px-2 text-xs transition-colors",
+                syncScroll
+                  ? "bg-muted font-medium text-foreground"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              Sync scroll
+            </button>
+            <button
+              type="button"
+              onClick={() => setHighlightDiff((v) => !v)}
+              className={cn(
+                "h-7 rounded-md px-2 text-xs transition-colors",
+                highlightDiff
+                  ? "bg-muted font-medium text-foreground"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              Highlight
+            </button>
+            <button
+              type="button"
+              onClick={() => void runBaselineAudit()}
+              disabled={busy}
+              className={cn(
+                "inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs transition-colors hover:bg-muted",
+                auditReport
+                  ? auditReport.passed
+                    ? "text-live"
+                    : "text-destructive"
+                  : "text-muted-foreground",
+              )}
+            >
+              <ShieldCheckIcon className="size-3.5" />
+              {auditReport
+                ? auditReport.passed
+                  ? "Audit pass"
+                  : `${blockingIssues.length} blocking`
+                : "Audit"}
+            </button>
+
+            <span className="h-3.5 w-px bg-border" />
+
+            <Button
+              size="xs"
+              variant={deltaOpen ? "default" : "outline"}
+              onClick={() => setRightDrawer(deltaOpen ? null : "delta")}
+            >
+              <PanelRightIcon data-icon="inline-start" />
+              DS Delta ({pendingProposals.length + blockingIssues.length})
+            </Button>
+
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => void stopReview(false)}
+              title="Stop review session"
+            >
+              <SquareIcon className="size-3" />
+            </Button>
+          </div>
         </div>
-        <div className="flex items-center gap-2">
-          <Button
-            size="sm"
-            variant={syncScroll ? "default" : "outline"}
-            onClick={() => setSyncScroll(!syncScroll)}
-          >
-            Sync Scroll: {syncScroll ? "ON" : "OFF"}
-          </Button>
-          <Button
-            size="sm"
-            variant={highlightDiff ? "default" : "outline"}
-            onClick={() => setHighlightDiff(!highlightDiff)}
-          >
-            Diff Highlights: {highlightDiff ? "ON" : "OFF"}
-          </Button>
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => stopReview(false)}>
-            <SquareIcon data-icon="inline-start" /> Close Review
-          </Button>
+
+        {/* Full-Bleed Side-by-Side Verify Canvas */}
+        <div className="canvas-dot-grid relative grid min-h-0 flex-1 grid-cols-2 gap-5 p-5 pb-20">
+          <div className="flex min-h-0 flex-col gap-2">
+            <div className="flex items-center justify-between px-0.5 text-xs">
+              <span className="font-medium text-foreground">
+                V1 · Baseline <span className="font-mono text-muted-foreground">(main)</span>
+              </span>
+              <span className="font-mono tabular-nums text-[11px] text-muted-foreground">
+                :{reviewSession.v1Port}
+              </span>
+            </div>
+            <div className="min-h-0 flex-1 overflow-hidden rounded-lg border bg-white shadow-sm">
+              <PreviewFrame
+                ref={v1Ref}
+                src={v1Url}
+                title="V1 Baseline Preview"
+                className="h-full w-full border-0"
+                onReady={() => setV1Ready(true)}
+                onScroll={(scrollY) => {
+                  if (syncScroll) v2Ref.current?.scrollTo(scrollY);
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="flex min-h-0 flex-col gap-2">
+            <div className="flex items-center justify-between px-0.5 text-xs">
+              <span className="font-medium text-foreground">
+                V2 · Draft{" "}
+                <span className="font-mono text-muted-foreground">({activeDraftId})</span>
+              </span>
+              <span className="font-mono tabular-nums text-[11px] text-muted-foreground">
+                :{reviewSession.v2Port}
+              </span>
+            </div>
+            <div className="min-h-0 flex-1 overflow-hidden rounded-lg border bg-white shadow-sm">
+              <PreviewFrame
+                ref={v2Ref}
+                src={v2Url}
+                title="V2 Draft Preview"
+                className="h-full w-full border-0"
+                onReady={() => setV2Ready(true)}
+                onScroll={(scrollY) => {
+                  if (syncScroll) v1Ref.current?.scrollTo(scrollY);
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Bottom-Center Dark Decision Dock */}
+          <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center px-4">
+            <div className="pointer-events-auto flex h-11 items-center gap-3 rounded-xl bg-dock px-4 text-[13px] text-dock-foreground shadow-xl">
+              <span className="font-mono text-xs">{activeDraftId}</span>
+              <span className="h-4 w-px bg-white/15" />
+              <span className="tabular-nums text-xs text-white/75">
+                {blockingIssues.length > 0
+                  ? `${blockingIssues.length} blocking issue${blockingIssues.length > 1 ? "s" : ""}`
+                  : `${selectedCount}/${pendingProposals.length} proposals selected`}
+              </span>
+              <button
+                type="button"
+                onClick={() => setRightDrawer(deltaOpen ? null : "delta")}
+                className="h-7 rounded-md px-2 text-xs text-white/80 hover:bg-white/10 hover:text-white"
+              >
+                {deltaOpen ? "Hide Delta" : "Inspect Delta"}
+              </button>
+              <Button
+                size="xs"
+                disabled={busy || blockingIssues.length > 0}
+                onClick={() => void handleMergeAndPromote()}
+              >
+                <CheckIcon data-icon="inline-start" />
+                Merge &amp; Promote
+              </Button>
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* Dual Chromium Panes + DS Delta Review Sidebar */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div className="grid min-w-0 flex-1 grid-cols-2 gap-3 bg-muted/50 p-3">
-          <Card className="flex min-h-0 flex-col overflow-hidden py-0">
-            <div className="flex items-center justify-between border-b bg-muted/40 px-3 py-1.5 text-xs">
-              <span className="font-semibold">V1 Baseline (Read-Only)</span>
-              <span className="font-mono text-muted-foreground">
-                {reviewSession.baseCommitSha.slice(0, 7)}
-              </span>
-            </div>
-            <PreviewFrame
-              ref={v1Ref}
-              src={v1Url}
-              title="V1 Baseline Preview"
-              className="min-h-0 flex-1 border-0 bg-card"
-              onReady={() => setV1Ready(true)}
-            />
-          </Card>
+      {/* Right On-Demand DS Delta & Promote Drawer */}
+      {deltaOpen && (
+        <aside className="flex w-96 shrink-0 flex-col border-l bg-card">
+          <div className="flex h-11 shrink-0 items-center justify-between border-b px-4">
+            <span className="text-xs font-semibold">DS Delta &amp; Governance</span>
+            <button
+              type="button"
+              onClick={() => setRightDrawer(null)}
+              className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <XIcon className="size-3.5" />
+            </button>
+          </div>
 
-          <Card className="flex min-h-0 flex-col overflow-hidden border-primary/40 py-0">
-            <div className="flex items-center justify-between border-b bg-primary/10 px-3 py-1.5 text-xs">
-              <span className="font-semibold text-primary">V2 Draft ({activeDraftId})</span>
-              <span className="font-mono text-primary">:{reviewSession.v2Port}</span>
-            </div>
-            <PreviewFrame
-              ref={v2Ref}
-              src={v2Url}
-              title="V2 Draft Preview"
-              className="min-h-0 flex-1 border-0 bg-card"
-              onReady={() => setV2Ready(true)}
-              onScroll={(y) => {
-                if (syncScroll) {
-                  v1Ref.current?.scrollTo(y);
-                }
-              }}
-            />
-          </Card>
-        </div>
+          <ScrollArea className="min-h-0 flex-1">
+            <div className="flex flex-col gap-5 p-4 text-xs">
+              {/* Reused Assets */}
+              <div>
+                <div className="mb-2 font-medium text-muted-foreground">Reused assets</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(auditReport?.dsDelta.reusedComponents ?? []).map((id) => (
+                    <span
+                      key={id}
+                      className="rounded-md border bg-muted/50 px-2 py-0.5 font-mono text-[11px]"
+                    >
+                      {id}
+                    </span>
+                  ))}
+                  {(auditReport?.dsDelta.reusedPatterns ?? []).map((id) => (
+                    <span
+                      key={id}
+                      className="rounded-md border bg-muted/50 px-2 py-0.5 font-mono text-[11px]"
+                    >
+                      pattern:{id}
+                    </span>
+                  ))}
+                  {(auditReport?.dsDelta.reusedComponents.length ?? 0) === 0 &&
+                    (auditReport?.dsDelta.reusedPatterns.length ?? 0) === 0 && (
+                      <span className="text-muted-foreground">No reused assets detected yet.</span>
+                    )}
+                </div>
+              </div>
 
-        {/* Right Governance & DS Delta Sidebar */}
-        <ScrollArea className="w-96 shrink-0 overflow-hidden border-l bg-muted/25">
-          <div className="flex min-w-0 flex-col gap-3 p-3">
-            <Card size="sm">
-              <CardHeader className="border-b">
-                <CardTitle className="flex items-center gap-1.5">
-                  <ShieldCheckIcon className="size-3.5 text-primary" /> Baseline Audit
-                </CardTitle>
-                <CardAction>
-                  <Badge variant={report.passed ? "secondary" : "destructive"}>
-                    {report.passed ? "PASSED" : `${report.blockingIssues.length} Blocking`}
-                  </Badge>
-                </CardAction>
-              </CardHeader>
-              <CardContent className="flex flex-col gap-2 text-xs">
-                {report.blockingIssues.length === 0 ? (
-                  <div className="flex items-center gap-1.5 text-muted-foreground">
-                    <CheckCircle2Icon className="size-4 text-primary" /> Zero blocking deviations.
+              {/* Blocking Issues & Inline Controlled Exception */}
+              <div>
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="font-medium text-muted-foreground">
+                    Audit findings ({blockingIssues.length})
+                  </span>
+                </div>
+                {blockingIssues.length === 0 ? (
+                  <div className="flex items-center gap-1.5 rounded-lg border bg-muted/30 px-3 py-2 text-live">
+                    <CheckCircle2Icon className="size-3.5" /> Zero blocking issues
                   </div>
                 ) : (
-                  report.blockingIssues.map((issue) => (
-                    <Alert key={issue.id} variant="destructive">
-                      <AlertTriangleIcon />
-                      <AlertTitle className="flex items-center justify-between gap-2">
-                        <span>{issue.category}</span>
-                        <span className="font-mono text-[10px]">
-                          {issue.file}:{issue.line}
-                        </span>
-                      </AlertTitle>
-                      <AlertDescription className="flex flex-col gap-2">
-                        <span>{issue.message}</span>
+                  <div className="flex flex-col gap-2">
+                    {blockingIssues.map((issue) => (
+                      <div
+                        key={issue.id}
+                        className="flex flex-col gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3"
+                      >
+                        <div className="flex items-start gap-2">
+                          <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0 text-destructive" />
+                          <div className="min-w-0 flex-1">
+                            <div className="font-mono text-[11px] font-medium text-foreground">
+                              {issue.file}:{issue.line}
+                            </div>
+                            <p className="mt-0.5 text-muted-foreground">{issue.message}</p>
+                          </div>
+                        </div>
+
                         {exceptionTargetId === issue.id ? (
                           <div className="flex flex-col gap-1.5">
                             <Input
                               value={exceptionReason}
                               onChange={(e) => setExceptionReason(e.target.value)}
-                              placeholder="Approval rationale for Exception Ledger..."
+                              placeholder="Reason for controlled exception…"
+                              className="h-7 bg-card text-xs"
                             />
                             <div className="flex justify-end gap-1">
                               <Button
                                 size="xs"
-                                variant="outline"
+                                variant="ghost"
                                 onClick={() => setExceptionTargetId(null)}
                               >
                                 Cancel
@@ -324,6 +447,7 @@ export function ReviewDiffView() {
                                 disabled={!exceptionReason.trim()}
                                 onClick={async () => {
                                   await recordException({
+                                    draftId: activeDraftId,
                                     page: issue.file,
                                     element: issue.element,
                                     targetRule: issue.targetRule,
@@ -332,198 +456,118 @@ export function ReviewDiffView() {
                                         ? "token-drift"
                                         : issue.category === "unregistered-component"
                                           ? "unregistered-component"
-                                          : "other",
-                                    reason: exceptionReason,
+                                          : "ddr-deviation",
+                                    reason: exceptionReason.trim(),
                                   });
                                   setExceptionTargetId(null);
                                   setExceptionReason("");
                                 }}
                               >
-                                Confirm Exception
+                                Record exception
                               </Button>
                             </div>
                           </div>
                         ) : (
-                          <div>
+                          <div className="flex justify-end">
                             <Button
                               size="xs"
                               variant="outline"
                               onClick={() => setExceptionTargetId(issue.id)}
                             >
-                              Mark as Controlled Exception
+                              Record controlled exception
                             </Button>
                           </div>
                         )}
-                      </AlertDescription>
-                    </Alert>
-                  ))
-                )}
-
-                {report.advisories.length > 0 && (
-                  <div className="flex flex-col gap-1.5 pt-1">
-                    <span className="font-medium text-muted-foreground">
-                      Non-blocking Advisories ({report.advisories.length})
-                    </span>
-                    {report.advisories.map((adv) => (
-                      <Alert key={adv.id}>
-                        <AlertDescription>
-                          <span className="font-mono">
-                            {adv.file}:{adv.line}
-                          </span>{" "}
-                          — {adv.message}
-                        </AlertDescription>
-                      </Alert>
+                      </div>
                     ))}
                   </div>
                 )}
-              </CardContent>
-            </Card>
+              </div>
 
-            <Card size="sm">
-              <CardHeader className="border-b">
-                <CardTitle className="flex items-center gap-1.5">
-                  <SparklesIcon className="size-3.5 text-primary" /> DS Delta & Explicit Promote
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="flex flex-col gap-3 text-xs">
-                <div className="flex flex-col gap-1">
-                  <span className="font-medium text-muted-foreground">Reused Assets</span>
-                  <div className="flex flex-wrap gap-1">
-                    {report.dsDelta.reusedComponents.map((c) => (
-                      <Badge key={c} variant="secondary">
-                        comp:{c}
-                      </Badge>
-                    ))}
-                    {report.dsDelta.reusedPatterns.map((p) => (
-                      <Badge key={p}>pattern:{p}</Badge>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex flex-col gap-1">
+              {/* Pending Governance Proposals */}
+              <div>
+                <div className="mb-2 flex items-center justify-between">
                   <span className="font-medium text-muted-foreground">
-                    Changed Pages (
-                    {report.dsDelta.addedPages.length + report.dsDelta.modifiedPages.length})
+                    Pending proposals ({pendingProposals.length})
                   </span>
-                  <div className="flex flex-col gap-0.5 font-mono text-[11px]">
-                    {report.dsDelta.addedPages.map((p) => (
-                      <div key={p}>+ {p}</div>
-                    ))}
-                    {report.dsDelta.modifiedPages.map((p) => (
-                      <div key={p}>~ {p}</div>
-                    ))}
-                  </div>
+                  <Select
+                    value={releaseBump}
+                    onValueChange={(v) => setReleaseBump(v as "patch" | "minor" | "major")}
+                  >
+                    <SelectTrigger size="sm" className="h-6 w-24 font-mono text-[11px]">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        <SelectItem value="patch">patch</SelectItem>
+                        <SelectItem value="minor">minor</SelectItem>
+                        <SelectItem value="major">major</SelectItem>
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
                 </div>
 
-                <Separator />
-
-                <div className="flex flex-col gap-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold">
-                      Proposed Governance Items ({pendingProposals.length})
-                    </span>
-                    {selectedPromotions.some((p) => p.targetScope === "design-system") && (
-                      <Select
-                        value={releaseBump}
-                        onValueChange={(val) => setReleaseBump(val as "patch" | "minor" | "major")}
-                      >
-                        <SelectTrigger size="sm" className="font-mono text-xs">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectGroup>
-                            <SelectItem value="patch">DS bump: patch</SelectItem>
-                            <SelectItem value="minor">DS bump: minor</SelectItem>
-                            <SelectItem value="major">DS bump: major</SelectItem>
-                          </SelectGroup>
-                        </SelectContent>
-                      </Select>
-                    )}
-                  </div>
-
-                  {pendingProposals.length === 0 ? (
-                    <p className="text-muted-foreground">
-                      No pending governance proposals in this Draft.
-                    </p>
-                  ) : (
-                    pendingProposals.map((prop) => {
-                      const checked = Boolean(selectedProposalIds[prop.id]);
-                      const scope = scopeOverrides[prop.id] ?? prop.scope;
+                {pendingProposals.length === 0 ? (
+                  <p className="text-muted-foreground">No pending proposals on this Draft.</p>
+                ) : (
+                  <div className="flex flex-col divide-y rounded-xl border">
+                    {pendingProposals.map((proposal) => {
+                      const propCheckboxId = `proposal-check-${proposal.id}`;
                       return (
-                        <div
-                          key={prop.id}
-                          className="flex items-start gap-2 rounded-lg border bg-card p-2"
-                        >
-                          <Checkbox
-                            checked={checked}
-                            onCheckedChange={(val) =>
-                              setSelectedProposalIds((prev) => ({
+                        <div key={proposal.id} className="flex flex-col gap-2 p-3">
+                          <div className="flex items-start gap-2">
+                            <Checkbox
+                              id={propCheckboxId}
+                              checked={Boolean(selectedProposalIds[proposal.id])}
+                              onCheckedChange={(checked) =>
+                                setSelectedProposalIds((prev) => ({
+                                  ...prev,
+                                  [proposal.id]: Boolean(checked),
+                                }))
+                              }
+                              className="mt-0.5"
+                            />
+                            <label
+                              htmlFor={propCheckboxId}
+                              className="min-w-0 flex-1 cursor-pointer"
+                            >
+                              <div className="font-medium text-foreground">{proposal.title}</div>
+                              <div className="mt-0.5 font-mono text-[10.5px] text-muted-foreground">
+                                {proposal.kind}
+                              </div>
+                            </label>
+                          </div>
+                          <Select
+                            value={scopeOverrides[proposal.id] ?? proposal.scope}
+                            onValueChange={(v) =>
+                              setScopeOverrides((prev) => ({
                                 ...prev,
-                                [prop.id]: Boolean(val),
+                                [proposal.id]: v as "project" | "design-system",
                               }))
                             }
-                          />
-                          <div className="flex min-w-0 flex-1 flex-col gap-1">
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="truncate font-medium">{prop.title}</span>
-                              <Badge>{prop.kind}</Badge>
-                            </div>
-                            <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
-                              <span className="font-mono">{prop.id}</span>
-                              {prop.kind === "ddr" ? (
-                                <Select
-                                  value={scope}
-                                  onValueChange={(val) =>
-                                    setScopeOverrides((prev) => ({
-                                      ...prev,
-                                      [prop.id]: val as "project" | "design-system",
-                                    }))
-                                  }
-                                >
-                                  <SelectTrigger size="sm" className="h-6 font-mono text-[10px]">
-                                    <SelectValue />
-                                  </SelectTrigger>
-                                  <SelectContent>
-                                    <SelectGroup>
-                                      <SelectItem value="project">Target: Project</SelectItem>
-                                      <SelectItem value="design-system">
-                                        Target: DesignSystem
-                                      </SelectItem>
-                                    </SelectGroup>
-                                  </SelectContent>
-                                </Select>
-                              ) : (
-                                <span className="font-mono">Target: DesignSystem</span>
-                              )}
-                            </div>
-                          </div>
+                          >
+                            <SelectTrigger size="sm" className="h-7 text-xs">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectGroup>
+                                <SelectItem value="project">Promote to Project scope</SelectItem>
+                                <SelectItem value="design-system">
+                                  Promote upstream to DesignSystem
+                                </SelectItem>
+                              </SelectGroup>
+                            </SelectContent>
+                          </Select>
                         </div>
                       );
-                    })
-                  )}
-                </div>
-
-                {!report.passed && (
-                  <Alert>
-                    <AlertTriangleIcon />
-                    <AlertDescription>
-                      Resolve or exempt blocking Baseline Audit issues before accepting this Draft.
-                    </AlertDescription>
-                  </Alert>
+                    })}
+                  </div>
                 )}
-
-                <Button
-                  className="w-full"
-                  disabled={busy || !report.passed}
-                  onClick={() => completeReviewAndMerge(selectedPromotions)}
-                >
-                  Promote ({selectedPromotions.length}) & Accept Draft
-                </Button>
-              </CardContent>
-            </Card>
-          </div>
-        </ScrollArea>
-      </div>
+              </div>
+            </div>
+          </ScrollArea>
+        </aside>
+      )}
     </div>
   );
 }

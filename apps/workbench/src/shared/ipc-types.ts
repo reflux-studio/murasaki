@@ -1,10 +1,20 @@
 import type {
   AcpChatMessage,
+  AcpConfigOptionChoice,
+  AcpConfigOptionView,
   AcpContextPayload,
   AcpDraftSessionSnapshot,
   AcpSessionEvent,
   AgentAdapterSpec,
   AuditReport,
+  CanvasDocument,
+  CanvasEdge,
+  CanvasFrame,
+  CanvasFrameTarget,
+  CanvasGroup,
+  CanvasGroupKind,
+  CanvasNote,
+  CanvasPage,
   CaptureRouteResult,
   CompleteReviewAndMergeInput,
   CompleteReviewAndMergeResult,
@@ -19,6 +29,7 @@ import type {
   DesignSystemSummary,
   DevServerStatusItem,
   DiscoveredAgentAdapter,
+  DiscoveredScene,
   DomDiffResult,
   DomNodeSnapshot,
   DraftRecord,
@@ -30,6 +41,7 @@ import type {
   InitProjectInput,
   InspectDesignSystemResult,
   ListExceptionsResult,
+  LoadedCanvasResult,
   ManagedServerRecord,
   ProductComponent,
   ProjectInspection,
@@ -58,11 +70,21 @@ import type { PalladioSkillEntry, PalladioSkillId } from "@palladio/skills";
 
 export type {
   AcpChatMessage,
+  AcpConfigOptionChoice,
+  AcpConfigOptionView,
   AcpContextPayload,
   AcpDraftSessionSnapshot,
   AcpSessionEvent,
   AgentAdapterSpec,
   AuditReport,
+  CanvasDocument,
+  CanvasEdge,
+  CanvasFrame,
+  CanvasFrameTarget,
+  CanvasGroup,
+  CanvasGroupKind,
+  CanvasNote,
+  CanvasPage,
   CaptureRouteResult,
   CompleteReviewAndMergeInput,
   CompleteReviewAndMergeResult,
@@ -77,6 +99,7 @@ export type {
   DesignSystemSummary,
   DevServerStatusItem,
   DiscoveredAgentAdapter,
+  DiscoveredScene,
   DomDiffResult,
   DomNodeSnapshot,
   DraftRecord,
@@ -88,6 +111,7 @@ export type {
   InitProjectInput,
   InspectDesignSystemResult,
   ListExceptionsResult,
+  LoadedCanvasResult,
   ManagedServerRecord,
   PalladioSkillEntry,
   PalladioSkillId,
@@ -192,6 +216,13 @@ export interface PalladioDesktopApi {
     }) => Promise<CaptureRouteResult>;
   };
   canvas: {
+    load: (projectId: string, draftId?: string) => Promise<LoadedCanvasResult>;
+    save: (input: {
+      projectId: string;
+      draftId?: string;
+      canvas: CanvasDocument;
+    }) => Promise<LoadedCanvasResult>;
+    listScenes: (projectId: string, draftId?: string) => Promise<DiscoveredScene[]>;
     getInspectorOverlayScript: (selectionEnabled?: boolean) => Promise<string>;
     resolveElement: (input: {
       projectId: string;
@@ -285,6 +316,12 @@ export interface PalladioDesktopApi {
       adapterId: string;
     }) => Promise<AcpDraftSessionSnapshot>;
     getSession: (projectId: string, draftId: string) => Promise<AcpDraftSessionSnapshot | null>;
+    setConfigOption: (
+      projectId: string,
+      draftId: string,
+      configId: string,
+      value: string | boolean,
+    ) => Promise<AcpDraftSessionSnapshot>;
     sendPrompt: (
       userText: string,
       context: AcpContextPayload,
