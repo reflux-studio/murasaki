@@ -25,8 +25,10 @@ Use this skill whenever building a new page or iterating on an existing page ins
 2. **Detect Gaps Early**:
    - Check if the requirement needs any missing `Product Component` or `Pattern` (e.g., `Drawer` for >5-field editing).
    - If a gap exists, stop page assembly and invoke `ds-author` first so the asset becomes part of the system before page composition.
-3. **Compose Pure-UI Page & Mock Fixtures**:
+3. **Compose Pure-UI Page, Multi-State `.scenes.tsx` & `palladio.canvas.json`**:
    - Add realistic mock JSON data under `src/mocks/`.
-   - Assemble the page under `src/pages/` reusing registered `Product Component`s, matching the `Exemplar` shell, annotating applied patterns (`data-palladio-pattern="..."`), and honoring every `Accepted` `DDR`.
+   - Assemble the page under `src/pages/` reusing registered `Product Component`s, matching the `Exemplar` shell, annotating applied patterns (`data-palladio-pattern="..."`), and honoring every `Accepted` `DDR`. Make key visual states controllable via clean React props (e.g., `empty`, `initialDrawerOpen`, `status="success" | "error"`).
+   - Export each meaningful UI state as a plain React component in `src/scenes/<flow>.scenes.tsx` (zero proprietary SDKs — e.g., `OrderListDefault`, `EditDrawerError`, `SubmitResultSuccess`, `SubmitResultFailed`).
+   - Register frames, groups, flow connector `edges`, and brief `notes` in `palladio.canvas.json` so reviewers can inspect every deep state and transition side by side on the infinite canvas without manually clicking through multi-step flows.
 4. **Run Deterministic Gate**:
    - Call `palladio_run_audit` on the active `Draft`. Fix every `blockingIssues` item before handing over to `design-audit`.

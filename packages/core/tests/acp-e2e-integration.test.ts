@@ -123,22 +123,59 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
     expect(sessionA.sessionId).not.toBe(sessionB.sessionId);
     expect(sessionA.cwd).toBe(draftA.worktreePath);
     expect(sessionB.cwd).toBe(draftB.worktreePath);
+    expect(sessionA.configOptions.find((o) => o.category === "model")?.currentValue).toBe(
+      "fake-sol",
+    );
+    expect(sessionA.configOptions.find((o) => o.category === "thought_level")?.currentValue).toBe(
+      "medium",
+    );
 
-    // 2. Context forwarding: selected element + comments + screenshot + skill + MCP server
+    // 1b. Live model & reasoning effort switching via session/set_config_option
+    const updatedSnap = await acpManager.setConfigOption({
+      projectId: "acp-app",
+      draftId: "draft-a",
+      configId: "model",
+      value: "fake-astra",
+    });
+    expect(updatedSnap.configOptions.find((o) => o.id === "model")?.currentValue).toBe(
+      "fake-astra",
+    );
+    const updatedThought = await acpManager.setConfigOption({
+      projectId: "acp-app",
+      draftId: "draft-a",
+      configId: "reasoning_effort",
+      value: "high",
+    });
+    expect(
+      updatedThought.configOptions.find((o) => o.id === "reasoning_effort")?.currentValue,
+    ).toBe("high");
+
+    // 2. Context forwarding: multi-selected elements + comments + screenshot + skill + MCP server
     const contextPayload = {
       projectId: "acp-app",
       draftId: "draft-a",
       route: "/",
-      selectedElement: {
-        selector: '[data-palladio-component="button"]',
-        tagName: "button",
-        componentName: "Button",
-        productComponentId: "button",
-        sourceFile: "src/pages/HomePage.tsx",
-        sourceLine: 14,
-        textSnippet: "Create Record",
-        bounds: { x: 10, y: 10, width: 100, height: 32 },
-      },
+      selectedElements: [
+        {
+          selector: '[data-palladio-component="button"]',
+          tagName: "button",
+          componentName: "Button",
+          productComponentId: "button",
+          sourceFile: "src/pages/HomePage.tsx",
+          sourceLine: 14,
+          textSnippet: "Create Record",
+          bounds: { x: 10, y: 10, width: 100, height: 32 },
+        },
+        {
+          selector: "header > h1",
+          tagName: "h1",
+          componentName: "HomePage",
+          sourceFile: "src/pages/HomePage.tsx",
+          sourceLine: 8,
+          textSnippet: "Overview",
+          bounds: { x: 10, y: 0, width: 180, height: 28 },
+        },
+      ],
       comments: [openComment],
       screenshots: [{ viewport: "desktop", width: 1440, height: 900, filePath: screenshotPath }],
       skillHints: [{ id: "design-page", summary: "Query DS first" }],
@@ -151,7 +188,9 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
     expect(resContext.stopReason).toBe("end_turn");
     expect(resContext.message?.text).toContain("mcp=palladio");
     expect(resContext.message?.text).toContain("attachments=1");
+    expect(resContext.message?.text).toContain("Selected Elements (2)");
     expect(resContext.message?.text).toContain("src/pages/HomePage.tsx:14");
+    expect(resContext.message?.text).toContain("src/pages/HomePage.tsx:8");
     expect(resContext.message?.text).toContain("Align CTA button with DesignSystem spacing");
     expect(resContext.message?.text).toContain("design-page");
     expect(

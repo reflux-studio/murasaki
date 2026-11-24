@@ -41,12 +41,48 @@ acp
   }))
   .onRequest(acp.methods.agent.session.new, async (ctx) => {
     const sessionId = `fake-sess-${randomUUID().slice(0, 8)}`;
+    const configOptions = [
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: "fake-sol",
+        options: [
+          { value: "fake-sol", name: "Fake Sol" },
+          { value: "fake-astra", name: "Fake Astra" },
+        ],
+      },
+      {
+        id: "reasoning_effort",
+        name: "Reasoning",
+        category: "thought_level",
+        type: "select",
+        currentValue: "medium",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "medium", name: "Medium" },
+          { value: "high", name: "High" },
+        ],
+      },
+    ];
     sessions.set(sessionId, {
       cwd: ctx.params.cwd,
       mcpServers: ctx.params.mcpServers ?? [],
+      configOptions,
       abortController: null,
     });
-    return { sessionId };
+    return { sessionId, configOptions };
+  })
+  .onRequest(acp.methods.agent.session.setConfigOption, async (ctx) => {
+    const session = sessions.get(ctx.params.sessionId);
+    if (!session) {
+      throw new Error(`Unknown session ${ctx.params.sessionId}`);
+    }
+    session.configOptions = session.configOptions.map((opt) =>
+      opt.id === ctx.params.configId ? { ...opt, currentValue: ctx.params.value } : opt,
+    );
+    return { configOptions: session.configOptions };
   })
   .onRequest(acp.methods.agent.session.prompt, async (ctx) => {
     const session = sessions.get(ctx.params.sessionId);

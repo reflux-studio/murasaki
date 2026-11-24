@@ -25,9 +25,27 @@ export interface AcpContextPayload {
   draftId: string;
   route?: string;
   selectedElement?: SelectedElementAnchor | null;
+  selectedElements?: SelectedElementAnchor[];
   comments?: DesignComment[];
   screenshots?: CapturedScreenshot[];
   skillHints?: Array<{ id: string; summary?: string }>;
+}
+
+export interface AcpConfigOptionChoice {
+  value: string;
+  name: string;
+  description?: string;
+  group?: string;
+}
+
+export interface AcpConfigOptionView {
+  id: string;
+  name: string;
+  description?: string;
+  category?: string;
+  type: "select" | "boolean";
+  currentValue: string | boolean;
+  options?: AcpConfigOptionChoice[];
 }
 
 export interface AcpToolCallRecord {
@@ -74,6 +92,7 @@ export interface AcpDraftSessionSnapshot {
   cwd: string;
   isRunning: boolean;
   queueLength: number;
+  configOptions: AcpConfigOptionView[];
   messages: AcpChatMessage[];
   pendingPermissions: AcpPermissionRequestView[];
 }
@@ -163,8 +182,14 @@ export function buildContextualPrompt(
     "MCP Policy: Only inspect/edit within this Draft via Palladio MCP primitives (`palladio_inspect`, `palladio_edit_draft`, `palladio_run_audit`, `palladio_propose_governance`). Never alter .git or auto-promote DDRs.",
   ];
 
-  if (context.selectedElement) {
-    const el = context.selectedElement;
+  const multiElements =
+    context.selectedElements && context.selectedElements.length > 0
+      ? context.selectedElements
+      : context.selectedElement
+        ? [context.selectedElement]
+        : [];
+  if (multiElements.length === 1 && multiElements[0]) {
+    const el = multiElements[0];
     const loc = el.sourceFile
       ? `${el.sourceFile}${el.sourceLine ? `:${el.sourceLine}` : ""}`
       : "unresolved";
@@ -173,6 +198,16 @@ export function buildContextualPrompt(
     );
     if (el.textSnippet) {
       sections.push(`Selected Element Text: "${el.textSnippet}"`);
+    }
+  } else if (multiElements.length > 1) {
+    sections.push(`Selected Elements (${multiElements.length}):`);
+    for (const el of multiElements) {
+      const loc = el.sourceFile
+        ? `${el.sourceFile}${el.sourceLine ? `:${el.sourceLine}` : ""}`
+        : "unresolved";
+      sections.push(
+        `- <${el.tagName}> component="${el.componentName ?? "unknown"}" selector="${el.selector}" source="${loc}"${el.textSnippet ? ` text="${el.textSnippet}"` : ""}`,
+      );
     }
   }
 
@@ -236,11 +271,114 @@ interface ManagedSessionState {
   child: ChildProcessWithoutNullStreams;
   connection: acp.ClientConnection;
   waitForPendingUpdates: () => Promise<void>;
+  configOptions: AcpConfigOptionView[];
   messages: AcpChatMessage[];
   activeAssistantMessageId: string | null;
   pendingPermissions: Map<string, PendingPermissionInternal>;
   queue: QueuedPrompt[];
   isRunning: boolean;
+}
+
+function normalizeConfigOptions(
+  rawOptions: unknown,
+  legacyModels?: unknown,
+): AcpConfigOptionView[] {
+  const result: AcpConfigOptionView[] = [];
+  if (Array.isArray(rawOptions)) {
+    for (const entry of rawOptions) {
+      if (!entry || typeof entry !== "object") continue;
+      const rec = entry as Record<string, unknown>;
+      const id = typeof rec.id === "string" ? rec.id.trim() : "";
+      const name = typeof rec.name === "string" ? rec.name.trim() : id;
+      if (!id) continue;
+      const category = typeof rec.category === "string" ? rec.category : undefined;
+      const description = typeof rec.description === "string" ? rec.description : undefined;
+      if (rec.type === "boolean") {
+        result.push({
+          id,
+          name,
+          description,
+          category,
+          type: "boolean",
+          currentValue: Boolean(rec.currentValue),
+        });
+      } else if (rec.type === "select") {
+        const choices: AcpConfigOptionChoice[] = [];
+        const rawList = Array.isArray(rec.options) ? rec.options : [];
+        for (const item of rawList) {
+          if (!item || typeof item !== "object") continue;
+          const itemRec = item as Record<string, unknown>;
+          if (Array.isArray(itemRec.options)) {
+            const groupLabel = typeof itemRec.name === "string" ? itemRec.name : undefined;
+            for (const nested of itemRec.options) {
+              if (!nested || typeof nested !== "object") continue;
+              const nRec = nested as Record<string, unknown>;
+              if (typeof nRec.value === "string") {
+                choices.push({
+                  value: nRec.value,
+                  name: typeof nRec.name === "string" ? nRec.name : nRec.value,
+                  description: typeof nRec.description === "string" ? nRec.description : undefined,
+                  group: groupLabel,
+                });
+              }
+            }
+          } else if (typeof itemRec.value === "string") {
+            choices.push({
+              value: itemRec.value,
+              name: typeof itemRec.name === "string" ? itemRec.name : itemRec.value,
+              description:
+                typeof itemRec.description === "string" ? itemRec.description : undefined,
+            });
+          }
+        }
+        result.push({
+          id,
+          name,
+          description,
+          category,
+          type: "select",
+          currentValue:
+            typeof rec.currentValue === "string" ? rec.currentValue : (choices[0]?.value ?? ""),
+          options: choices,
+        });
+      }
+    }
+  }
+
+  // Fallback for agents that report legacy `models.availableModels` without `configOptions`
+  if (
+    !result.some((opt) => opt.category === "model") &&
+    legacyModels &&
+    typeof legacyModels === "object"
+  ) {
+    const mRec = legacyModels as Record<string, unknown>;
+    const avail = Array.isArray(mRec.availableModels) ? mRec.availableModels : [];
+    const choices: AcpConfigOptionChoice[] = [];
+    for (const item of avail) {
+      if (!item || typeof item !== "object") continue;
+      const iRec = item as Record<string, unknown>;
+      if (typeof iRec.modelId === "string") {
+        choices.push({
+          value: iRec.modelId,
+          name: typeof iRec.name === "string" ? iRec.name : iRec.modelId,
+          description: typeof iRec.description === "string" ? iRec.description : undefined,
+        });
+      }
+    }
+    if (choices.length > 0) {
+      result.unshift({
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue:
+          typeof mRec.currentModelId === "string" ? mRec.currentModelId : (choices[0]?.value ?? ""),
+        options: choices,
+      });
+    }
+  }
+
+  return result;
 }
 
 /**
@@ -283,6 +421,10 @@ export class AcpSessionManager {
       cwd: state.cwd,
       isRunning: state.isRunning,
       queueLength: state.queue.length,
+      configOptions: state.configOptions.map((opt) => ({
+        ...opt,
+        options: opt.options ? opt.options.map((o) => ({ ...o })) : undefined,
+      })),
       messages: state.messages.map((m) => ({
         ...m,
         toolCalls: m.toolCalls ? [...m.toolCalls] : undefined,
@@ -330,6 +472,13 @@ export class AcpSessionManager {
     ) {
       return this.toSnapshot(existing);
     }
+
+    const preservedMessages = existing
+      ? existing.messages.map((m) => ({
+          ...m,
+          toolCalls: m.toolCalls ? [...m.toolCalls] : undefined,
+        }))
+      : [];
 
     if (existing) {
       await this.disposeSession(input.projectId, input.draftId);
@@ -563,7 +712,11 @@ export class AcpSessionManager {
                 resolve();
               });
             }),
-      messages: [],
+      configOptions: normalizeConfigOptions(
+        sessionRes.configOptions,
+        (sessionRes as Record<string, unknown>).models,
+      ),
+      messages: preservedMessages,
       activeAssistantMessageId: null,
       pendingPermissions: new Map(),
       queue: [],
@@ -580,6 +733,15 @@ export class AcpSessionManager {
     notification: acp.SessionNotification,
   ): void {
     const update = notification.update;
+
+    if (update.sessionUpdate === "config_option_update") {
+      const nextOptions = normalizeConfigOptions((update as Record<string, unknown>).configOptions);
+      if (nextOptions.length > 0) {
+        state.configOptions = nextOptions;
+        this.emitState(state);
+      }
+      return;
+    }
 
     if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
       let assistantMsg = state.activeAssistantMessageId
@@ -662,6 +824,54 @@ export class AcpSessionManager {
       }
       this.emitState(state);
     }
+  }
+
+  /**
+   * Update an ACP session configuration option live (model, thought_level / reasoning effort, mode, speed).
+   */
+  async setConfigOption(input: {
+    projectId: string;
+    draftId: string;
+    configId: string;
+    value: string | boolean;
+  }): Promise<AcpDraftSessionSnapshot> {
+    const draftKey = makeDraftKey(input.projectId, input.draftId);
+    const state = this.sessions.get(draftKey);
+    if (!state) {
+      throw new GovernanceError(
+        "ACP_SESSION_NOT_FOUND",
+        `No active ACP session for Draft "${input.draftId}".`,
+      );
+    }
+
+    const reqPayload =
+      typeof input.value === "boolean"
+        ? {
+            sessionId: state.sessionId,
+            configId: input.configId,
+            type: "boolean" as const,
+            value: input.value,
+          }
+        : {
+            sessionId: state.sessionId,
+            configId: input.configId,
+            value: input.value,
+          };
+
+    const res = await state.connection.agent.request(
+      acp.methods.agent.session.setConfigOption,
+      reqPayload as acp.SetSessionConfigOptionRequest,
+    );
+    const updated = normalizeConfigOptions((res as Record<string, unknown>)?.configOptions);
+    if (updated.length > 0) {
+      state.configOptions = updated;
+    } else {
+      state.configOptions = state.configOptions.map((opt) =>
+        opt.id === input.configId ? { ...opt, currentValue: input.value } : opt,
+      );
+    }
+    this.emitState(state);
+    return this.toSnapshot(state);
   }
 
   /**

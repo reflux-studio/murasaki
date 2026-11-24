@@ -300,6 +300,7 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
   }
 
   let selectionEnabled = ${initialSelection};
+  let selectedSelectors = [];
   const pendingSelections = [];
 
   const hoverBox = document.createElement("div");
@@ -308,9 +309,9 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
     position: "fixed",
     pointerEvents: "none",
     zIndex: "2147483645",
-    border: "2px solid #4f46e5",
-    background: "rgba(79, 70, 229, 0.08)",
-    borderRadius: "4px",
+    border: "1.5px solid #0D99FF",
+    background: "rgba(13, 153, 255, 0.08)",
+    borderRadius: "3px",
     display: "none",
     boxSizing: "border-box",
   });
@@ -321,14 +322,25 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
     position: "fixed",
     pointerEvents: "none",
     zIndex: "2147483646",
-    background: "#1e1b4b",
+    background: "#0D99FF",
     color: "#ffffff",
     fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
     fontSize: "11px",
+    fontWeight: "500",
     padding: "2px 6px",
     borderRadius: "3px",
     display: "none",
     whiteSpace: "nowrap",
+    boxShadow: "0 1px 3px rgba(0, 0, 0, 0.16)",
+  });
+
+  const selectionContainer = document.createElement("div");
+  selectionContainer.setAttribute("data-palladio-overlay", "selection-container");
+  Object.assign(selectionContainer.style, {
+    position: "fixed",
+    inset: "0",
+    pointerEvents: "none",
+    zIndex: "2147483645",
   });
 
   const diffContainer = document.createElement("div");
@@ -342,9 +354,42 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
 
   function ensureOverlaysMounted() {
     if (!document.body) return;
+    if (!selectionContainer.isConnected) document.body.appendChild(selectionContainer);
     if (!hoverBox.isConnected) document.body.appendChild(hoverBox);
     if (!hoverLabel.isConnected) document.body.appendChild(hoverLabel);
     if (!diffContainer.isConnected) document.body.appendChild(diffContainer);
+  }
+
+  function renderSelectedOutlines() {
+    ensureOverlaysMounted();
+    selectionContainer.innerHTML = "";
+    if (!selectionEnabled || selectedSelectors.length === 0) return;
+    for (const selector of selectedSelectors) {
+      let el = null;
+      try {
+        el = document.querySelector(selector);
+      } catch {
+        el = null;
+      }
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 && rect.height <= 0) continue;
+      const box = document.createElement("div");
+      box.setAttribute("data-palladio-overlay", "selected-item");
+      box.setAttribute("data-palladio-selected-selector", selector);
+      Object.assign(box.style, {
+        position: "fixed",
+        left: rect.left + "px",
+        top: rect.top + "px",
+        width: Math.max(4, rect.width) + "px",
+        height: Math.max(4, rect.height) + "px",
+        border: "2px solid #0D99FF",
+        background: "rgba(13, 153, 255, 0.06)",
+        borderRadius: "3px",
+        boxSizing: "border-box",
+      });
+      selectionContainer.appendChild(box);
+    }
   }
 
   function findReactFiber(el) {
@@ -478,6 +523,19 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
     });
   }, true);
 
+  document.addEventListener("mouseleave", () => {
+    hoverBox.style.display = "none";
+    hoverLabel.style.display = "none";
+  });
+
+  document.addEventListener("mousedown", (event) => {
+    if (!selectionEnabled) return;
+    if (event.button === 1) return;
+    const target = event.target;
+    if (!(target instanceof Element) || isOverlayEl(target)) return;
+    event.preventDefault();
+  }, true);
+
   document.addEventListener("click", (event) => {
     if (!selectionEnabled) return;
     const target = event.target;
@@ -485,21 +543,49 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
     event.preventDefault();
     event.stopPropagation();
 
-    const payload = inspectDomElement(target);
+    const payload = {
+      ...inspectDomElement(target),
+      append: Boolean(event.shiftKey || event.metaKey || event.ctrlKey),
+    };
     window.__palladioLastSelection = payload;
     pendingSelections.push(payload);
     window.dispatchEvent(new CustomEvent("palladio:select", { detail: payload }));
     console.debug("__PALLADIO_SELECT__:" + JSON.stringify(payload));
   }, true);
 
+  let outlineSyncRaf = false;
+  const scheduleOutlineSync = () => {
+    if (outlineSyncRaf || selectedSelectors.length === 0) return;
+    outlineSyncRaf = true;
+    window.requestAnimationFrame(() => {
+      outlineSyncRaf = false;
+      renderSelectedOutlines();
+    });
+  };
+  window.addEventListener("scroll", scheduleOutlineSync, { passive: true });
+  window.addEventListener("resize", scheduleOutlineSync, { passive: true });
+
   window.__palladioInspector = {
+    isSelectionMode() {
+      return selectionEnabled;
+    },
     setSelectionMode(enabled) {
       selectionEnabled = !!enabled;
       if (!selectionEnabled) {
         hoverBox.style.display = "none";
         hoverLabel.style.display = "none";
+        selectionContainer.innerHTML = "";
+      } else {
+        renderSelectedOutlines();
       }
       return selectionEnabled;
+    },
+    setSelectedSelectors(selectors) {
+      selectedSelectors = Array.isArray(selectors)
+        ? selectors.filter((item) => typeof item === "string" && item.length > 0)
+        : [];
+      renderSelectedOutlines();
+      return selectedSelectors.length;
     },
     consumePendingSelections() {
       const copy = pendingSelections.slice();
@@ -634,6 +720,78 @@ export function createPreviewBridgeScript(): string {
     postToHost({ type: "select", payload: event.detail });
   });
 
+  const shouldForwardHostKey = (event) => {
+    const key = (event.key || "").toLowerCase();
+    if (event.code === "Space" || event.key === "Escape") return true;
+    if (event.metaKey || event.ctrlKey) {
+      return key === "k" || key === "," || key === "z" || key === "=" || key === "+" || key === "-" || key === "0";
+    }
+    return key === "v" || key === "h" || key === "c";
+  };
+
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      if (!window.__palladioInspector?.isSelectionMode?.()) return;
+      if (!shouldForwardHostKey(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      postToHost({
+        type: "host-key",
+        phase: "down",
+        code: event.code,
+        key: event.key,
+        metaKey: event.metaKey,
+        ctrlKey: event.ctrlKey,
+        shiftKey: event.shiftKey,
+        altKey: event.altKey,
+        repeat: event.repeat,
+      });
+    },
+    true,
+  );
+
+  window.addEventListener(
+    "keyup",
+    (event) => {
+      if (!window.__palladioInspector?.isSelectionMode?.()) return;
+      if (event.code !== "Space") return;
+      event.preventDefault();
+      event.stopPropagation();
+      postToHost({
+        type: "host-key",
+        phase: "up",
+        code: event.code,
+        key: event.key,
+        metaKey: event.metaKey,
+        ctrlKey: event.ctrlKey,
+        shiftKey: event.shiftKey,
+        altKey: event.altKey,
+        repeat: false,
+      });
+    },
+    true,
+  );
+
+  window.addEventListener(
+    "wheel",
+    (event) => {
+      if (!window.__palladioInspector?.isSelectionMode?.()) return;
+      event.preventDefault();
+      postToHost({
+        type: "host-wheel",
+        deltaX: event.deltaX,
+        deltaY: event.deltaY,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        shiftKey: event.shiftKey,
+        clientX: event.clientX,
+        clientY: event.clientY,
+      });
+    },
+    { passive: false, capture: true },
+  );
+
   let scrollRafPending = false;
   window.addEventListener(
     "scroll",
@@ -656,6 +814,9 @@ export function createPreviewBridgeScript(): string {
     switch (msg.type) {
       case "set-selection-mode":
         inspector?.setSelectionMode(!!msg.enabled);
+        break;
+      case "set-selected-selectors":
+        inspector?.setSelectedSelectors?.(Array.isArray(msg.selectors) ? msg.selectors : []);
         break;
       case "collect-dom-snapshot":
         postToHost({

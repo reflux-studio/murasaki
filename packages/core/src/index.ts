@@ -11,6 +11,8 @@ export {
 } from "./acp/adapters.js";
 export {
   type AcpChatMessage,
+  type AcpConfigOptionChoice,
+  type AcpConfigOptionView,
   type AcpContextPayload,
   type AcpDraftSessionSnapshot,
   type AcpPermissionRequestView,
@@ -127,6 +129,25 @@ export {
   type ViewportSpec,
 } from "./runtime/viewport-capture.js";
 export {
+  type CanvasDocument,
+  CanvasDocumentSchema,
+  type CanvasEdge,
+  CanvasEdgeSchema,
+  type CanvasFrame,
+  CanvasFrameSchema,
+  type CanvasFrameTarget,
+  CanvasFrameTargetSchema,
+  type CanvasGroup,
+  type CanvasGroupKind,
+  CanvasGroupKindSchema,
+  CanvasGroupSchema,
+  type CanvasNote,
+  CanvasNoteSchema,
+  type CanvasPage,
+  CanvasPageSchema,
+  type DiscoveredScene,
+} from "./schemas/canvas.js";
+export {
   type Ddr,
   DdrIndexSchema,
   DdrSchema,
@@ -179,6 +200,12 @@ export {
   type UiLibraryPreset,
   UiLibraryPresetSchema,
 } from "./schemas/project.js";
+export {
+  CanvasService,
+  type CanvasServiceOptions,
+  type LoadedCanvasResult,
+  normalizeSceneSlug,
+} from "./workbench/canvas-service.js";
 export {
   type CommentAttachment,
   CommentAttachmentSchema,

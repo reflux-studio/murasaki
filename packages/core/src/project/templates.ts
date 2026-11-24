@@ -166,7 +166,11 @@ function createHomePageTsx(): string {
     'import { Button } from "../components/Button";',
     'import mockData from "../mocks/home.mock.json";',
     "",
-    "export function HomePage() {",
+    "export interface HomePageProps {",
+    "  empty?: boolean;",
+    "}",
+    "",
+    "export function HomePage({ empty = false }: HomePageProps) {",
     "  return (",
     '    <main data-palladio-page="home" style={{ padding: "var(--primitive-space-6)", background: "var(--semantic-bg-canvas)", color: "var(--semantic-text-primary)", minHeight: "100vh" }}>',
     '      <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "var(--primitive-space-6)" }}>',
@@ -176,19 +180,104 @@ function createHomePageTsx(): string {
     "        </div>",
     '        <Button variant="primary">{mockData.primaryActionLabel}</Button>',
     "      </header>",
-    '      <section style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "var(--primitive-space-4)" }}>',
-    "        {mockData.metrics.map((item) => (",
-    '          <article key={item.label} style={{ background: "var(--semantic-bg-surface)", border: "1px solid var(--semantic-border-default)", borderRadius: "var(--primitive-radius-md)", padding: "var(--primitive-space-4)" }}>',
-    "            <div>{item.label}</div>",
-    "            <strong>{item.value}</strong>",
-    "          </article>",
-    "        ))}",
-    "      </section>",
+    "      {empty ? (",
+    '        <section style={{ background: "var(--semantic-bg-surface)", border: "1px dashed var(--semantic-border-default)", borderRadius: "var(--primitive-radius-md)", padding: "var(--primitive-space-6)", textAlign: "center" }}>',
+    '          <p style={{ margin: 0, marginBottom: "var(--primitive-space-4)" }}>No records match the current filter yet.</p>',
+    '          <Button variant="secondary">{mockData.primaryActionLabel}</Button>',
+    "        </section>",
+    "      ) : (",
+    '        <section style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "var(--primitive-space-4)" }}>',
+    "          {mockData.metrics.map((item) => (",
+    '            <article key={item.label} style={{ background: "var(--semantic-bg-surface)", border: "1px solid var(--semantic-border-default)", borderRadius: "var(--primitive-radius-md)", padding: "var(--primitive-space-4)" }}>',
+    "              <div>{item.label}</div>",
+    "              <strong>{item.value}</strong>",
+    "            </article>",
+    "          ))}",
+    "        </section>",
+    "      )}",
     "    </main>",
     "  );",
     "}",
     "",
   ].join("\n");
+}
+
+function createHomeScenesTsx(): string {
+  return [
+    'import { HomePage } from "../pages/HomePage";',
+    "",
+    "export const OverviewDefault = () => <HomePage />;",
+    "",
+    "export const OverviewEmpty = () => <HomePage empty />;",
+    "",
+  ].join("\n");
+}
+
+function createInitialCanvasJson(projectName: string): unknown {
+  return {
+    schemaVersion: "1",
+    activePage: "overview",
+    pages: [{ id: "overview", name: `${projectName} · Overview` }],
+    groups: {
+      "overview-states": {
+        page: "overview",
+        title: "Overview — Key States & Responsive",
+        kind: "states",
+        frames: ["overview-default", "overview-empty", "overview-narrow"],
+      },
+    },
+    frames: {
+      "overview-default": {
+        page: "overview",
+        title: "Overview · Default",
+        stateTag: "default",
+        x: 0,
+        y: 0,
+        w: 1440,
+        h: 900,
+        target: { kind: "scene", scene: "home/OverviewDefault" },
+      },
+      "overview-empty": {
+        page: "overview",
+        title: "Overview · Empty State",
+        stateTag: "empty",
+        x: 1560,
+        y: 0,
+        w: 1440,
+        h: 900,
+        target: { kind: "scene", scene: "home/OverviewEmpty" },
+      },
+      "overview-narrow": {
+        page: "overview",
+        title: "Overview · Narrow 390",
+        stateTag: "mobile",
+        x: 3120,
+        y: 0,
+        w: 390,
+        h: 844,
+        target: { kind: "scene", scene: "home/OverviewDefault" },
+      },
+    },
+    edges: [
+      {
+        id: "edge-default-empty",
+        page: "overview",
+        from: "overview-default",
+        to: "overview-empty",
+        label: "Zero filter matches",
+      },
+    ],
+    notes: {
+      "note-scenes": {
+        page: "overview",
+        kind: "sticky",
+        x: 0,
+        y: 952,
+        w: 440,
+        text: "Export named React states in src/scenes/*.scenes.tsx to inspect drawers, validation errors, and submit results side by side with zero manual clicking.",
+      },
+    },
+  };
 }
 
 function createAppTsx(): string {
@@ -265,6 +354,14 @@ export async function writeStarterProject(
       createButtonComponentTsx(),
     ),
     writeFileAtomic(path.join(sandboxDir, "src", "pages", "HomePage.tsx"), createHomePageTsx()),
+    writeFileAtomic(
+      path.join(sandboxDir, "src", "scenes", "home.scenes.tsx"),
+      createHomeScenesTsx(),
+    ),
+    writeJsonAtomic(
+      path.join(sandboxDir, "palladio.canvas.json"),
+      createInitialCanvasJson(input.name),
+    ),
     writeJsonAtomic(
       path.join(sandboxDir, "src", "mocks", "home.mock.json"),
       createHomeMockJson(input.name),
