@@ -834,6 +834,57 @@ export function createPreviewBridgeScript(): string {
       case "scroll-to":
         window.scrollTo(0, Number(msg.scrollY) || 0);
         break;
+      case "agent-snapshot": {
+        const agent = window.__PALLADIO_AGENT__;
+        try {
+          const items = agent && typeof agent.snapshot === "function" ? agent.snapshot() : [];
+          postToHost({
+            type: "agent-snapshot",
+            requestId: msg.requestId,
+            available: Boolean(agent && typeof agent.snapshot === "function"),
+            items: Array.isArray(items) ? items : [],
+          });
+        } catch (err) {
+          postToHost({
+            type: "agent-snapshot",
+            requestId: msg.requestId,
+            available: false,
+            items: [],
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        break;
+      }
+      case "agent-act": {
+        const agent = window.__PALLADIO_AGENT__;
+        if (!agent || typeof agent.act !== "function") {
+          postToHost({
+            type: "agent-act-result",
+            requestId: msg.requestId,
+            ok: false,
+            error: "window.__PALLADIO_AGENT__ is not available in this frame.",
+          });
+          break;
+        }
+        Promise.resolve(agent.act({ steps: Array.isArray(msg.steps) ? msg.steps : [] }))
+          .then((result) => {
+            postToHost({
+              type: "agent-act-result",
+              requestId: msg.requestId,
+              ok: true,
+              result: result ?? null,
+            });
+          })
+          .catch((err) => {
+            postToHost({
+              type: "agent-act-result",
+              requestId: msg.requestId,
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+        break;
+      }
     }
   });
 

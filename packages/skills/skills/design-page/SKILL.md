@@ -17,18 +17,17 @@ Use this skill whenever building a new page or iterating on an existing page ins
 ## Workflow
 
 1. **Load Product Context First**:
-   - Call `palladio_inspect` on `design-system`, `project`, and `exceptions` to gather:
-     - `Foundation` layout shell, grid, and density;
-     - Available `Product Component`s and their `usage.whenToUse`/`avoid`/`instead` boundaries;
-     - Relevant `Pattern`s and `Exemplar` reference pages;
-     - All `Accepted` `DDR`s (never follow `Superseded` rules).
-2. **Detect Gaps Early**:
-   - Check if the requirement needs any missing `Product Component` or `Pattern` (e.g., `Drawer` for >5-field editing).
-   - If a gap exists, stop page assembly and invoke `ds-author` first so the asset becomes part of the system before page composition.
-3. **Compose Pure-UI Page, Multi-State `.scenes.tsx` & `palladio.canvas.json`**:
+   - Read `src/design-system/llms.txt` first (auto-compiled, version-exact index of the pinned `DesignSystem@version`), then call `palladio_inspect` on `design-system`, `project`, and `exceptions` as needed for full schema detail.
+2. **Use the Unified `@ui-sdk` Runtime (Zero `node_modules`)**:
+   - Palladio compiles standard TSX/TS in-process (`esbuild` + Tailwind v4) with pre-bundled React 19, `@ui-sdk/core`, all `@ui-sdk/react/*` subpaths, and `lucide-react`. Never run `npm install` or add `vite.config.ts`.
+   - Reuse existing components in `src/components/` first. When authoring a new interactive widget, import headless primitives from `@ui-sdk/react/<component>` (e.g. `@ui-sdk/react/dialog`, `@ui-sdk/react/select`, `@ui-sdk/react/tabs`, `@ui-sdk/react/input`, `@ui-sdk/react/field`) and style them with DTCG tokens (`src/styles/tokens.css`) + Tailwind classes.
+   - For custom domain interactions not covered by `@ui-sdk/react/*`, author framework-free behaviors in `src/primitives/<name>.ts` via `definePrimitive` from `@ui-sdk/core` and bind them with `createParts` from `@ui-sdk/react/primitive`.
+   - If a reusable `Product Component` or `Pattern` gap exists, invoke `ds-author` so the asset becomes part of the system.
+3. **Compose Pure-UI Page, Multi-State `.scenes.tsx`, `palladio.canvas.json` & `palladio.flows.json`**:
    - Add realistic mock JSON data under `src/mocks/`.
    - Assemble the page under `src/pages/` reusing registered `Product Component`s, matching the `Exemplar` shell, annotating applied patterns (`data-palladio-pattern="..."`), and honoring every `Accepted` `DDR`. Make key visual states controllable via clean React props (e.g., `empty`, `initialDrawerOpen`, `status="success" | "error"`).
-   - Export each meaningful UI state as a plain React component in `src/scenes/<flow>.scenes.tsx` (zero proprietary SDKs — e.g., `OrderListDefault`, `EditDrawerError`, `SubmitResultSuccess`, `SubmitResultFailed`).
-   - Register frames, groups, flow connector `edges`, and brief `notes` in `palladio.canvas.json` so reviewers can inspect every deep state and transition side by side on the infinite canvas without manually clicking through multi-step flows.
+   - Export each meaningful UI state as a plain React component in `src/scenes/<flow>.scenes.tsx` (e.g., `OrderListDefault`, `EditDrawerError`, `SubmitResultSuccess`, `SubmitResultFailed`).
+   - Register frames, groups, flow connector `edges`, and brief `notes` in `palladio.canvas.json` so reviewers can inspect every deep state side by side on the infinite canvas.
+   - Author replayable AI walkthroughs in `palladio.flows.json` using `@ui-sdk` `createAgent` actions (`setOpen`, `setValue`, `press`, custom primitive actions) so Present Mode can auto-demonstrate and self-verify the interactive flow.
 4. **Run Deterministic Gate**:
    - Call `palladio_run_audit` on the active `Draft`. Fix every `blockingIssues` item before handing over to `design-audit`.

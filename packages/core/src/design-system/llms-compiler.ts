@@ -1,0 +1,105 @@
+import { type DesignSystemSnapshot, flattenDtcgTokens } from "../schemas/design-system.js";
+
+function toCssVarName(tokenPath: string): string {
+  return `--${tokenPath
+    .split(".")
+    .map((segment) =>
+      segment
+        .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
+        .replace(/[^a-zA-Z0-9-]/g, "-")
+        .toLowerCase(),
+    )
+    .join("-")}`;
+}
+
+/**
+ * Compile a concise, deterministic, version-matched `llms.txt` index for a DesignSystem snapshot.
+ * Consumed by ACP Coding Agents to stay 100% aligned with pinned tokens, components, DDRs, and @ui-sdk.
+ */
+export function compileDesignSystemLlmsTxt(snapshot: DesignSystemSnapshot): string {
+  const version = snapshot.manifest.currentVersion ?? "draft";
+  const lines: string[] = [
+    `# ${snapshot.manifest.name} (${snapshot.manifest.id}@${version})`,
+    "",
+    `> ${snapshot.manifest.description || "Palladio versioned Design System contract."}`,
+    "",
+    "## Runtime & Authoring Contract (ADR-0005)",
+    "- Zero `node_modules` workspace: Palladio pre-bundles React 19, `@ui-sdk/core`, all `@ui-sdk/react/*` subpaths, `lucide-react`, and Tailwind v4.",
+    "- Prefer existing Product Components in `src/components/` before creating new ones.",
+    "- For interactive widgets, import headless primitives from `@ui-sdk/react/<component>` (e.g. `@ui-sdk/react/button`, `@ui-sdk/react/dialog`, `@ui-sdk/react/input`, `@ui-sdk/react/field`, `@ui-sdk/react/select`, `@ui-sdk/react/tabs`).",
+    "- For bespoke domain interactions not covered by `@ui-sdk/react/*`, author framework-free behaviors in `src/primitives/*.ts` using `definePrimitive` from `@ui-sdk/core` and bind with `createParts` from `@ui-sdk/react/primitive`.",
+    "- Export multi-state page views in `src/scenes/*.scenes.tsx` and wire spatial layout in `palladio.canvas.json`.",
+    "- Author replayable AI walkthroughs in `palladio.flows.json` using `window.__PALLADIO_AGENT__` (`setOpen`, `setValue`, `press`, custom primitive actions).",
+    "",
+    "## Foundation",
+    `- Shell: ${snapshot.foundation.layoutFramework.shell} (${snapshot.foundation.layoutFramework.gridColumns} cols, density: ${snapshot.foundation.layoutFramework.density})`,
+    `- Header pattern: ${snapshot.foundation.layoutFramework.headerPattern}`,
+    `- Tone of voice: ${snapshot.foundation.toneOfVoice}`,
+    ...snapshot.foundation.principles.map((p) => `- Principle: ${p}`),
+    "",
+  ];
+
+  // Semantic & component CSS tokens
+  const flatTokens = flattenDtcgTokens(snapshot.tokens);
+  const semanticAndComponent = Array.from(flatTokens.entries()).filter(
+    ([k]) => k.startsWith("semantic.") || k.startsWith("component."),
+  );
+  lines.push("## Semantic & Component CSS Tokens (`src/styles/tokens.css`)");
+  if (semanticAndComponent.length === 0) {
+    lines.push("- (No semantic or component tokens defined yet)");
+  } else {
+    for (const [tokenPath, leaf] of semanticAndComponent) {
+      lines.push(
+        `- \`var(${toCssVarName(tokenPath)})\` (${leaf.$type}): \`${String(leaf.$value)}\``,
+      );
+    }
+  }
+  lines.push("");
+
+  // Product Components
+  lines.push("## Product Components");
+  if (snapshot.components.length === 0) {
+    lines.push("- (None registered yet)");
+  } else {
+    for (const comp of snapshot.components) {
+      const variantsSummary = Object.entries(comp.variants)
+        .map(([k, v]) => `${k}: ${v.values.join("|")} (default: ${v.default})`)
+        .join("; ");
+      lines.push(`### ${comp.name} (\`id: ${comp.id}\`)`);
+      lines.push(`- ${comp.description}`);
+      if (variantsSummary) lines.push(`- Variants: ${variantsSummary}`);
+      if (comp.usage.whenToUse.length > 0) {
+        lines.push(`- Use when: ${comp.usage.whenToUse.join(" | ")}`);
+      }
+      if (comp.usage.avoid.length > 0) {
+        lines.push(`- Avoid: ${comp.usage.avoid.join(" | ")}`);
+      }
+    }
+  }
+  lines.push("");
+
+  // Patterns
+  if (snapshot.patterns.length > 0) {
+    lines.push("## Patterns");
+    for (const pat of snapshot.patterns) {
+      lines.push(
+        `- **${pat.name}** (\`${pat.id}\`): ${pat.description} (components: ${pat.components.join(", ")})`,
+      );
+    }
+    lines.push("");
+  }
+
+  // Active DDRs
+  const activeDdrs = snapshot.ddrs.filter((d) => d.status === "Accepted");
+  lines.push("## Active Design Decision Records (DDR)");
+  if (activeDdrs.length === 0) {
+    lines.push("- (No accepted DDRs yet)");
+  } else {
+    for (const ddr of activeDdrs) {
+      lines.push(`- **${ddr.id} · ${ddr.title}**: ${ddr.decision}`);
+    }
+  }
+  lines.push("");
+
+  return lines.join("\n");
+}

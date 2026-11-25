@@ -145,19 +145,20 @@ describe("Seam 1: Project Sandbox, DesignSystem pinning, upgrade diff & Draft wo
       "acme-ds",
       "--ds-version",
       "0.1.0",
-      "--ui",
-      "antd",
       "--json",
     ]);
     expect(initLegacy.exitCode).toBe(0);
     const legacyProj = (
       JSON.parse(initLegacy.stdout) as {
-        project: { sandboxPath: string; designSystem: { version: string }; uiLibrary: string };
+        project: { sandboxPath: string; designSystem: { version: string }; runtime: string };
       }
     ).project;
     expect(legacyProj.designSystem.version).toBe("0.1.0");
-    expect(legacyProj.uiLibrary).toBe("antd");
+    expect(legacyProj.runtime).toBe("palladio-ui-sdk");
     expect(existsSync(path.join(legacyProj.sandboxPath, ".git"))).toBe(true);
+    expect(existsSync(path.join(legacyProj.sandboxPath, "src", "design-system", "llms.txt"))).toBe(
+      true,
+    );
 
     const initModern = await runCliCommand(homeDir, [
       "project",
@@ -169,8 +170,6 @@ describe("Seam 1: Project Sandbox, DesignSystem pinning, upgrade diff & Draft wo
       "acme-ds",
       "--ds-version",
       "0.2.0",
-      "--ui",
-      "shadcn",
       "--json",
     ]);
     expect(initModern.exitCode).toBe(0);
@@ -331,11 +330,11 @@ describe("Seam 1: Project Sandbox, DesignSystem pinning, upgrade diff & Draft wo
     const homeInD3 = path.join(d3Path, "src", "pages", "HomePage.tsx");
     await writeFile(
       homeInD1,
-      (await readFile(homeInD1, "utf8")).replace("{mockData.pageTitle}", "V11 Title"),
+      (await readFile(homeInD1, "utf8")).replace("mockData.pageTitle", '"V11 Title"'),
     );
     await writeFile(
       homeInD3,
-      (await readFile(homeInD3, "utf8")).replace("{mockData.pageTitle}", "Conflict Title"),
+      (await readFile(homeInD3, "utf8")).replace("mockData.pageTitle", '"Conflict Title"'),
     );
 
     // Switch active draft to req-11 and discard req-12 cleanly

@@ -82,8 +82,8 @@ describe("Seam 2: Side-by-Side V1/V2 Concurrent Worktrees, DOM Diff Highlight, E
     await writeFile(
       v2HomePage,
       basePage.replace(
-        "<h1 style={{ margin: 0 }}>{mockData.pageTitle}</h1>",
-        '<h1 style={{ margin: 0, color: "#0f766e" }}>V2 Updated Operations Console</h1><div data-palladio-added="banner">Live V2 Banner</div>',
+        "{titleOverride ? titleOverride : mockData.pageTitle}",
+        '<span style={{ color: "#0f766e" }}>V2 Updated Operations Console</span><div data-palladio-added="banner">Live V2 Banner</div>',
       ),
     );
 
@@ -233,8 +233,8 @@ describe("Seam 2: Side-by-Side V1/V2 Concurrent Worktrees, DOM Diff Highlight, E
     expect(completeResult.promotionResults[0]?.designSystemRelease?.version).toBe("0.2.0");
 
     // Verify clean V1/V2 server shutdown + zero lingering review worktree on disk or git metadata
-    expect(isPidAlive(session.v1Pid)).toBe(false);
-    expect(isPidAlive(session.v2Pid)).toBe(false);
+    const remainingServers = await devServerManager.status();
+    expect(remainingServers.filter((s) => s.alive)).toEqual([]);
     expect(existsSync(session.v1WorktreePath)).toBe(false);
     expect(existsSync(draft.worktreePath)).toBe(false);
 

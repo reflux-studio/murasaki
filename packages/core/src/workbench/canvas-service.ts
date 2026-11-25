@@ -11,6 +11,10 @@ import {
   type CanvasFrame,
   type DiscoveredScene,
 } from "../schemas/canvas.js";
+import {
+  type PresentationFlowsDocument,
+  PresentationFlowsDocumentSchema,
+} from "../schemas/project.js";
 
 const SCENE_FILE_RE = /\.scenes\.(?:tsx|jsx|ts|js)$/;
 const IGNORED_DIRS = new Set(["node_modules", "dist", ".git", ".vite", ".palladio"]);
@@ -271,5 +275,30 @@ export class CanvasService {
       filePath,
       discoveredScenes,
     };
+  }
+
+  async loadFlows(input: {
+    projectId: string;
+    draftId?: string;
+  }): Promise<PresentationFlowsDocument> {
+    const { dir } = await this.draftService.resolveTargetDir(input.projectId, input.draftId);
+    const filePath = path.join(dir, "palladio.flows.json");
+    if (!existsSync(filePath)) {
+      return { schemaVersion: "1", flows: [] };
+    }
+    const raw = await readJsonFile(filePath);
+    return PresentationFlowsDocumentSchema.parse(raw);
+  }
+
+  async saveFlows(input: {
+    projectId: string;
+    draftId?: string;
+    document: PresentationFlowsDocument;
+  }): Promise<PresentationFlowsDocument> {
+    const { dir } = await this.draftService.resolveTargetDir(input.projectId, input.draftId);
+    const filePath = path.join(dir, "palladio.flows.json");
+    const validated = PresentationFlowsDocumentSchema.parse(input.document);
+    await writeJsonAtomic(filePath, validated);
+    return validated;
   }
 }

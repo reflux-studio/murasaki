@@ -167,7 +167,7 @@ describe("Seam 1: Palladio CLI DesignSystem lifecycle (real fs + real git)", () 
     expect(button?.variants.variant?.default).toBe("primary");
     expect(button?.usage.whenToUse.length).toBeGreaterThan(0);
     expect(button?.usage.instead.length).toBeGreaterThan(0);
-    expect(button?.targetMapping["react-base-ui"]?.component).toBe("Button");
+    expect(button?.targetMapping["ui-sdk"]?.component).toBe("Button");
     expect(inspectPayload.snapshot.patterns).toEqual([]);
     expect(inspectPayload.snapshot.exemplars).toEqual([]);
     expect(inspectPayload.snapshot.ddrs).toEqual([]);

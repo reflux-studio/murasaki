@@ -148,9 +148,9 @@ export function createStarterButtonComponent(): ProductComponent {
       ],
     },
     targetMapping: {
-      "react-base-ui": {
+      "ui-sdk": {
         component: "Button",
-        propMap: { variant: "variant", size: "size", iconPosition: "iconPosition" },
+        propMap: { variant: "data-variant", size: "size", iconPosition: "iconPosition" },
       },
       antd: {
         component: "Button",

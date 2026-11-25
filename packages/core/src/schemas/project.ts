@@ -15,7 +15,11 @@ export const DraftIdSchema = z
     "Draft id must be 2-63 lowercase alphanumeric characters or hyphens, starting with [a-z0-9].",
   );
 
-export const UiLibraryPresetSchema = z.enum(["base-ui", "shadcn", "antd"]);
+/**
+ * @deprecated Retained only as a tolerant legacy field when reading pre-ADR-0005 manifests on disk.
+ * Under ADR-0005, Palladio uses a single unified @ui-sdk runtime and Design System Packs.
+ */
+export const UiLibraryPresetSchema = z.enum(["ui-sdk", "base-ui", "shadcn", "antd"]);
 
 export type UiLibraryPreset = z.infer<typeof UiLibraryPresetSchema>;
 
@@ -25,7 +29,9 @@ export const ProjectManifestSchema = z.object({
   name: z.string().min(1),
   description: z.string(),
   createdAt: z.string().min(1),
-  uiLibrary: UiLibraryPresetSchema,
+  runtime: z.literal("palladio-ui-sdk").optional(),
+  /** @deprecated Legacy pre-ADR-0005 field kept optional for backwards read compatibility. */
+  uiLibrary: UiLibraryPresetSchema.optional(),
   designSystem: z.object({
     id: z.string().min(1),
     version: z.string().min(1),
@@ -35,6 +41,34 @@ export const ProjectManifestSchema = z.object({
 });
 
 export type ProjectManifest = z.infer<typeof ProjectManifestSchema>;
+
+export const PresentationFlowStepSchema = z.object({
+  ref: z.string().min(1),
+  action: z.string().min(1),
+  args: z.array(z.unknown()).optional(),
+  narrate: z.string().optional(),
+  delayMs: z.number().int().nonnegative().optional(),
+  assertText: z.string().optional(),
+});
+
+export type PresentationFlowStep = z.infer<typeof PresentationFlowStepSchema>;
+
+export const PresentationFlowSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().min(1),
+  description: z.string().optional(),
+  target: z.string().default("/"),
+  steps: z.array(PresentationFlowStepSchema).min(1),
+});
+
+export type PresentationFlow = z.infer<typeof PresentationFlowSchema>;
+
+export const PresentationFlowsDocumentSchema = z.object({
+  schemaVersion: z.literal("1").default("1"),
+  flows: z.array(PresentationFlowSchema).default([]),
+});
+
+export type PresentationFlowsDocument = z.infer<typeof PresentationFlowsDocumentSchema>;
 
 export const ExceptionRecordSchema = z.object({
   id: z.string().min(1),

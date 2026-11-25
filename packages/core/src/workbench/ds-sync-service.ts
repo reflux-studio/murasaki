@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
+import { compileDesignSystemLlmsTxt } from "../design-system/llms-compiler.js";
 import { DesignSystemService } from "../design-system/service.js";
 import { exportDtcgTokens } from "../design-system/token-exporter.js";
 import { DraftService } from "../draft/service.js";
@@ -168,6 +169,10 @@ export class DesignSystemEditorService {
           await writeJsonAtomic(
             path.join(targetDir, "src", "design-system", "snapshot.json"),
             latestDs,
+          );
+          await writeFileAtomic(
+            path.join(targetDir, "src", "design-system", "llms.txt"),
+            compileDesignSystemLlmsTxt(latestDs),
           );
           await writeFileAtomic(
             path.join(targetDir, "src", "styles", "tokens.css"),

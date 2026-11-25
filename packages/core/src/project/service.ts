@@ -3,6 +3,7 @@ import { cp, mkdir, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import semver from "semver";
 import type { DesignSystemDiff } from "../design-system/diff.js";
+import { compileDesignSystemLlmsTxt } from "../design-system/llms-compiler.js";
 import { DesignSystemService } from "../design-system/service.js";
 import { exportDtcgTokens } from "../design-system/token-exporter.js";
 import {
@@ -15,6 +16,7 @@ import {
 import { readJsonFile, writeFileAtomic, writeJsonAtomic } from "../infra/atomic-file.js";
 import { commitAll, getHeadSha, initRepo, resetMixed } from "../infra/git-sandbox.js";
 import { HomeStore } from "../registry/home-store.js";
+import { WorkspaceCompiler } from "../runtime/workspace-compiler.js";
 import { type Ddr, DdrIndexSchema, type DesignSystemSnapshot } from "../schemas/design-system.js";
 import {
   type ExceptionLedger,
@@ -24,8 +26,6 @@ import {
   type ProjectManifest,
   ProjectManifestSchema,
   ProposalsIndexSchema,
-  type UiLibraryPreset,
-  UiLibraryPresetSchema,
 } from "../schemas/project.js";
 import { writeStarterProject } from "./templates.js";
 
@@ -46,7 +46,6 @@ export interface InitProjectInput {
   description?: string;
   designSystemId: string;
   designSystemVersion?: string;
-  uiLibrary?: UiLibraryPreset;
 }
 
 export interface ProjectSummary {
@@ -54,7 +53,7 @@ export interface ProjectSummary {
   name: string;
   description: string;
   sandboxPath: string;
-  uiLibrary: UiLibraryPreset;
+  runtime: "palladio-ui-sdk";
   designSystem: {
     id: string;
     version: string;
@@ -152,8 +151,6 @@ export class ProjectService {
       throw new ProjectAlreadyExistsError(id);
     }
 
-    const uiLibrary = UiLibraryPresetSchema.parse(input.uiLibrary ?? "base-ui");
-
     // Resolve and pin an immutable released DesignSystem version
     const dsInspectCurrent = await this.designSystemService.inspect(input.designSystemId);
     const targetVersion =
@@ -177,7 +174,6 @@ export class ProjectService {
         name: input.name,
         description,
         createdAt,
-        uiLibrary,
         designSystemId: input.designSystemId,
         designSystemVersion: resolvedVersion,
         designSystemTag: resolvedTag,
@@ -205,7 +201,7 @@ export class ProjectService {
         name: input.name,
         description,
         sandboxPath,
-        uiLibrary,
+        runtime: "palladio-ui-sdk",
         designSystem: {
           id: input.designSystemId,
           version: resolvedVersion,
@@ -232,7 +228,7 @@ export class ProjectService {
         name: manifest.name,
         description: manifest.description,
         sandboxPath: entry.sandboxPath,
-        uiLibrary: manifest.uiLibrary,
+        runtime: manifest.runtime ?? "palladio-ui-sdk",
         designSystem: manifest.designSystem,
         activeDraft: manifest.activeDraft,
         createdAt: manifest.createdAt,
@@ -381,11 +377,15 @@ export class ProjectService {
       },
     };
     const nextTokensCss = exportDtcgTokens(pinnedTarget.snapshot.tokens, "css");
+    const nextLlmsTxt = compileDesignSystemLlmsTxt(pinnedTarget.snapshot);
+    const llmsPath = path.join(entry.sandboxPath, "src", "design-system", "llms.txt");
+    const originalLlmsRaw = existsSync(llmsPath) ? await readFile(llmsPath, "utf8") : null;
 
     try {
       await writeJsonAtomic(manifestPath, nextManifest);
       await writeJsonAtomic(snapshotPath, pinnedTarget.snapshot);
       await writeFileAtomic(tokensCssPath, nextTokensCss);
+      await writeFileAtomic(llmsPath, nextLlmsTxt);
 
       await this.faultInjection?.afterManifestBeforeCommit?.();
 
@@ -411,13 +411,16 @@ export class ProjectService {
       await writeFileAtomic(manifestPath, originalManifestRaw).catch(() => undefined);
       await writeFileAtomic(snapshotPath, originalSnapshotRaw).catch(() => undefined);
       await writeFileAtomic(tokensCssPath, originalTokensCssRaw).catch(() => undefined);
+      if (originalLlmsRaw !== null) {
+        await writeFileAtomic(llmsPath, originalLlmsRaw).catch(() => undefined);
+      }
       await this.homeStore.registerProject(entry).catch(() => undefined);
       throw error;
     }
   }
 
   /**
-   * Export a clean pure-UI workspace package + HANDOFF.json for downstream production coding agents.
+   * Export a self-contained pure-UI workspace + compiled static HTML dist/ bundle + HANDOFF.json.
    */
   async exportProject(
     id: string,
@@ -440,6 +443,16 @@ export class ProjectService {
       });
     }
 
+    // Compile fresh zero-setup static HTML artifacts into <outputDir>/dist/
+    const compiler = new WorkspaceCompiler({
+      workspaceDir: inspection.sandboxPath,
+      cacheRootDir: path.join(this.homeStore.homeDir, "runtime"),
+    });
+    const buildManifest = await compiler.compile();
+    if (buildManifest.status === "ready" && existsSync(buildManifest.distDir)) {
+      await cp(buildManifest.distDir, path.join(resolvedOut, "dist"), { recursive: true });
+    }
+
     const acceptedGlobalDdrs = inspection.designSystemSnapshot.ddrs.filter(
       (d) => d.status === "Accepted",
     );
@@ -451,7 +464,7 @@ export class ProjectService {
       project: {
         id: inspection.manifest.id,
         name: inspection.manifest.name,
-        uiLibrary: inspection.manifest.uiLibrary,
+        runtime: inspection.manifest.runtime ?? "palladio-ui-sdk",
         pages: inspection.pages,
       },
       designSystem: {

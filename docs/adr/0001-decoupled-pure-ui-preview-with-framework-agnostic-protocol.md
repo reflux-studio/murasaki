@@ -1,6 +1,6 @@
 # 采用“协议层跨端无关 + 预览层纯 UI 单栈”双层分离架构
 
-Status: accepted
+Status: superseded by [ADR-0005](./0005-in-process-compiler-ui-sdk-runtime-and-static-html-artifacts.md) (protocol separation preserved; Vite + `UiLibraryPreset` preview runtime superseded by Palladio's in-process compiler & pre-bundled `@ui-sdk` runtime)
 
 Palladio 将设计工作区定义为与 `Production Repo` 解耦的纯 UI 前端工程；上层设计体系协议（W3C DTCG `Token`、组件元信息与 `targetMapping`、`Pattern`、`DDR`、MCP 契约）保持 100% 框架与平台无关，而 MVP 内部活体预览渲染引擎严格锁定单一栈 **React + Vite + pnpm**（默认采用 Base UI 无样式原语，支持按需引入 Ant Design、shadcn/ui 等纯 UI 库及 `Visual Twin`）。这一分离既防止生产侧业务逻辑拖垮预览画布，又避免在单人可承受的 MVP 周期内同时维护多套跨端渲染运行时。
 

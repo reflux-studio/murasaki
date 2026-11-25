@@ -1,4 +1,4 @@
-import { mkdtemp, rm, symlink, unlink } from "node:fs/promises";
+import { mkdtemp, rm, unlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -10,9 +10,7 @@ import {
   ProjectService,
 } from "../src/index.js";
 
-const REPO_NODE_MODULES = path.resolve(import.meta.dirname, "../../../node_modules");
-
-describe("CanvasService and Vite scene harness (ADR-0004)", () => {
+describe("CanvasService and In-Process Static HTML Scene Compiler (ADR-0004 & ADR-0005)", () => {
   let homeDir = "";
   let devManager: DevServerManager | null = null;
 
@@ -27,7 +25,7 @@ describe("CanvasService and Vite scene harness (ADR-0004)", () => {
     }
   });
 
-  it("discovers native .scenes.tsx exports, loads/saves palladio.canvas.json, synthesizes fallback, and serves /__palladio/scene via Vite", async () => {
+  it("discovers native .scenes.tsx exports, loads/saves palladio.canvas.json & palladio.flows.json, synthesizes fallback, and compiles static scene HTML with zero node_modules", async () => {
     homeDir = await mkdtemp(path.join(os.tmpdir(), "palladio-canvas-scenes-"));
     const dsService = new DesignSystemService({ homeDir });
     const projectService = new ProjectService({ homeDir, designSystemService: dsService });
@@ -50,9 +48,14 @@ describe("CanvasService and Vite scene harness (ADR-0004)", () => {
     expect(loaded.discoveredScenes.map((s) => s.id)).toEqual([
       "home/OverviewDefault",
       "home/OverviewEmpty",
+      "home/OverviewCreateDialog",
     ]);
     expect(Object.keys(loaded.canvas.frames)).toContain("overview-empty");
     expect(loaded.canvas.edges.length).toBe(1);
+
+    const flows = await canvasService.loadFlows({ projectId: proj.id });
+    expect(flows.flows.length).toBe(1);
+    expect(flows.flows[0]?.id).toBe("create-record-walkthrough");
 
     // Save custom update
     const updatedCanvas = {
@@ -76,25 +79,26 @@ describe("CanvasService and Vite scene harness (ADR-0004)", () => {
     await unlink(path.join(proj.sandboxPath, "palladio.canvas.json"));
     const synthesized = await canvasService.load({ projectId: proj.id });
     expect(synthesized.persisted).toBe(false);
-    expect(Object.keys(synthesized.canvas.frames).length).toBe(2);
+    expect(Object.keys(synthesized.canvas.frames).length).toBe(3);
 
-    // Real Vite runtime serves /__palladio/scene and virtual /@palladio-scene-runner.js
-    await symlink(REPO_NODE_MODULES, path.join(proj.sandboxPath, "node_modules"));
+    // Zero node_modules: in-process esbuild + @ui-sdk runtime serves compiled static scene HTML
     const server = await devManager.start({ projectId: proj.id });
     const sceneHtmlRes = await fetch(`${server.url}/__palladio/scene?scene=home/OverviewEmpty`);
     expect(sceneHtmlRes.status).toBe(200);
     const sceneHtml = await sceneHtmlRes.text();
-    expect(sceneHtml).toContain("/@palladio-scene-runner.js");
-    expect(sceneHtml).toContain("/@palladio-bridge.js");
+    expect(sceneHtml).toContain("../runtime.js");
+    expect(sceneHtml).toContain("../styles.css");
+    expect(sceneHtml).toContain("./home--OverviewEmpty.js");
 
-    const runnerRes = await fetch(`${server.url}/@palladio-scene-runner.js`);
-    expect(runnerRes.status).toBe(200);
-    const runnerJs = await runnerRes.text();
-    expect(runnerJs).toContain("/src/scenes/home.scenes.tsx");
+    const sceneJsRes = await fetch(`${server.url}/scenes/home--OverviewEmpty.js`);
+    expect(sceneJsRes.status).toBe(200);
+    const sceneJs = await sceneJsRes.text();
+    expect(sceneJs).toContain("__PALLADIO_RUNTIME__");
 
-    const sceneModRes = await fetch(`${server.url}/src/scenes/home.scenes.tsx`);
-    expect(sceneModRes.status).toBe(200);
-    const sceneModJs = await sceneModRes.text();
-    expect(sceneModJs).toContain("OverviewEmpty");
+    const statusRes = await fetch(`${server.url}/__palladio/status.json`);
+    expect(statusRes.status).toBe(200);
+    const statusJson = (await statusRes.json()) as { status: string; scenes: unknown[] };
+    expect(statusJson.status).toBe("ready");
+    expect(statusJson.scenes.length).toBe(3);
   }, 30_000);
 });

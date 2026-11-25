@@ -41,6 +41,7 @@ export {
   diffDesignSystemSnapshots,
   type NamedEntityDiff,
 } from "./design-system/diff.js";
+export { compileDesignSystemLlmsTxt } from "./design-system/llms-compiler.js";
 export {
   type DesignSystemFaultInjection,
   DesignSystemService,
@@ -113,12 +114,21 @@ export {
 } from "./project/service.js";
 export { resolvePalladioHome } from "./registry/home-store.js";
 export {
+  type BuildRuntimeEvent,
   DevServerManager,
   type DevServerManagerOptions,
   type DevServerStatusItem,
   type ManagedServerRecord,
+  PreviewRuntimeManager,
   type StartDevServerInput,
 } from "./runtime/dev-server-manager.js";
+export {
+  ensurePalladioRuntimeBundle,
+  getPalladioCorePackageDir,
+  getPalladioRuntimeExternals,
+  getUiSdkReactSubpaths,
+  type PalladioRuntimeBundle,
+} from "./runtime/runtime-bundle.js";
 export {
   type CapturedScreenshot,
   type CaptureRouteInput,
@@ -128,6 +138,14 @@ export {
   resolveChromiumExecutablePath,
   type ViewportSpec,
 } from "./runtime/viewport-capture.js";
+export {
+  type CompileDiagnostic,
+  type CompiledEntryRecord,
+  sceneIdToFileSlug,
+  type WorkspaceBuildManifest,
+  WorkspaceCompiler,
+  type WorkspaceCompilerOptions,
+} from "./runtime/workspace-compiler.js";
 export {
   type CanvasDocument,
   CanvasDocumentSchema,
@@ -189,6 +207,12 @@ export {
   GovernanceProposalSchema,
   GovernanceProposalScopeSchema,
   GovernanceProposalStatusSchema,
+  type PresentationFlow,
+  PresentationFlowSchema,
+  type PresentationFlowStep,
+  PresentationFlowStepSchema,
+  type PresentationFlowsDocument,
+  PresentationFlowsDocumentSchema,
   ProjectDdrIndexSchema,
   type ProjectDraftState,
   ProjectDraftStateSchema,

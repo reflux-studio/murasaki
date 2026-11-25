@@ -14,7 +14,6 @@ import {
   ProjectService,
   type ReleaseBump,
   type TokenExportFormat,
-  type UiLibraryPreset,
   writeFileAtomic,
 } from "@palladio/core";
 import { Command, Option } from "commander";
@@ -299,16 +298,13 @@ function registerProjectCommands(program: Command): void {
 
   project
     .command("init")
-    .description("Create a pure-UI Project sandbox pinned to a released DesignSystem version")
+    .description(
+      "Create a zero-node_modules pure-UI Project sandbox pinned to a released DesignSystem version",
+    )
     .argument("<id>", "Project slug id")
     .requiredOption("--name <name>", "Human-readable Project name")
     .requiredOption("--ds <dsId>", "DesignSystem id to bind")
     .option("--ds-version <semver>", "Explicit DesignSystem SemVer version to pin")
-    .addOption(
-      new Option("--ui <preset>", "Pure-UI library preset")
-        .choices(["base-ui", "shadcn", "antd"])
-        .default("base-ui"),
-    )
     .option("--description <desc>", "Short project description")
     .action(
       async (
@@ -317,7 +313,6 @@ function registerProjectCommands(program: Command): void {
           name: string;
           ds: string;
           dsVersion?: string;
-          ui: UiLibraryPreset;
           description?: string;
         },
         cmd: Command,
@@ -329,7 +324,6 @@ function registerProjectCommands(program: Command): void {
           description: cmdOpts.description,
           designSystemId: cmdOpts.ds,
           designSystemVersion: cmdOpts.dsVersion,
-          uiLibrary: cmdOpts.ui,
         });
         printOutput(
           globals,
@@ -351,7 +345,7 @@ function registerProjectCommands(program: Command): void {
           : projects
               .map(
                 (p) =>
-                  `${p.id}\t${p.designSystem.id}@${p.designSystem.version}\t${p.uiLibrary}\t${p.sandboxPath}`,
+                  `${p.id}\t${p.designSystem.id}@${p.designSystem.version}\t${p.runtime}\t${p.sandboxPath}`,
               )
               .join("\n");
       printOutput(globals, { ok: true, projects }, human);
