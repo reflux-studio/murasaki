@@ -20,6 +20,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Textarea } from "@/components/ui/textarea";
+import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/store/workbench-store";
 
@@ -27,13 +28,8 @@ interface AcpSidebarProps {
   onCreateDraft?: () => void;
 }
 
-const STARTER_PROMPTS = [
-  "Add a Drawer edit flow with error & submit result scenes in src/scenes/ and palladio.canvas.json",
-  "Audit this Draft against our DesignSystem tokens, components, and active DDRs",
-  "Refine the selected element's spacing and hierarchy while keeping all token bindings intact",
-];
-
 export function AcpSidebar({ onCreateDraft }: AcpSidebarProps) {
+  const { t } = useI18n();
   const {
     initialized,
     selectedProjectId,
@@ -69,6 +65,8 @@ export function AcpSidebar({ onCreateDraft }: AcpSidebarProps) {
   const openCommentsCount = comments.filter((c) => c.status === "open").length;
   const selectedFrame = selectedFrameId ? canvasDoc?.frames[selectedFrameId] : undefined;
   const activeAdapter = adapters.find((a) => a.id === selectedAdapterId);
+
+  const starterPrompts = [t("acp.starter1"), t("acp.starter2"), t("acp.starter3")];
 
   // Transparent background ACP auto-connect when entering a Draft with a ready local adapter
   useEffect(() => {
@@ -108,7 +106,7 @@ export function AcpSidebar({ onCreateDraft }: AcpSidebarProps) {
   return (
     <aside
       className="flex h-full w-[340px] shrink-0 flex-col overflow-hidden border-r bg-sidebar"
-      aria-label="Local ACP Coding Agent"
+      aria-label={t("acp.ariaLabel")}
     >
       {/* Clean Minimal Single-Row Header (44px) — no top dropdowns near traffic lights */}
       <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-3">
@@ -130,13 +128,13 @@ export function AcpSidebar({ onCreateDraft }: AcpSidebarProps) {
               title={
                 session
                   ? session.isRunning
-                    ? "Agent working"
-                    : `Connected to ${session.adapterId}`
-                  : "Auto-connecting in background"
+                    ? t("acp.statusWorking")
+                    : t("acp.statusConnected", { adapterId: session.adapterId })
+                  : t("acp.statusAutoConnecting")
               }
             />
           )}
-          <span className="text-[13px] font-medium text-foreground">Agent</span>
+          <span className="text-[13px] font-medium text-foreground">{t("acp.title")}</span>
           {activeDraftId && (
             <span className="truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground">
               {activeDraftId}
@@ -150,15 +148,17 @@ export function AcpSidebar({ onCreateDraft }: AcpSidebarProps) {
               size="xs"
               variant="ghost"
               className="h-7 shrink-0 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
-              title="Configure attached Palladio Skills"
+              title={t("acp.skillsTooltip")}
             >
               <SlidersHorizontalIcon className="size-3" />
-              <span className="tabular-nums">Skills ({activeSkillIds.length})</span>
+              <span className="tabular-nums">
+                {t("acp.skillsCount", { count: activeSkillIds.length })}
+              </span>
             </Button>
           </PopoverTrigger>
           <PopoverContent align="end" className="w-72 p-2.5">
             <div className="mb-2 px-1 text-xs font-medium text-foreground">
-              Attached skills for this turn
+              {t("acp.skillsPopoverTitle")}
             </div>
             <div className="flex flex-col gap-1">
               {skills.map((skill) => {
@@ -201,16 +201,15 @@ export function AcpSidebar({ onCreateDraft }: AcpSidebarProps) {
               </div>
               <div>
                 <div className="text-[13px] font-medium text-foreground">
-                  Start an isolated Draft
+                  {t("acp.noDraftTitle")}
                 </div>
                 <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                  ACP sessions always bind 1:1 to a Git worktree Draft so agent edits stay safely
-                  isolated from your accepted baseline.
+                  {t("acp.noDraftDesc")}
                 </p>
               </div>
               {onCreateDraft && selectedProjectId && (
                 <Button size="sm" onClick={onCreateDraft}>
-                  New Draft
+                  {t("acp.newDraftBtn")}
                 </Button>
               )}
             </div>
@@ -218,16 +217,15 @@ export function AcpSidebar({ onCreateDraft }: AcpSidebarProps) {
             <div className="flex flex-col gap-4 py-2">
               <div className="flex flex-col gap-1">
                 <div className="text-[13px] font-medium text-foreground">
-                  Draft{" "}
+                  {t("acp.draftHeading")}{" "}
                   <span className="font-mono text-xs text-muted-foreground">{activeDraftId}</span>
                 </div>
                 <p className="text-xs leading-relaxed text-muted-foreground">
-                  Click or Shift+Click elements on the canvas to attach source context, or describe
-                  the next page, state, or design refinement.
+                  {t("acp.draftEmptyDesc")}
                 </p>
               </div>
               <div className="flex flex-col gap-1.5">
-                {STARTER_PROMPTS.map((suggestion) => (
+                {starterPrompts.map((suggestion) => (
                   <button
                     key={suggestion}
                     type="button"
@@ -252,7 +250,7 @@ export function AcpSidebar({ onCreateDraft }: AcpSidebarProps) {
                 ) : (
                   <div className="flex min-w-0 flex-col gap-1">
                     <div className="text-[11px] font-medium text-muted-foreground">
-                      {activeAdapter?.name.replace(/\s*\(ACP\)\s*$/i, "") ?? "Agent"}
+                      {activeAdapter?.name.replace(/\s*\(ACP\)\s*$/i, "") ?? t("acp.title")}
                     </div>
                     <div className="break-words text-[13px] leading-relaxed whitespace-pre-wrap text-foreground">
                       {msg.text || "…"}
@@ -328,7 +326,9 @@ export function AcpSidebar({ onCreateDraft }: AcpSidebarProps) {
                   <div className="flex items-start gap-2">
                     <ShieldAlertIcon className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
                     <div className="min-w-0 flex-1">
-                      <div className="text-xs font-medium text-foreground">Permission required</div>
+                      <div className="text-xs font-medium text-foreground">
+                        {t("acp.permissionRequired")}
+                      </div>
                       <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
                         {perm.title}
                       </div>
@@ -340,7 +340,7 @@ export function AcpSidebar({ onCreateDraft }: AcpSidebarProps) {
                       variant="ghost"
                       onClick={() => void resolveAcpPermission(perm.requestId, { cancelled: true })}
                     >
-                      Deny
+                      {t("acp.deny")}
                     </Button>
                     {perm.options.map((opt) => (
                       <Button
@@ -391,7 +391,7 @@ export function AcpSidebar({ onCreateDraft }: AcpSidebarProps) {
                     type="button"
                     onClick={() => removeSelectedElement(el.selector, el.frameId)}
                     className="ml-0.5 rounded hover:bg-foreground/10"
-                    title="Remove element context"
+                    title={t("acp.removeElementTooltip")}
                   >
                     <XIcon className="size-2.5" />
                   </button>
@@ -404,19 +404,19 @@ export function AcpSidebar({ onCreateDraft }: AcpSidebarProps) {
                 onClick={clearSelectedElements}
                 className="px-1 text-[10.5px] text-muted-foreground hover:text-foreground"
               >
-                Clear ({selectedElements.length})
+                {t("acp.clearCount", { count: selectedElements.length })}
               </button>
             )}
             {openCommentsCount > 0 && (
               <span className="inline-flex items-center gap-1 rounded-md border bg-card px-2 py-0.5 font-mono text-[10.5px] text-muted-foreground">
                 <MessageSquareIcon className="size-2.5" />
-                {openCommentsCount} open
+                {t("acp.openCount", { count: openCommentsCount })}
               </span>
             )}
             {lastCapture && (
               <span className="inline-flex items-center gap-1 rounded-md border bg-card px-2 py-0.5 font-mono text-[10.5px] text-muted-foreground">
                 <CameraIcon className="size-2.5" />
-                Snapshot
+                {t("acp.snapshot")}
               </span>
             )}
           </div>
@@ -433,11 +433,7 @@ export function AcpSidebar({ onCreateDraft }: AcpSidebarProps) {
                 void handleSend();
               }
             }}
-            placeholder={
-              activeDraftId
-                ? "Ask agent to build pages, add states, or refine UI…"
-                : "Create or activate a Draft first…"
-            }
+            placeholder={activeDraftId ? t("acp.placeholderReady") : t("acp.placeholderNoDraft")}
             disabled={!activeDraftId}
             className="min-h-14 resize-none border-0 bg-transparent p-1 text-[13px] shadow-none focus-visible:ring-0"
           />
@@ -445,7 +441,7 @@ export function AcpSidebar({ onCreateDraft }: AcpSidebarProps) {
             <AgentHarnessPicker />
             {session?.isRunning ? (
               <Button size="xs" variant="destructive" onClick={() => void cancelAcpTurn()}>
-                <OctagonXIcon data-icon="inline-start" /> Stop
+                <OctagonXIcon data-icon="inline-start" /> {t("common.stop")}
               </Button>
             ) : (
               <Button
@@ -453,7 +449,7 @@ export function AcpSidebar({ onCreateDraft }: AcpSidebarProps) {
                 disabled={!activeDraftId || !promptInput.trim()}
                 onClick={() => void handleSend()}
               >
-                <SendIcon data-icon="inline-start" /> Send
+                <SendIcon data-icon="inline-start" /> {t("common.send")}
               </Button>
             )}
           </div>

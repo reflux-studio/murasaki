@@ -4,6 +4,7 @@ import {
   CopyIcon,
   EyeIcon,
   FolderCogIcon,
+  LanguagesIcon,
   MonitorIcon,
   MoonIcon,
   PlusIcon,
@@ -38,19 +39,21 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/store/workbench-store";
 import type {
   CanvasViewportPreference,
+  LocalePreference,
   PalladioSkillEntry,
   PalladioSkillId,
   ThemePreference,
-  UiLibraryPreset,
 } from "../../../shared/ipc-types";
 
 type SettingsSection = "general" | "agents" | "skills" | "runtime";
 
 export function SettingsModal() {
+  const { t } = useI18n();
   const {
     settingsOpen,
     setSettingsOpen,
@@ -145,10 +148,10 @@ export function SettingsModal() {
   };
 
   const navItems: Array<{ id: SettingsSection; label: string; icon: typeof SettingsIcon }> = [
-    { id: "general", label: "General", icon: SlidersHorizontalIcon },
-    { id: "agents", label: "Local Agents", icon: BotIcon },
-    { id: "skills", label: "Bundled Skills", icon: SettingsIcon },
-    { id: "runtime", label: "Runtime & MCP", icon: FolderCogIcon },
+    { id: "general", label: t("settings.navGeneral"), icon: SlidersHorizontalIcon },
+    { id: "agents", label: t("settings.navAgents"), icon: BotIcon },
+    { id: "skills", label: t("settings.navSkills"), icon: SettingsIcon },
+    { id: "runtime", label: t("settings.navRuntime"), icon: FolderCogIcon },
   ];
 
   return (
@@ -157,11 +160,8 @@ export function SettingsModal() {
         <DialogContent className="flex h-[min(600px,82vh)] w-[min(780px,calc(100vw-32px))] sm:max-w-[780px] flex-col gap-0 overflow-hidden p-0">
           <div className="flex h-12 shrink-0 items-center justify-between border-b px-5">
             <div>
-              <DialogTitle className="text-sm font-semibold">Settings</DialogTitle>
-              <DialogDescription className="sr-only">
-                Configure Palladio Workbench appearance, local ACP coding agents, skills, and
-                runtime paths.
-              </DialogDescription>
+              <DialogTitle className="text-sm font-semibold">{t("settings.title")}</DialogTitle>
+              <DialogDescription className="sr-only">{t("settings.srDesc")}</DialogDescription>
             </div>
           </div>
 
@@ -196,13 +196,44 @@ export function SettingsModal() {
                 {section === "general" && (
                   <>
                     <div className="flex min-w-0 flex-col gap-2">
-                      <h3 className="text-xs font-medium text-muted-foreground">Appearance</h3>
+                      <h3 className="text-xs font-medium text-muted-foreground">
+                        {t("settings.appearance")}
+                      </h3>
                       <div className="divide-y overflow-hidden rounded-xl border bg-card">
                         <div className="flex items-center justify-between gap-4 px-4 py-3">
                           <div className="min-w-0 flex-1">
-                            <div className="text-[13px] font-medium">Theme</div>
+                            <div className="text-[13px] font-medium">
+                              {t("settings.languageLabel")}
+                            </div>
                             <div className="text-xs text-muted-foreground">
-                              Choose light, dark, or match macOS appearance.
+                              {t("settings.languageDesc")}
+                            </div>
+                          </div>
+                          <ToggleGroup
+                            type="single"
+                            variant="outline"
+                            size="sm"
+                            spacing={0}
+                            className="shrink-0"
+                            value={settings.locale}
+                            onValueChange={(value) => {
+                              if (value) void updateSettings({ locale: value as LocalePreference });
+                            }}
+                          >
+                            <ToggleGroupItem value="zh-CN">
+                              <LanguagesIcon data-icon="inline-start" /> {t("settings.languageZh")}
+                            </ToggleGroupItem>
+                            <ToggleGroupItem value="en">{t("settings.languageEn")}</ToggleGroupItem>
+                          </ToggleGroup>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-4 px-4 py-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[13px] font-medium">
+                              {t("settings.themeLabel")}
+                            </div>
+                            <div className="text-xs text-muted-foreground">
+                              {t("settings.themeDesc")}
                             </div>
                           </div>
                           <ToggleGroup
@@ -217,22 +248,24 @@ export function SettingsModal() {
                             }}
                           >
                             <ToggleGroupItem value="system">
-                              <MonitorIcon data-icon="inline-start" /> System
+                              <MonitorIcon data-icon="inline-start" /> {t("settings.themeSystem")}
                             </ToggleGroupItem>
                             <ToggleGroupItem value="light">
-                              <SunIcon data-icon="inline-start" /> Light
+                              <SunIcon data-icon="inline-start" /> {t("settings.themeLight")}
                             </ToggleGroupItem>
                             <ToggleGroupItem value="dark">
-                              <MoonIcon data-icon="inline-start" /> Dark
+                              <MoonIcon data-icon="inline-start" /> {t("settings.themeDark")}
                             </ToggleGroupItem>
                           </ToggleGroup>
                         </div>
 
                         <div className="flex items-center justify-between gap-4 px-4 py-3">
                           <div className="min-w-0 flex-1">
-                            <div className="text-[13px] font-medium">Default frame viewport</div>
+                            <div className="text-[13px] font-medium">
+                              {t("settings.viewportLabel")}
+                            </div>
                             <div className="text-xs text-muted-foreground">
-                              Default size for synthesized single-route previews.
+                              {t("settings.viewportDesc")}
                             </div>
                           </div>
                           <Select
@@ -248,9 +281,13 @@ export function SettingsModal() {
                             </SelectTrigger>
                             <SelectContent>
                               <SelectGroup>
-                                <SelectItem value="desktop">Desktop 1440</SelectItem>
-                                <SelectItem value="narrow">Narrow 390</SelectItem>
-                                <SelectItem value="fit">Fit viewport</SelectItem>
+                                <SelectItem value="desktop">
+                                  {t("settings.viewportDesktop")}
+                                </SelectItem>
+                                <SelectItem value="narrow">
+                                  {t("settings.viewportNarrow")}
+                                </SelectItem>
+                                <SelectItem value="fit">{t("settings.viewportFit")}</SelectItem>
                               </SelectGroup>
                             </SelectContent>
                           </Select>
@@ -260,45 +297,33 @@ export function SettingsModal() {
 
                     <div className="flex min-w-0 flex-col gap-2">
                       <h3 className="text-xs font-medium text-muted-foreground">
-                        Sandbox defaults
+                        {t("settings.sandboxDefaults")}
                       </h3>
                       <div className="divide-y overflow-hidden rounded-xl border bg-card">
                         <div className="flex items-center justify-between gap-4 px-4 py-3">
                           <div className="min-w-0 flex-1">
-                            <div className="text-[13px] font-medium">Default UI library</div>
+                            <div className="text-[13px] font-medium">
+                              {t("settings.builtinRuntimeLabel")}
+                            </div>
                             <div className="text-xs text-muted-foreground">
-                              Preselected preset when initializing new pure-UI Projects.
+                              {t("settings.builtinRuntimeDescPre")}{" "}
+                              <span className="font-mono">@ui-sdk</span> +{" "}
+                              <span className="font-mono">esbuild</span> + Tailwind v4{" "}
+                              {t("settings.builtinRuntimeDescPost")}
                             </div>
                           </div>
-                          <Select
-                            value={settings.defaultUiLibrary}
-                            onValueChange={(value) =>
-                              void updateSettings({
-                                defaultUiLibrary: value as UiLibraryPreset,
-                              })
-                            }
-                          >
-                            <SelectTrigger size="sm" className="w-44 shrink-0">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectGroup>
-                                <SelectItem value="shadcn">shadcn/ui + Tailwind</SelectItem>
-                                <SelectItem value="base-ui">Base UI + Tailwind</SelectItem>
-                                <SelectItem value="antd">Ant Design</SelectItem>
-                              </SelectGroup>
-                            </SelectContent>
-                          </Select>
+                          <Badge variant="outline" className="shrink-0 font-mono text-[11px]">
+                            palladio-ui-sdk
+                          </Badge>
                         </div>
 
                         <div className="flex items-center justify-between gap-4 px-4 py-3">
                           <div className="min-w-0 flex-1">
                             <div className="text-[13px] font-medium">
-                              Auto-publish v0.1.0 on DesignSystem init
+                              {t("settings.autoReleaseLabel")}
                             </div>
                             <div className="text-xs text-muted-foreground">
-                              Tag an initial SemVer release automatically so Projects can bind
-                              immediately.
+                              {t("settings.autoReleaseDesc")}
                             </div>
                           </div>
                           <Switch
@@ -319,19 +344,18 @@ export function SettingsModal() {
                     <div className="flex items-center justify-between gap-3">
                       <div className="min-w-0">
                         <h3 className="text-xs font-medium text-muted-foreground">
-                          Local ACP Agent Harnesses
+                          {t("settings.agentsHeader")}
                         </h3>
                         <p className="mt-0.5 text-[11px] text-muted-foreground/80">
-                          Auto-connects in the background; switch harness, model, and reasoning
-                          effort directly from the composer.
+                          {t("settings.agentsSub")}
                         </p>
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
                         <Button size="sm" variant="outline" onClick={() => void discoverAdapters()}>
-                          <RefreshCwIcon data-icon="inline-start" /> Re-scan
+                          <RefreshCwIcon data-icon="inline-start" /> {t("settings.rescan")}
                         </Button>
                         <Button size="sm" onClick={() => setCustomOpen(true)}>
-                          <PlusIcon data-icon="inline-start" /> Custom
+                          <PlusIcon data-icon="inline-start" /> {t("settings.custom")}
                         </Button>
                       </div>
                     </div>
@@ -339,9 +363,11 @@ export function SettingsModal() {
                     <div className="divide-y overflow-hidden rounded-xl border bg-card">
                       <div className="flex items-center justify-between gap-4 px-4 py-3">
                         <div className="min-w-0 flex-1">
-                          <div className="text-[13px] font-medium">Default harness</div>
+                          <div className="text-[13px] font-medium">
+                            {t("settings.defaultHarness")}
+                          </div>
                           <div className="text-xs text-muted-foreground">
-                            Used automatically when opening a new Draft session.
+                            {t("settings.defaultHarnessDesc")}
                           </div>
                         </div>
                         <Select
@@ -401,10 +427,10 @@ export function SettingsModal() {
                                 </Badge>
                                 <span className="text-[11px] text-muted-foreground">
                                   {!adapter.available
-                                    ? "Not installed"
+                                    ? t("settings.statusNotInstalled")
                                     : ready
-                                      ? "Ready"
-                                      : "Auth needed"}
+                                      ? t("settings.statusReady")
+                                      : t("settings.statusAuthNeeded")}
                                 </span>
                               </div>
                               <div
@@ -420,7 +446,7 @@ export function SettingsModal() {
                                 variant="ghost"
                                 className="shrink-0"
                                 onClick={() => void removeCustomAdapter(adapter.id)}
-                                title="Remove custom adapter"
+                                title={t("settings.removeAdapterTooltip")}
                               >
                                 <Trash2Icon className="text-destructive" />
                               </Button>
@@ -435,7 +461,7 @@ export function SettingsModal() {
                 {section === "skills" && (
                   <div className="flex min-w-0 flex-col gap-2">
                     <h3 className="text-xs font-medium text-muted-foreground">
-                      Default Skills attached to new ACP turns
+                      {t("settings.skillsHeader")}
                     </h3>
                     <div className="divide-y overflow-hidden rounded-xl border bg-card">
                       {skills.map((skill) => {
@@ -459,7 +485,7 @@ export function SettingsModal() {
                                 variant="ghost"
                                 onClick={() => void handleOpenSkillDoc(skill)}
                               >
-                                <EyeIcon data-icon="inline-start" /> Read
+                                <EyeIcon data-icon="inline-start" /> {t("settings.readSkill")}
                               </Button>
                               <Switch
                                 checked={checked}
@@ -477,7 +503,7 @@ export function SettingsModal() {
                   <div className="flex min-w-0 flex-col gap-4">
                     <div className="flex min-w-0 flex-col gap-2">
                       <h3 className="text-xs font-medium text-muted-foreground">
-                        Local storage & processes
+                        {t("settings.runtimeStorageHeader")}
                       </h3>
                       <div className="divide-y overflow-hidden rounded-xl border bg-card text-xs">
                         <div className="flex min-w-0 items-center justify-between gap-4 px-4 py-3">
@@ -490,7 +516,9 @@ export function SettingsModal() {
                           </code>
                         </div>
                         <div className="flex min-w-0 items-center justify-between gap-4 px-4 py-3">
-                          <span className="shrink-0 text-muted-foreground">Runtime</span>
+                          <span className="shrink-0 text-muted-foreground">
+                            {t("settings.runtimeLabel")}
+                          </span>
                           <code className="min-w-0 truncate font-mono text-[11px]">
                             Node {systemInfo?.nodeVersion ?? "-"} · Electron{" "}
                             {systemInfo?.electronVersion ?? "-"}
@@ -498,9 +526,11 @@ export function SettingsModal() {
                         </div>
                         <div className="flex min-w-0 items-center justify-between gap-4 px-4 py-3">
                           <div className="min-w-0 flex-1">
-                            <div className="text-[13px] font-medium">Orphan dev servers</div>
+                            <div className="text-[13px] font-medium">
+                              {t("settings.orphanServersLabel")}
+                            </div>
                             <div className="text-xs text-muted-foreground">
-                              Sweep any leftover Vite preview child processes.
+                              {t("settings.orphanServersDesc")}
                             </div>
                           </div>
                           <Button
@@ -510,7 +540,7 @@ export function SettingsModal() {
                             disabled={busy}
                             onClick={() => void cleanupOrphanServers()}
                           >
-                            <TerminalIcon data-icon="inline-start" /> Sweep
+                            <TerminalIcon data-icon="inline-start" /> {t("settings.sweep")}
                           </Button>
                         </div>
                       </div>
@@ -519,7 +549,7 @@ export function SettingsModal() {
                     <div className="flex min-w-0 flex-col gap-2">
                       <div className="flex items-center justify-between gap-3">
                         <h3 className="text-xs font-medium text-muted-foreground">
-                          External MCP handoff snippet
+                          {t("settings.mcpSnippetHeader")}
                         </h3>
                         <Button size="xs" variant="outline" onClick={handleCopyMcp}>
                           {copiedMcp ? (
@@ -527,7 +557,7 @@ export function SettingsModal() {
                           ) : (
                             <CopyIcon data-icon="inline-start" />
                           )}
-                          {copiedMcp ? "Copied" : "Copy JSON"}
+                          {copiedMcp ? t("common.copied") : t("settings.copyJson")}
                         </Button>
                       </div>
                       <pre className="w-full max-w-full overflow-x-auto rounded-xl border bg-muted/60 p-3 font-mono text-[11px] leading-relaxed">
@@ -546,14 +576,12 @@ export function SettingsModal() {
       <Dialog open={customOpen} onOpenChange={setCustomOpen}>
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>Register custom ACP adapter</DialogTitle>
-            <DialogDescription>
-              Connect any local JSON-RPC 2.0 stdio Coding Agent binary.
-            </DialogDescription>
+            <DialogTitle>{t("settings.customModalTitle")}</DialogTitle>
+            <DialogDescription>{t("settings.customModalDesc")}</DialogDescription>
           </DialogHeader>
           <FieldGroup>
             <Field>
-              <FieldLabel htmlFor="settings-custom-id">Adapter ID</FieldLabel>
+              <FieldLabel htmlFor="settings-custom-id">{t("settings.customIdLabel")}</FieldLabel>
               <Input
                 id="settings-custom-id"
                 value={customId}
@@ -561,7 +589,9 @@ export function SettingsModal() {
               />
             </Field>
             <Field>
-              <FieldLabel htmlFor="settings-custom-name">Display name</FieldLabel>
+              <FieldLabel htmlFor="settings-custom-name">
+                {t("settings.customNameLabel")}
+              </FieldLabel>
               <Input
                 id="settings-custom-name"
                 value={customName}
@@ -569,25 +599,29 @@ export function SettingsModal() {
               />
             </Field>
             <Field>
-              <FieldLabel htmlFor="settings-custom-cmd">Command</FieldLabel>
+              <FieldLabel htmlFor="settings-custom-cmd">{t("settings.customCmdLabel")}</FieldLabel>
               <Input
                 id="settings-custom-cmd"
                 value={customCmd}
                 onChange={(e) => setCustomCmd(e.target.value)}
-                placeholder="e.g. npx or /usr/local/bin/my-acp"
+                placeholder={t("settings.customCmdPlaceholder")}
               />
             </Field>
             <Field>
-              <FieldLabel htmlFor="settings-custom-args">Arguments (space-separated)</FieldLabel>
+              <FieldLabel htmlFor="settings-custom-args">
+                {t("settings.customArgsLabel")}
+              </FieldLabel>
               <Input
                 id="settings-custom-args"
                 value={customArgs}
                 onChange={(e) => setCustomArgs(e.target.value)}
-                placeholder="e.g. -y @agentclientprotocol/codex-acp"
+                placeholder={t("settings.customArgsPlaceholder")}
               />
             </Field>
             <Field>
-              <FieldLabel htmlFor="settings-custom-desc">Description</FieldLabel>
+              <FieldLabel htmlFor="settings-custom-desc">
+                {t("settings.customDescLabel")}
+              </FieldLabel>
               <Input
                 id="settings-custom-desc"
                 value={customDesc}
@@ -597,13 +631,13 @@ export function SettingsModal() {
           </FieldGroup>
           <DialogFooter>
             <Button variant="outline" onClick={() => setCustomOpen(false)}>
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button
               disabled={!customId.trim() || !customCmd.trim()}
               onClick={handleAddCustomAdapter}
             >
-              Register
+              {t("settings.register")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -618,7 +652,7 @@ export function SettingsModal() {
           </DialogHeader>
           <ScrollArea className="max-h-[56vh] rounded-lg border bg-muted/40 p-4">
             <pre className="whitespace-pre-wrap font-mono text-xs leading-relaxed">
-              {skillLoading ? "Loading…" : skillContent}
+              {skillLoading ? t("common.loading") : skillContent}
             </pre>
           </ScrollArea>
         </DialogContent>

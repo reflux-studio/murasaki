@@ -12,6 +12,7 @@ import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/store/workbench-store";
 import type { AcpConfigOptionView } from "../../../shared/ipc-types";
@@ -30,6 +31,7 @@ function findOptionLabel(option: AcpConfigOptionView | undefined): string | null
 }
 
 export function AgentHarnessPicker() {
+  const { t } = useI18n();
   const {
     selectedProjectId,
     activeDraftId,
@@ -100,7 +102,7 @@ export function AgentHarnessPicker() {
         <button
           type="button"
           disabled={!activeDraftId}
-          title="Switch ACP Harness, Model, and Reasoning Effort"
+          title={t("harness.triggerTooltip")}
           className={cn(
             "inline-flex h-7 max-w-[215px] min-w-0 items-center gap-1.5 rounded-lg border border-transparent bg-muted/65 px-2 text-xs text-foreground transition-colors hover:border-border hover:bg-muted disabled:pointer-events-none disabled:opacity-50",
             open && "border-border bg-muted",
@@ -125,7 +127,8 @@ export function AgentHarnessPicker() {
             />
           )}
           <span className="truncate font-medium">
-            {currentModelLabel ?? shortAdapterName(activeAdapter?.name ?? "Agent")}
+            {currentModelLabel ??
+              shortAdapterName(activeAdapter?.name ?? t("harness.agentFallback"))}
           </span>
           {currentThoughtLabel && (
             <span className="shrink-0 text-[11px] text-muted-foreground">
@@ -150,7 +153,9 @@ export function AgentHarnessPicker() {
         <div className="flex h-[288px] min-w-0 overflow-hidden">
           {/* Column 1: Local ACP Harnesses */}
           <div className="flex w-[144px] shrink-0 flex-col border-r bg-sidebar/70 p-1.5">
-            <div className="px-2 py-1 text-[10.5px] font-medium text-muted-foreground">Harness</div>
+            <div className="px-2 py-1 text-[10.5px] font-medium text-muted-foreground">
+              {t("harness.colHarness")}
+            </div>
             <ScrollArea className="min-h-0 flex-1">
               <div className="flex flex-col gap-0.5">
                 {adapters.map((adapter) => {
@@ -203,7 +208,7 @@ export function AgentHarnessPicker() {
                 className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               >
                 <SettingsIcon className="size-3 shrink-0" />
-                <span className="truncate">Manage agents</span>
+                <span className="truncate">{t("harness.manageAgents")}</span>
               </button>
             </div>
           </div>
@@ -216,13 +221,13 @@ export function AgentHarnessPicker() {
                 <input
                   value={modelQuery}
                   onChange={(e) => setModelQuery(e.target.value)}
-                  placeholder="Search models…"
+                  placeholder={t("harness.searchModels")}
                   className="w-full min-w-0 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
                 />
               </div>
             ) : (
               <div className="flex h-9 shrink-0 items-center justify-between border-b px-3 text-[11px] font-medium text-muted-foreground">
-                <span>Model</span>
+                <span>{t("harness.colModel")}</span>
                 <span className="truncate font-mono text-[10px] text-muted-foreground/80">
                   {shortAdapterName(activeAdapter?.name ?? "")}
                 </span>
@@ -234,7 +239,11 @@ export function AgentHarnessPicker() {
                 {acpConnecting ? (
                   <div className="flex flex-col items-center justify-center gap-2 py-12 text-center text-xs text-muted-foreground">
                     <Loader2Icon className="size-4 animate-spin text-primary" />
-                    <span>Connecting {shortAdapterName(activeAdapter?.name ?? "agent")}…</span>
+                    <span>
+                      {t("harness.connecting", {
+                        name: shortAdapterName(activeAdapter?.name ?? t("harness.agentFallback")),
+                      })}
+                    </span>
                   </div>
                 ) : acpError ? (
                   <div className="flex flex-col gap-2.5 rounded-lg border border-destructive/25 bg-destructive/5 p-3 text-xs">
@@ -250,7 +259,7 @@ export function AgentHarnessPicker() {
                         void ensureAcpSession({ adapterId: selectedAdapterId, silent: false })
                       }
                     >
-                      <RefreshCwIcon data-icon="inline-start" /> Retry connection
+                      <RefreshCwIcon data-icon="inline-start" /> {t("harness.retryConnection")}
                     </Button>
                   </div>
                 ) : modelOption && filteredModels.length > 0 ? (
@@ -284,12 +293,12 @@ export function AgentHarnessPicker() {
                   <div className="flex flex-col items-start gap-2 p-3 text-xs text-muted-foreground">
                     <div className="flex items-center gap-1.5 text-foreground">
                       <SparklesIcon className="size-3.5 text-primary" />
-                      <span className="font-medium">Harness default</span>
+                      <span className="font-medium">{t("harness.defaultTitle")}</span>
                     </div>
                     <p className="leading-relaxed text-[11px]">
                       {sessionMatchesAdapter
-                        ? "This ACP harness manages its model via its own CLI defaults."
-                        : "Connects automatically when you open a Draft or send your first turn."}
+                        ? t("harness.defaultConnectedDesc")
+                        : t("harness.defaultAutoDesc")}
                     </p>
                     {!sessionMatchesAdapter && activeDraftId && (
                       <Button
@@ -299,7 +308,7 @@ export function AgentHarnessPicker() {
                           void ensureAcpSession({ adapterId: selectedAdapterId, silent: false })
                         }
                       >
-                        <RefreshCwIcon data-icon="inline-start" /> Load models
+                        <RefreshCwIcon data-icon="inline-start" /> {t("harness.loadModels")}
                       </Button>
                     )}
                   </div>
@@ -312,7 +321,7 @@ export function AgentHarnessPicker() {
           {hasRightPane && (
             <div className="flex w-[144px] shrink-0 flex-col border-l bg-muted/20">
               <div className="flex h-9 shrink-0 items-center justify-between border-b px-2.5 text-[11px] font-medium text-muted-foreground">
-                <span>{thoughtOption?.name ?? "Options"}</span>
+                <span>{thoughtOption?.name ?? t("harness.optionsFallback")}</span>
               </div>
               <ScrollArea className="min-h-0 flex-1">
                 <div className="flex flex-col gap-2 p-1.5">

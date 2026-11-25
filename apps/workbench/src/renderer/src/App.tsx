@@ -49,6 +49,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import {
   applyThemePreference,
@@ -59,9 +60,9 @@ import { CanvasPreviewView } from "@/views/CanvasPreviewView";
 import { DesignSystemView } from "@/views/DesignSystemView";
 import { ReviewDiffView } from "@/views/ReviewDiffView";
 import { StudioHomeView } from "@/views/StudioHomeView";
-import type { UiLibraryPreset } from "../../shared/ipc-types";
 
 export function App() {
+  const { t } = useI18n();
   const {
     busy,
     errorMessage,
@@ -94,6 +95,7 @@ export function App() {
     switchDraft,
     discardDraft,
     handleAcpEvent,
+    handleBuildEvent,
   } = useWorkbenchStore();
 
   const [newDsOpen, setNewDsOpen] = useState(false);
@@ -111,9 +113,6 @@ export function App() {
   const [newProjDsId, setNewProjDsId] = useState<string>("");
   const [newProjDsVersion, setNewProjDsVersion] = useState<string>("");
   const [newProjDsReleases, setNewProjDsReleases] = useState<string[]>([]);
-  const [newProjUiLibrary, setNewProjUiLibrary] = useState<UiLibraryPreset>(
-    settings.defaultUiLibrary,
-  );
 
   const [newDraftOpen, setNewDraftOpen] = useState(false);
   const [newDraftId, setNewDraftId] = useState("req-11");
@@ -121,13 +120,17 @@ export function App() {
 
   useEffect(() => {
     void bootstrapAll();
-    const unsub = window.palladio.acp.onEvent((ev) => {
+    const unsubAcp = window.palladio.acp.onEvent((ev) => {
       handleAcpEvent(ev);
     });
+    const unsubBuild = window.palladio.runtime.onBuildEvent((ev) => {
+      handleBuildEvent(ev);
+    });
     return () => {
-      unsub();
+      unsubAcp();
+      unsubBuild();
     };
-  }, [bootstrapAll, handleAcpEvent]);
+  }, [bootstrapAll, handleAcpEvent, handleBuildEvent]);
 
   useEffect(() => {
     applyThemePreference(settings.theme);
@@ -221,12 +224,11 @@ export function App() {
 
   useEffect(() => {
     if (!newProjOpen) return;
-    setNewProjUiLibrary(settings.defaultUiLibrary);
     const fallbackDsId = selectedDsId ?? designSystems[0]?.id ?? "";
     setNewProjDsId((prev) =>
       prev && designSystems.some((d) => d.id === prev) ? prev : fallbackDsId,
     );
-  }, [newProjOpen, selectedDsId, designSystems, settings.defaultUiLibrary]);
+  }, [newProjOpen, selectedDsId, designSystems]);
 
   useEffect(() => {
     if (!newProjOpen || !newProjDsId) {
@@ -261,6 +263,13 @@ export function App() {
     systemInfo?.platform === "darwin" || navigator.platform.toLowerCase().includes("mac");
   const isHome = activeTab === "home";
 
+  const viewTitleLabel =
+    activeTab === "canvas"
+      ? t("nav.canvas")
+      : activeTab === "design-system"
+        ? t("nav.designSystem")
+        : t("nav.review");
+
   return (
     <TooltipProvider>
       <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
@@ -280,14 +289,14 @@ export function App() {
                 </span>
                 <span className="font-semibold tracking-tight text-foreground">Palladio</span>
                 <span className="text-muted-foreground/45">/</span>
-                <span className="text-muted-foreground">Workspace</span>
+                <span className="text-muted-foreground">{t("nav.workspace")}</span>
               </div>
             ) : (
               <>
                 <button
                   type="button"
                   onClick={() => setSidebarOpen(!sidebarOpen)}
-                  title={sidebarOpen ? "Hide Agent panel (⌘\\)" : "Show Agent panel (⌘\\)"}
+                  title={sidebarOpen ? t("nav.hideAgentPanel") : t("nav.showAgentPanel")}
                   aria-pressed={sidebarOpen}
                   className={cn(
                     "flex size-7 items-center justify-center rounded-md transition-colors",
@@ -302,7 +311,7 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setActiveTab("home")}
-                  title="Back to Studio Home"
+                  title={t("nav.backToHome")}
                   className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                 >
                   <ArrowLeftIcon className="size-3.5" />
@@ -317,17 +326,17 @@ export function App() {
                       >
                         <BookOpenIcon className="size-3.5 shrink-0 text-muted-foreground" />
                         <span className="truncate font-medium text-foreground">
-                          {activeDs?.name ?? "Design System"}
+                          {activeDs?.name ?? t("nav.designSystemFallback")}
                         </span>
                         <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-                          {selectedDsVersion ? `v${selectedDsVersion}` : "working"}
+                          {selectedDsVersion ? `v${selectedDsVersion}` : t("common.working")}
                         </span>
                         <ChevronsUpDownIcon className="size-3 shrink-0 text-muted-foreground" />
                       </button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="start" className="w-60">
                       <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
-                        Design Systems
+                        {t("nav.designSystems")}
                       </DropdownMenuLabel>
                       {designSystems.map((ds) => (
                         <DropdownMenuItem
@@ -343,13 +352,13 @@ export function App() {
                         <>
                           <DropdownMenuSeparator />
                           <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
-                            Version snapshot
+                            {t("nav.versionSnapshot")}
                           </DropdownMenuLabel>
                           <DropdownMenuItem
                             onClick={() => void refreshDesignSystem(selectedDsId, undefined)}
                             className="justify-between"
                           >
-                            <span>Working tree (latest)</span>
+                            <span>{t("nav.workingTreeLatest")}</span>
                             {!selectedDsVersion && <CheckIcon className="size-3.5" />}
                           </DropdownMenuItem>
                           {dsVersions.map((v) => (
@@ -369,7 +378,7 @@ export function App() {
                             onSelect={() => requestAnimationFrame(() => setReleaseOpen(true))}
                           >
                             <TagIcon className="size-3.5" />
-                            Release SemVer tag…
+                            {t("nav.releaseSemverTag")}
                           </DropdownMenuItem>
                         </>
                       )}
@@ -378,7 +387,7 @@ export function App() {
                         onSelect={() => requestAnimationFrame(() => setNewDsOpen(true))}
                       >
                         <PlusIcon className="size-3.5" />
-                        New Design System…
+                        {t("nav.newDesignSystemMenu")}
                       </DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
@@ -391,7 +400,7 @@ export function App() {
                       >
                         <BoxIcon className="size-3.5 shrink-0 text-muted-foreground" />
                         <span className="truncate font-medium text-foreground">
-                          {activeProject?.name ?? "No Project"}
+                          {activeProject?.name ?? t("nav.noProject")}
                         </span>
                         <span className="text-muted-foreground/45">/</span>
                         <span className="truncate font-mono text-xs text-muted-foreground">
@@ -402,7 +411,7 @@ export function App() {
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="start" className="w-64">
                       <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
-                        Projects
+                        {t("nav.projects")}
                       </DropdownMenuLabel>
                       {projects.map((p) => (
                         <DropdownMenuItem
@@ -418,14 +427,14 @@ export function App() {
                         onSelect={() => requestAnimationFrame(() => setNewProjOpen(true))}
                       >
                         <PlusIcon className="size-3.5" />
-                        New Project…
+                        {t("nav.newProjectMenu")}
                       </DropdownMenuItem>
 
                       {selectedProjectId && (
                         <>
                           <DropdownMenuSeparator />
                           <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
-                            Isolated Drafts ({drafts.length})
+                            {t("nav.isolatedDrafts", { count: drafts.length })}
                           </DropdownMenuLabel>
                           {drafts.map((d) => (
                             <DropdownMenuItem
@@ -444,7 +453,7 @@ export function App() {
                             onSelect={() => requestAnimationFrame(() => setNewDraftOpen(true))}
                           >
                             <PlusIcon className="size-3.5" />
-                            New Draft worktree…
+                            {t("nav.newDraftMenu")}
                           </DropdownMenuItem>
                           {activeDraftId && (
                             <DropdownMenuItem
@@ -452,7 +461,7 @@ export function App() {
                               className="text-destructive focus:text-destructive"
                             >
                               <Trash2Icon className="size-3.5" />
-                              Discard {activeDraftId}
+                              {t("nav.discardDraft", { draftId: activeDraftId })}
                             </DropdownMenuItem>
                           )}
                         </>
@@ -470,9 +479,9 @@ export function App() {
               <div className="inline-flex h-7 items-center gap-0.5 rounded-lg bg-muted p-0.5">
                 {(
                   [
-                    { id: "canvas", label: "Canvas" },
-                    { id: "design-system", label: "Design System" },
-                    { id: "review", label: "Review" },
+                    { id: "canvas", label: t("nav.canvas") },
+                    { id: "design-system", label: t("nav.designSystem") },
+                    { id: "review", label: t("nav.review") },
                   ] as Array<{ id: WorkbenchTab; label: string }>
                 ).map((tab) => {
                   const active = activeTab === tab.id;
@@ -501,13 +510,13 @@ export function App() {
             {isHome && liveCount > 0 && (
               <span className="inline-flex h-7 items-center gap-1.5 rounded-full border bg-background px-2.5 text-[11px] text-muted-foreground">
                 <span className="size-1.5 rounded-full bg-live" />
-                <span className="tabular-nums">{liveCount} live</span>
+                <span className="tabular-nums">{t("nav.liveCount", { count: liveCount })}</span>
               </span>
             )}
             <button
               type="button"
               onClick={() => setCommandPaletteOpen(true)}
-              title="Command palette (⌘K)"
+              title={t("nav.commandPalette")}
               className="flex h-7 items-center gap-1.5 rounded-md border bg-background/70 px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             >
               <SearchIcon className="size-3" />
@@ -516,8 +525,8 @@ export function App() {
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
-              aria-label="Open Settings"
-              title="Settings (⌘,)"
+              aria-label={t("nav.openSettings")}
+              title={t("nav.settingsShortcut")}
               className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             >
               <SettingsIcon className="size-3.5" />
@@ -555,7 +564,7 @@ export function App() {
         {/* Main Body: Studio Home OR Two-Pane Workspace (Left ACP + Right Stage) */}
         <div className="flex min-h-0 flex-1 overflow-hidden">
           {isHome ? (
-            <ErrorBoundary title="Studio Home">
+            <ErrorBoundary title={t("nav.studioHome")}>
               <StudioHomeView
                 onNewDesignSystem={() => setNewDsOpen(true)}
                 onNewProject={() => setNewProjOpen(true)}
@@ -565,7 +574,11 @@ export function App() {
             <>
               {sidebarOpen && <AcpSidebar onCreateDraft={() => setNewDraftOpen(true)} />}
               <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
-                <ErrorBoundary key={activeTab} resetKey={activeTab} title={`${activeTab} view`}>
+                <ErrorBoundary
+                  key={activeTab}
+                  resetKey={activeTab}
+                  title={t("errorBoundary.viewTitle", { view: viewTitleLabel })}
+                >
                   {activeTab === "canvas" && <CanvasPreviewView />}
                   {activeTab === "design-system" && (
                     <DesignSystemView onOpenRelease={() => setReleaseOpen(true)} />
@@ -585,28 +598,26 @@ export function App() {
         <Dialog open={newDsOpen} onOpenChange={setNewDsOpen}>
           <DialogContent className="max-w-md">
             <DialogHeader>
-              <DialogTitle>Initialize Design System</DialogTitle>
-              <DialogDescription>
-                Create an isolated 5-layer living DesignSystem repository.
-              </DialogDescription>
+              <DialogTitle>{t("modals.initDs.title")}</DialogTitle>
+              <DialogDescription>{t("modals.initDs.desc")}</DialogDescription>
             </DialogHeader>
             <FieldGroup>
               <Field>
-                <FieldLabel htmlFor="new-ds-id">Identifier</FieldLabel>
+                <FieldLabel htmlFor="new-ds-id">{t("modals.initDs.idLabel")}</FieldLabel>
                 <Input
                   id="new-ds-id"
                   value={newDsId}
                   onChange={(e) => setNewDsId(e.target.value)}
-                  placeholder="kebab-case id (e.g. acme-ds)"
+                  placeholder={t("modals.initDs.idPlaceholder")}
                 />
               </Field>
               <Field>
-                <FieldLabel htmlFor="new-ds-name">Display name</FieldLabel>
+                <FieldLabel htmlFor="new-ds-name">{t("modals.initDs.nameLabel")}</FieldLabel>
                 <Input
                   id="new-ds-name"
                   value={newDsName}
                   onChange={(e) => setNewDsName(e.target.value)}
-                  placeholder="Acme Design System"
+                  placeholder={t("modals.initDs.namePlaceholder")}
                 />
               </Field>
               <Field orientation="horizontal">
@@ -616,13 +627,13 @@ export function App() {
                   onCheckedChange={(checked) => setAutoReleaseInitial(Boolean(checked))}
                 />
                 <FieldLabel htmlFor="auto-release-ds" className="text-xs font-normal">
-                  Publish initial SemVer tag (v0.1.0) immediately so Projects can bind
+                  {t("modals.initDs.autoRelease")}
                 </FieldLabel>
               </Field>
             </FieldGroup>
             <DialogFooter>
               <Button variant="outline" onClick={() => setNewDsOpen(false)}>
-                Cancel
+                {t("common.cancel")}
               </Button>
               <Button
                 disabled={busy || !newDsId.trim() || !newDsName.trim()}
@@ -634,7 +645,7 @@ export function App() {
                   if (ok) setNewDsOpen(false);
                 }}
               >
-                Initialize
+                {t("modals.initDs.submit")}
               </Button>
             </DialogFooter>
           </DialogContent>
@@ -644,15 +655,15 @@ export function App() {
         <Dialog open={releaseOpen} onOpenChange={setReleaseOpen}>
           <DialogContent className="max-w-md">
             <DialogHeader>
-              <DialogTitle>Release Design System version</DialogTitle>
+              <DialogTitle>{t("modals.releaseDs.title")}</DialogTitle>
               <DialogDescription>
-                Create an immutable SemVer tag for{" "}
-                <span className="font-mono text-foreground">{selectedDsId}</span>.
+                {t("modals.releaseDs.desc")}{" "}
+                <span className="font-mono text-foreground">{selectedDsId}</span>
               </DialogDescription>
             </DialogHeader>
             <FieldGroup>
               <Field>
-                <FieldLabel>Version bump</FieldLabel>
+                <FieldLabel>{t("modals.releaseDs.bumpLabel")}</FieldLabel>
                 <Select
                   value={releaseBump}
                   onValueChange={(v) => setReleaseBump(v as "patch" | "minor" | "major")}
@@ -662,15 +673,15 @@ export function App() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectGroup>
-                      <SelectItem value="patch">Patch (bug fix / token tweak)</SelectItem>
-                      <SelectItem value="minor">Minor (new component / pattern)</SelectItem>
-                      <SelectItem value="major">Major (breaking contract change)</SelectItem>
+                      <SelectItem value="patch">{t("modals.releaseDs.bumpPatch")}</SelectItem>
+                      <SelectItem value="minor">{t("modals.releaseDs.bumpMinor")}</SelectItem>
+                      <SelectItem value="major">{t("modals.releaseDs.bumpMajor")}</SelectItem>
                     </SelectGroup>
                   </SelectContent>
                 </Select>
               </Field>
               <Field>
-                <FieldLabel htmlFor="release-notes">Release notes</FieldLabel>
+                <FieldLabel htmlFor="release-notes">{t("modals.releaseDs.notesLabel")}</FieldLabel>
                 <Input
                   id="release-notes"
                   value={releaseNotes}
@@ -680,7 +691,7 @@ export function App() {
             </FieldGroup>
             <DialogFooter>
               <Button variant="outline" onClick={() => setReleaseOpen(false)}>
-                Cancel
+                {t("common.cancel")}
               </Button>
               <Button
                 disabled={busy || !selectedDsId}
@@ -690,7 +701,7 @@ export function App() {
                   if (ok) setReleaseOpen(false);
                 }}
               >
-                Publish tag
+                {t("modals.releaseDs.submit")}
               </Button>
             </DialogFooter>
           </DialogContent>
@@ -700,15 +711,12 @@ export function App() {
         <Dialog open={newProjOpen} onOpenChange={setNewProjOpen}>
           <DialogContent className="max-w-md">
             <DialogHeader>
-              <DialogTitle>Create Pure-UI Project</DialogTitle>
-              <DialogDescription>
-                Bind a versioned DesignSystem and scaffold an isolated React + Vite sandbox with
-                starter multi-state scenes.
-              </DialogDescription>
+              <DialogTitle>{t("modals.newProject.title")}</DialogTitle>
+              <DialogDescription>{t("modals.newProject.desc")}</DialogDescription>
             </DialogHeader>
             <FieldGroup>
               <Field>
-                <FieldLabel htmlFor="new-proj-id">Project ID</FieldLabel>
+                <FieldLabel htmlFor="new-proj-id">{t("modals.newProject.idLabel")}</FieldLabel>
                 <Input
                   id="new-proj-id"
                   value={newProjId}
@@ -717,7 +725,7 @@ export function App() {
                 />
               </Field>
               <Field>
-                <FieldLabel htmlFor="new-proj-name">Display name</FieldLabel>
+                <FieldLabel htmlFor="new-proj-name">{t("modals.newProject.nameLabel")}</FieldLabel>
                 <Input
                   id="new-proj-name"
                   value={newProjName}
@@ -726,16 +734,17 @@ export function App() {
                 />
               </Field>
               <Field>
-                <FieldLabel>DesignSystem</FieldLabel>
+                <FieldLabel>{t("modals.newProject.dsLabel")}</FieldLabel>
                 <Select value={newProjDsId} onValueChange={setNewProjDsId}>
                   <SelectTrigger size="sm">
-                    <SelectValue placeholder="Select DesignSystem" />
+                    <SelectValue placeholder={t("modals.newProject.dsPlaceholder")} />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectGroup>
                       {designSystems.map((ds) => (
                         <SelectItem key={ds.id} value={ds.id}>
-                          {ds.name} ({ds.currentVersion ? `v${ds.currentVersion}` : "unreleased"})
+                          {ds.name} (
+                          {ds.currentVersion ? `v${ds.currentVersion}` : t("common.unreleased")})
                         </SelectItem>
                       ))}
                     </SelectGroup>
@@ -743,14 +752,15 @@ export function App() {
                 </Select>
                 {needsInitialRelease && (
                   <FieldDescription>
-                    This DesignSystem has no published tag yet. Clicking below will tag{" "}
-                    <span className="font-mono">v0.1.0</span> automatically before binding.
+                    {t("modals.newProject.needsReleasePre")}{" "}
+                    <span className="font-mono">v0.1.0</span>{" "}
+                    {t("modals.newProject.needsReleasePost")}
                   </FieldDescription>
                 )}
               </Field>
               {newProjDsReleases.length > 0 && (
                 <Field>
-                  <FieldLabel>Pinned version</FieldLabel>
+                  <FieldLabel>{t("modals.newProject.pinnedVersion")}</FieldLabel>
                   <Select value={newProjDsVersion} onValueChange={setNewProjDsVersion}>
                     <SelectTrigger size="sm" className="font-mono">
                       <SelectValue />
@@ -768,27 +778,19 @@ export function App() {
                 </Field>
               )}
               <Field>
-                <FieldLabel>UI library preset</FieldLabel>
-                <Select
-                  value={newProjUiLibrary}
-                  onValueChange={(v) => setNewProjUiLibrary(v as UiLibraryPreset)}
-                >
-                  <SelectTrigger size="sm">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      <SelectItem value="shadcn">shadcn/ui + Tailwind</SelectItem>
-                      <SelectItem value="base-ui">Base UI + Tailwind</SelectItem>
-                      <SelectItem value="antd">Ant Design</SelectItem>
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
+                <FieldLabel>{t("modals.newProject.runtimeLabel")}</FieldLabel>
+                <div className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                  {t("modals.newProject.runtimeBuiltin")}{" "}
+                  <span className="font-mono text-foreground">@ui-sdk</span> +{" "}
+                  <span className="font-mono text-foreground">esbuild</span> + Tailwind v4 (
+                  {t("modals.newProject.runtimeZeroDeps")}{" "}
+                  <span className="font-mono">node_modules</span>)
+                </div>
               </Field>
             </FieldGroup>
             <DialogFooter>
               <Button variant="outline" onClick={() => setNewProjOpen(false)}>
-                Cancel
+                {t("common.cancel")}
               </Button>
               <Button
                 disabled={busy || !newProjId.trim() || !newProjName.trim() || !newProjDsId}
@@ -800,7 +802,6 @@ export function App() {
                     designSystemVersion: needsInitialRelease
                       ? "0.1.0"
                       : newProjDsVersion || selectedModalDs?.currentVersion || "0.1.0",
-                    uiLibrary: newProjUiLibrary,
                     releaseInitialIfNeeded: needsInitialRelease,
                   });
                   if (ok) {
@@ -809,7 +810,9 @@ export function App() {
                   }
                 }}
               >
-                {needsInitialRelease ? "Release v0.1.0 & Create" : "Create Project"}
+                {needsInitialRelease
+                  ? t("modals.newProject.submitReleaseAndCreate")
+                  : t("modals.newProject.submitCreate")}
               </Button>
             </DialogFooter>
           </DialogContent>
@@ -819,15 +822,12 @@ export function App() {
         <Dialog open={newDraftOpen} onOpenChange={setNewDraftOpen}>
           <DialogContent className="max-w-md">
             <DialogHeader>
-              <DialogTitle>Create isolated Draft</DialogTitle>
-              <DialogDescription>
-                Spin up a dedicated Git worktree branch so explorations never touch your accepted
-                main baseline.
-              </DialogDescription>
+              <DialogTitle>{t("modals.newDraft.title")}</DialogTitle>
+              <DialogDescription>{t("modals.newDraft.desc")}</DialogDescription>
             </DialogHeader>
             <FieldGroup>
               <Field>
-                <FieldLabel htmlFor="new-draft-id">Draft ID</FieldLabel>
+                <FieldLabel htmlFor="new-draft-id">{t("modals.newDraft.idLabel")}</FieldLabel>
                 <Input
                   id="new-draft-id"
                   value={newDraftId}
@@ -837,7 +837,7 @@ export function App() {
                 />
               </Field>
               <Field>
-                <FieldLabel htmlFor="new-draft-title">Requirement title</FieldLabel>
+                <FieldLabel htmlFor="new-draft-title">{t("modals.newDraft.titleLabel")}</FieldLabel>
                 <Input
                   id="new-draft-title"
                   value={newDraftTitle}
@@ -848,7 +848,7 @@ export function App() {
             </FieldGroup>
             <DialogFooter>
               <Button variant="outline" onClick={() => setNewDraftOpen(false)}>
-                Cancel
+                {t("common.cancel")}
               </Button>
               <Button
                 disabled={busy || !newDraftId.trim()}
@@ -860,7 +860,7 @@ export function App() {
                   if (ok) setNewDraftOpen(false);
                 }}
               >
-                Create Draft
+                {t("modals.newDraft.submit")}
               </Button>
             </DialogFooter>
           </DialogContent>

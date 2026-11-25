@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { tCurrent } from "@/i18n/core";
 import type { DomNodeSnapshot } from "../../../shared/ipc-types";
 
 export interface PreviewSelectedElement {
@@ -42,9 +43,25 @@ export interface PreviewHostWheelEvent {
   clientY: number;
 }
 
+export interface AgentSnapshotItem {
+  ref: string;
+  component: string;
+  label?: string;
+  actions?: string[];
+  [key: string]: unknown;
+}
+
+export interface AgentActStep {
+  ref: string;
+  action: string;
+  args?: unknown[];
+}
+
 export interface PreviewFrameHandle {
   reload: () => void;
   collectDomSnapshot: () => Promise<DomNodeSnapshot[]>;
+  agentSnapshot: () => Promise<{ available: boolean; items: AgentSnapshotItem[]; error?: string }>;
+  agentAct: (steps: AgentActStep[]) => Promise<{ ok: boolean; result?: unknown; error?: string }>;
   highlightDiff: (diff: { added: string[]; modified: string[]; removed: string[] }) => void;
   clearDiffHighlights: () => void;
   scrollTo: (scrollY: number) => void;
@@ -91,6 +108,12 @@ export const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(fu
   const isReadyNotifiedRef = useRef(false);
   const requestSeqRef = useRef(0);
   const pendingSnapshotsRef = useRef<Map<string, (nodes: DomNodeSnapshot[]) => void>>(new Map());
+  const pendingAgentSnapshotsRef = useRef<
+    Map<string, (res: { available: boolean; items: AgentSnapshotItem[]; error?: string }) => void>
+  >(new Map());
+  const pendingAgentActsRef = useRef<
+    Map<string, (res: { ok: boolean; result?: unknown; error?: string }) => void>
+  >(new Map());
 
   const selectionModeRef = useRef(selectionMode);
   selectionModeRef.current = selectionMode;
@@ -157,6 +180,54 @@ export const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(fu
           });
           targetWindow.postMessage(
             { source: "palladio-host", type: "collect-dom-snapshot", requestId },
+            expectedOrigin,
+          );
+        });
+      },
+      agentSnapshot: () => {
+        const targetWindow = iframeRef.current?.contentWindow;
+        if (!targetWindow || !expectedOrigin) {
+          return Promise.resolve({ available: false, items: [] });
+        }
+        requestSeqRef.current += 1;
+        const requestId = `agent-snap-${requestSeqRef.current}`;
+        return new Promise((resolve) => {
+          const timeout = window.setTimeout(() => {
+            pendingAgentSnapshotsRef.current.delete(requestId);
+            resolve({
+              available: false,
+              items: [],
+              error: tCurrent("preview.timeoutSnapshot"),
+            });
+          }, 3000);
+          pendingAgentSnapshotsRef.current.set(requestId, (res) => {
+            window.clearTimeout(timeout);
+            resolve(res);
+          });
+          targetWindow.postMessage(
+            { source: "palladio-host", type: "agent-snapshot", requestId },
+            expectedOrigin,
+          );
+        });
+      },
+      agentAct: (steps) => {
+        const targetWindow = iframeRef.current?.contentWindow;
+        if (!targetWindow || !expectedOrigin) {
+          return Promise.resolve({ ok: false, error: tCurrent("preview.notReady") });
+        }
+        requestSeqRef.current += 1;
+        const requestId = `agent-act-${requestSeqRef.current}`;
+        return new Promise((resolve) => {
+          const timeout = window.setTimeout(() => {
+            pendingAgentActsRef.current.delete(requestId);
+            resolve({ ok: false, error: tCurrent("preview.timeoutAct") });
+          }, 5000);
+          pendingAgentActsRef.current.set(requestId, (res) => {
+            window.clearTimeout(timeout);
+            resolve(res);
+          });
+          targetWindow.postMessage(
+            { source: "palladio-host", type: "agent-act", requestId, steps },
             expectedOrigin,
           );
         });
@@ -271,6 +342,32 @@ export const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(fu
           }
           break;
         }
+        case "agent-snapshot": {
+          const reqId = typeof data.requestId === "string" ? data.requestId : "";
+          const resolver = pendingAgentSnapshotsRef.current.get(reqId);
+          if (resolver) {
+            pendingAgentSnapshotsRef.current.delete(reqId);
+            resolver({
+              available: Boolean(data.available),
+              items: Array.isArray(data.items) ? (data.items as AgentSnapshotItem[]) : [],
+              error: typeof data.error === "string" ? data.error : undefined,
+            });
+          }
+          break;
+        }
+        case "agent-act-result": {
+          const reqId = typeof data.requestId === "string" ? data.requestId : "";
+          const resolver = pendingAgentActsRef.current.get(reqId);
+          if (resolver) {
+            pendingAgentActsRef.current.delete(reqId);
+            resolver({
+              ok: Boolean(data.ok),
+              result: data.result,
+              error: typeof data.error === "string" ? data.error : undefined,
+            });
+          }
+          break;
+        }
       }
     };
 
@@ -281,6 +378,14 @@ export const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(fu
         resolver([]);
       }
       pendingSnapshotsRef.current.clear();
+      for (const resolver of pendingAgentSnapshotsRef.current.values()) {
+        resolver({ available: false, items: [] });
+      }
+      pendingAgentSnapshotsRef.current.clear();
+      for (const resolver of pendingAgentActsRef.current.values()) {
+        resolver({ ok: false, error: tCurrent("preview.unmounted") });
+      }
+      pendingAgentActsRef.current.clear();
     };
   }, [expectedOrigin, postToFrame]);
 

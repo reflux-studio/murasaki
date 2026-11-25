@@ -7,6 +7,7 @@ import type {
   AcpSessionEvent,
   AgentAdapterSpec,
   AuditReport,
+  BuildRuntimeEvent,
   CanvasDocument,
   CanvasEdge,
   CanvasFrame,
@@ -16,6 +17,8 @@ import type {
   CanvasNote,
   CanvasPage,
   CaptureRouteResult,
+  CompileDiagnostic,
+  CompiledEntryRecord,
   CompleteReviewAndMergeInput,
   CompleteReviewAndMergeResult,
   CreateCommentInput,
@@ -43,6 +46,9 @@ import type {
   ListExceptionsResult,
   LoadedCanvasResult,
   ManagedServerRecord,
+  PresentationFlow,
+  PresentationFlowStep,
+  PresentationFlowsDocument,
   ProductComponent,
   ProjectInspection,
   ProjectSummary,
@@ -61,10 +67,10 @@ import type {
   SelectedElementAnchor,
   StartReviewSessionInput,
   TokenExportFormat,
-  UiLibraryPreset,
   UpdateCommentInput,
   ValidationResult,
   VariationSetRecord,
+  WorkspaceBuildManifest,
 } from "@palladio/core";
 import type { PalladioSkillEntry, PalladioSkillId } from "@palladio/skills";
 
@@ -77,6 +83,7 @@ export type {
   AcpSessionEvent,
   AgentAdapterSpec,
   AuditReport,
+  BuildRuntimeEvent,
   CanvasDocument,
   CanvasEdge,
   CanvasFrame,
@@ -86,6 +93,8 @@ export type {
   CanvasNote,
   CanvasPage,
   CaptureRouteResult,
+  CompileDiagnostic,
+  CompiledEntryRecord,
   CompleteReviewAndMergeInput,
   CompleteReviewAndMergeResult,
   CreateCommentInput,
@@ -115,6 +124,9 @@ export type {
   ManagedServerRecord,
   PalladioSkillEntry,
   PalladioSkillId,
+  PresentationFlow,
+  PresentationFlowStep,
+  PresentationFlowsDocument,
   ProductComponent,
   ProjectInspection,
   ProjectSummary,
@@ -133,19 +145,20 @@ export type {
   SelectedElementAnchor,
   StartReviewSessionInput,
   TokenExportFormat,
-  UiLibraryPreset,
   UpdateCommentInput,
   ValidationResult,
   VariationSetRecord,
+  WorkspaceBuildManifest,
 };
 
 export type ThemePreference = "system" | "light" | "dark";
+export type LocalePreference = "zh-CN" | "en";
 export type CanvasViewportPreference = "desktop" | "narrow" | "fit";
 
 export interface WorkbenchSettings {
+  locale: LocalePreference;
   theme: ThemePreference;
   defaultViewport: CanvasViewportPreference;
-  defaultUiLibrary: UiLibraryPreset;
   autoReleaseInitialDs: boolean;
   defaultAdapterId: string;
   defaultSkillIds: PalladioSkillId[];
@@ -202,6 +215,7 @@ export interface PalladioDesktopApi {
   runtime: {
     start: (projectId: string, draftId?: string) => Promise<ManagedServerRecord>;
     stop: (projectId: string, draftId?: string) => Promise<{ stopped: boolean }>;
+    rebuild: (projectId: string, draftId?: string) => Promise<WorkspaceBuildManifest>;
     status: () => Promise<DevServerStatusItem[]>;
     readLogs: (keyOrProject: {
       key?: string;
@@ -214,6 +228,7 @@ export interface PalladioDesktopApi {
       draftId?: string;
       route?: string;
     }) => Promise<CaptureRouteResult>;
+    onBuildEvent: (listener: (event: BuildRuntimeEvent) => void) => () => void;
   };
   canvas: {
     load: (projectId: string, draftId?: string) => Promise<LoadedCanvasResult>;
@@ -223,6 +238,7 @@ export interface PalladioDesktopApi {
       canvas: CanvasDocument;
     }) => Promise<LoadedCanvasResult>;
     listScenes: (projectId: string, draftId?: string) => Promise<DiscoveredScene[]>;
+    loadFlows: (projectId: string, draftId?: string) => Promise<PresentationFlowsDocument>;
     getInspectorOverlayScript: (selectionEnabled?: boolean) => Promise<string>;
     resolveElement: (input: {
       projectId: string;

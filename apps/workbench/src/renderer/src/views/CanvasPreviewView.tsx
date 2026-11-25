@@ -75,6 +75,7 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { type CanvasBounds, usePanZoomCanvas } from "@/hooks/usePanZoomCanvas";
+import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { type CanvasTool, useWorkbenchStore } from "@/store/workbench-store";
 import type { CanvasDocument, CanvasFrame } from "../../../shared/ipc-types";
@@ -115,6 +116,7 @@ function computePageBounds(
 }
 
 export function CanvasPreviewView() {
+  const { t } = useI18n();
   const {
     selectedProjectId,
     activeDraftId,
@@ -128,6 +130,8 @@ export function CanvasPreviewView() {
     canvasTool,
     rightDrawer,
     servers,
+    buildStatuses,
+    presentationFlows,
     serverBusy,
     serverError,
     auditBusy,
@@ -150,6 +154,7 @@ export function CanvasPreviewView() {
     ensureServerRunning,
     startServer,
     stopServer,
+    rebuildServer,
     captureCurrentRoute,
     runBaselineAudit,
     saveCanvas,
@@ -169,9 +174,18 @@ export function CanvasPreviewView() {
   const presentFrameRef = useRef<PreviewFrameHandle | null>(null);
   const autoStartAttemptedRef = useRef<string>("");
 
-  // Dedicated Figma-style full-viewport interactive prototype mode
+  // Dedicated Figma-style full-viewport interactive prototype mode & AI Walkthrough
   const [presentTargetId, setPresentTargetId] = useState<string | null>(null);
   const [presentViewport, setPresentViewport] = useState<"full" | "narrow">("full");
+  const [activeFlowId, setActiveFlowId] = useState<string | null>(null);
+  const [flowStepState, setFlowStepState] = useState<{
+    index: number;
+    total: number;
+    narrate: string;
+    status: "running" | "done" | "error";
+    error?: string;
+  } | null>(null);
+  const flowAbortRef = useRef(false);
 
   const [frameErrors, setFrameErrors] = useState<string[]>([]);
   const [inspectorTab, setInspectorTab] = useState<"inspect" | "comments">("inspect");
@@ -212,8 +226,74 @@ export function CanvasPreviewView() {
   const activeServer = servers.find(
     (s) => s.alive && s.projectId === selectedProjectId && s.draftId === (activeDraftId ?? null),
   );
+  const activeServerKey = selectedProjectId
+    ? activeDraftId
+      ? `${selectedProjectId}::${activeDraftId}`
+      : selectedProjectId
+    : null;
+  const activeBuildEvent = activeServerKey ? buildStatuses[activeServerKey] : undefined;
+  const activeBuildStatus =
+    activeBuildEvent?.status ??
+    activeServer?.buildStatus?.status ??
+    (activeServer ? "ready" : null);
+  const activeBuildDurationMs =
+    activeBuildEvent?.durationMs ?? activeServer?.buildStatus?.durationMs ?? null;
+  const activeBuildErrors = activeBuildEvent?.errors ?? activeServer?.buildStatus?.errors ?? [];
 
-  // Transparently auto-start the Vite preview dev server when entering a Project/Draft canvas
+  const stopWalkthrough = useCallback(() => {
+    flowAbortRef.current = true;
+    setActiveFlowId(null);
+    setFlowStepState(null);
+  }, []);
+
+  const runWalkthrough = useCallback(
+    async (flowId: string) => {
+      const flow = presentationFlows.find((f) => f.id === flowId);
+      if (!flow || !presentFrameRef.current) return;
+      flowAbortRef.current = false;
+      setActiveFlowId(flow.id);
+      for (let i = 0; i < flow.steps.length; i += 1) {
+        if (flowAbortRef.current) return;
+        const step = flow.steps[i];
+        if (!step) continue;
+        setFlowStepState({
+          index: i + 1,
+          total: flow.steps.length,
+          narrate: step.narrate || `${step.action} on "${step.ref}"`,
+          status: "running",
+        });
+        const res = await presentFrameRef.current.agentAct([
+          { ref: step.ref, action: step.action, args: step.args },
+        ]);
+        if (flowAbortRef.current) return;
+        if (!res.ok) {
+          setFlowStepState({
+            index: i + 1,
+            total: flow.steps.length,
+            narrate: step.narrate || `${step.action} on "${step.ref}"`,
+            status: "error",
+            error: res.error ?? t("canvas.actionFailed"),
+          });
+          setActiveFlowId(null);
+          return;
+        }
+        const pauseMs = step.delayMs ?? 650;
+        await new Promise((resolve) => window.setTimeout(resolve, pauseMs));
+      }
+      if (!flowAbortRef.current) {
+        setFlowStepState({
+          index: flow.steps.length,
+          total: flow.steps.length,
+          narrate: t("canvas.completedWalkthrough", { title: flow.title }),
+          status: "done",
+        });
+        setActiveFlowId(null);
+      }
+    },
+    [presentationFlows, t],
+  );
+
+  // Transparently auto-start the in-process preview compiler server when entering a Project/Draft canvas
   useEffect(() => {
     if (!selectedProjectId || activeServer) return;
     const contextKey = `${selectedProjectId}::${activeDraftId ?? "main"}`;
@@ -523,7 +603,7 @@ export function CanvasPreviewView() {
   const handleOpenLogs = async () => {
     if (!activeServer) return;
     const text = await window.palladio.runtime.readLogs({ key: activeServer.key, tailLines: 80 });
-    setLogsContent(text || "(No log output yet)");
+    setLogsContent(text || t("canvas.logsEmpty"));
     setLogsOpen(true);
   };
 
@@ -583,12 +663,12 @@ export function CanvasPreviewView() {
       <div className="canvas-dot-grid flex h-full flex-1 flex-col items-center justify-center p-8">
         <div className="flex max-w-sm flex-col items-center gap-3 rounded-xl border bg-card p-6 text-center shadow-xs">
           <LayersIcon className="size-6 text-muted-foreground" />
-          <div className="text-sm font-medium">No project open</div>
+          <div className="text-sm font-medium">{t("canvas.noProjectTitle")}</div>
           <p className="text-xs leading-relaxed text-muted-foreground">
-            Open a Pure-UI Project from Studio Home to explore its live multi-state canvas.
+            {t("canvas.noProjectDesc")}
           </p>
           <Button size="sm" onClick={() => setActiveTab("home")}>
-            Go to Studio Home
+            {t("canvas.goToHome")}
           </Button>
         </div>
       </div>
@@ -618,7 +698,9 @@ export function CanvasPreviewView() {
                 className="flex h-7 items-center gap-1.5 rounded-lg px-2 text-[13px] font-medium text-foreground transition-colors hover:bg-accent"
               >
                 <LayersIcon className="size-3.5 text-muted-foreground" />
-                <span className="max-w-44 truncate">{currentPage?.name ?? "Overview"}</span>
+                <span className="max-w-44 truncate">
+                  {currentPage?.name ?? t("canvas.overviewFallback")}
+                </span>
                 <ChevronsUpDownIcon className="size-3 text-muted-foreground" />
               </button>
             </DropdownMenuTrigger>
@@ -642,7 +724,7 @@ export function CanvasPreviewView() {
                 }}
               >
                 <PlusIcon className="size-3.5" />
-                Add frame to canvas…
+                {t("canvas.addFrameMenu")}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -654,10 +736,10 @@ export function CanvasPreviewView() {
               {
                 id: "select",
                 icon: MousePointer2Icon,
-                label: "Select & Multi-select (V · Shift+Click)",
+                label: t("canvas.toolSelect"),
               },
-              { id: "hand", icon: HandIcon, label: "Pan Canvas (H / Hold Space)" },
-              { id: "comment", icon: MessageCirclePlusIcon, label: "Pin Comment (C)" },
+              { id: "hand", icon: HandIcon, label: t("canvas.toolHand") },
+              { id: "comment", icon: MessageCirclePlusIcon, label: t("canvas.toolComment") },
             ] as Array<{ id: CanvasTool; icon: typeof MousePointer2Icon; label: string }>
           ).map((tool) => {
             const Icon = tool.icon;
@@ -689,8 +771,8 @@ export function CanvasPreviewView() {
             type="button"
             disabled={!canUndo}
             onClick={() => void undoCanvas()}
-            title="Undo canvas edit (⌘Z)"
-            aria-label="Undo canvas edit"
+            title={t("canvas.undoTooltip")}
+            aria-label={t("canvas.undoAria")}
             className="flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
           >
             <Undo2Icon className="size-3.5" />
@@ -699,8 +781,8 @@ export function CanvasPreviewView() {
             type="button"
             disabled={!canRedo}
             onClick={() => void redoCanvas()}
-            title="Redo canvas edit (⇧⌘Z)"
-            aria-label="Redo canvas edit"
+            title={t("canvas.redoTooltip")}
+            aria-label={t("canvas.redoAria")}
             className="flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
           >
             <Redo2Icon className="size-3.5" />
@@ -712,51 +794,91 @@ export function CanvasPreviewView() {
           data-canvas-chrome
           className="studio-pill absolute top-3 right-3 z-20 flex h-10 items-center gap-1 rounded-xl px-1.5"
         >
-          {/* Quiet Auto DevServer Popover */}
+          {/* Quiet In-Process Compiler & Runtime Popover */}
           <Popover>
             <PopoverTrigger asChild>
               <button
                 type="button"
                 className="flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs text-foreground transition-colors hover:bg-accent"
-                title="Preview server status"
+                title={t("canvas.runtimePopoverTooltip")}
               >
-                {serverBusy ? (
+                {serverBusy || activeBuildStatus === "compiling" ? (
                   <Loader2Icon className="size-3 animate-spin text-primary" />
                 ) : (
                   <span
                     className={cn(
                       "size-2 rounded-full",
-                      activeServer
-                        ? "bg-live ring-3 ring-live/20"
-                        : serverError
-                          ? "bg-destructive"
+                      activeBuildStatus === "error" || serverError
+                        ? "bg-destructive"
+                        : activeServer
+                          ? "bg-live ring-3 ring-live/20"
                           : "bg-muted-foreground/40",
                     )}
                   />
                 )}
                 <span className="font-mono tabular-nums text-[12px]">
-                  {activeServer
-                    ? `:${activeServer.port}`
-                    : serverBusy
-                      ? "Starting"
-                      : serverError
-                        ? "Error"
-                        : "Paused"}
+                  {activeBuildStatus === "compiling"
+                    ? t("canvas.statusCompiling")
+                    : activeBuildStatus === "error"
+                      ? t("canvas.statusErrorCount", { count: activeBuildErrors.length || 1 })
+                      : activeServer
+                        ? activeBuildDurationMs !== null
+                          ? t("canvas.statusReadyMs", { ms: Math.round(activeBuildDurationMs) })
+                          : `:${activeServer.port}`
+                        : serverBusy
+                          ? t("canvas.statusStarting")
+                          : serverError
+                            ? t("canvas.statusError")
+                            : t("canvas.statusPaused")}
                 </span>
                 <ChevronDownIcon className="size-3 text-muted-foreground" />
               </button>
             </PopoverTrigger>
-            <PopoverContent align="end" className="w-64 p-3">
+            <PopoverContent align="end" className="w-72 p-3">
               <div className="flex flex-col gap-2.5 text-xs">
                 <div className="flex items-center justify-between">
-                  <span className="font-medium text-foreground">Vite Preview Server</span>
+                  <span className="font-medium text-foreground">{t("canvas.runtimeTitle")}</span>
                   <span className="font-mono text-[11px] text-muted-foreground">
                     {activeDraftId ?? "main"}
                   </span>
                 </div>
-                {activeServer ? (
-                  <div className="truncate rounded-md bg-muted px-2 py-1 font-mono text-[11px] text-muted-foreground">
-                    {activeServer.url}
+                {activeBuildStatus === "error" && activeBuildErrors.length > 0 ? (
+                  <div className="flex flex-col gap-1.5 rounded-md border border-destructive/30 bg-destructive/5 p-2 text-[11px] text-destructive">
+                    {activeBuildErrors.slice(0, 3).map((diag) => (
+                      <div
+                        key={`${diag.file ?? "err"}:${diag.line ?? 0}:${diag.column ?? 0}:${diag.text}`}
+                        className="font-mono break-words"
+                      >
+                        {diag.file ? `${diag.file}:${diag.line ?? 1}:${diag.column ?? 1} ` : ""}
+                        {diag.text}
+                      </div>
+                    ))}
+                    {activeDraftId && (
+                      <Button
+                        size="xs"
+                        variant="destructive"
+                        className="mt-1 w-full"
+                        onClick={() => {
+                          setSidebarOpen(true);
+                          const summary = activeBuildErrors
+                            .map(
+                              (d) =>
+                                `${d.file ?? "workspace"}:${d.line ?? 1}:${d.column ?? 1} - ${d.text}`,
+                            )
+                            .join("\n");
+                          void sendAcpPrompt(t("canvas.askAgentFixPrompt", { summary }));
+                        }}
+                      >
+                        {t("canvas.askAgentToFix")}
+                      </Button>
+                    )}
+                  </div>
+                ) : activeServer ? (
+                  <div className="flex items-center justify-between gap-2 rounded-md bg-muted px-2 py-1 font-mono text-[11px] text-muted-foreground">
+                    <span className="truncate">{activeServer.url}</span>
+                    {activeBuildDurationMs !== null && (
+                      <span className="shrink-0 tabular-nums">{activeBuildDurationMs}ms</span>
+                    )}
                   </div>
                 ) : serverError ? (
                   <p className="rounded-md border border-destructive/30 bg-destructive/5 p-2 text-[11px] text-destructive">
@@ -764,8 +886,7 @@ export function CanvasPreviewView() {
                   </p>
                 ) : (
                   <p className="text-[11px] text-muted-foreground">
-                    Starts automatically in the background to render all live canvas frames with
-                    HMR.
+                    {t("canvas.runtimeCompilesDesc")}
                   </p>
                 )}
                 <div className="flex items-center gap-1.5">
@@ -775,9 +896,13 @@ export function CanvasPreviewView() {
                         size="xs"
                         variant="outline"
                         className="flex-1"
-                        onClick={reloadAllFrames}
+                        disabled={serverBusy}
+                        onClick={async () => {
+                          await rebuildServer(activeDraftId ?? undefined);
+                          reloadAllFrames();
+                        }}
                       >
-                        <RefreshCwIcon data-icon="inline-start" /> Reload
+                        <RefreshCwIcon data-icon="inline-start" /> {t("canvas.rebuild")}
                       </Button>
                       <Button
                         size="xs"
@@ -785,7 +910,7 @@ export function CanvasPreviewView() {
                         disabled={serverBusy}
                         onClick={() => void stopServer(activeDraftId ?? undefined)}
                       >
-                        <SquareIcon data-icon="inline-start" /> Stop
+                        <SquareIcon data-icon="inline-start" /> {t("common.stop")}
                       </Button>
                     </>
                   ) : (
@@ -796,7 +921,7 @@ export function CanvasPreviewView() {
                       onClick={() => void startServer(activeDraftId ?? undefined)}
                     >
                       <PlayIcon data-icon="inline-start" />
-                      {serverBusy ? "Starting…" : "Start Server"}
+                      {serverBusy ? t("canvas.statusCompiling") : t("canvas.startPreview")}
                     </Button>
                   )}
                 </div>
@@ -808,10 +933,10 @@ export function CanvasPreviewView() {
                       disabled={serverBusy}
                       onClick={() => void captureCurrentRoute()}
                     >
-                      <CameraIcon data-icon="inline-start" /> Capture
+                      <CameraIcon data-icon="inline-start" /> {t("canvas.capture")}
                     </Button>
                     <Button size="xs" variant="ghost" onClick={() => void handleOpenLogs()}>
-                      <TerminalIcon data-icon="inline-start" /> Logs
+                      <TerminalIcon data-icon="inline-start" /> {t("canvas.logs")}
                     </Button>
                   </div>
                 )}
@@ -826,7 +951,7 @@ export function CanvasPreviewView() {
             type="button"
             disabled={auditBusy}
             onClick={() => void runBaselineAudit()}
-            title="Run Baseline Audit (typecheck + token drift + DS Delta)"
+            title={t("canvas.auditTooltip")}
             className={cn(
               "flex h-7 items-center gap-1 rounded-lg px-2 text-xs transition-colors hover:bg-accent",
               auditReport
@@ -843,7 +968,7 @@ export function CanvasPreviewView() {
             )}
             {auditReport && (
               <span className="tabular-nums font-medium">
-                {auditReport.passed ? "Pass" : auditReport.blockingIssues.length}
+                {auditReport.passed ? t("canvas.auditPass") : auditReport.blockingIssues.length}
               </span>
             )}
           </button>
@@ -856,7 +981,7 @@ export function CanvasPreviewView() {
               <button
                 type="button"
                 className="flex h-7 items-center gap-1 rounded-lg px-2 text-xs text-foreground transition-colors hover:bg-accent"
-                title="Canvas zoom"
+                title={t("canvas.zoomTooltip")}
               >
                 <span className="w-9 text-right font-mono tabular-nums">
                   {Math.round(view.k * 100)}%
@@ -866,17 +991,20 @@ export function CanvasPreviewView() {
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-44">
               <DropdownMenuItem onClick={() => zoomBy(1.2)} className="justify-between">
-                Zoom in <kbd className="font-mono text-[10px] text-muted-foreground">⌘ +</kbd>
+                {t("canvas.zoomIn")}{" "}
+                <kbd className="font-mono text-[10px] text-muted-foreground">⌘ +</kbd>
               </DropdownMenuItem>
               <DropdownMenuItem onClick={() => zoomBy(1 / 1.2)} className="justify-between">
-                Zoom out <kbd className="font-mono text-[10px] text-muted-foreground">⌘ −</kbd>
+                {t("canvas.zoomOut")}{" "}
+                <kbd className="font-mono text-[10px] text-muted-foreground">⌘ −</kbd>
               </DropdownMenuItem>
               <DropdownMenuItem onClick={() => fitBounds(pageBounds)} className="justify-between">
-                Fit all frames{" "}
+                {t("canvas.fitAll")}{" "}
                 <kbd className="font-mono text-[10px] text-muted-foreground">⇧ 1</kbd>
               </DropdownMenuItem>
               <DropdownMenuItem onClick={() => zoomTo(1)} className="justify-between">
-                Actual size <kbd className="font-mono text-[10px] text-muted-foreground">⇧ 0</kbd>
+                {t("canvas.actualSize")}{" "}
+                <kbd className="font-mono text-[10px] text-muted-foreground">⇧ 0</kbd>
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -887,7 +1015,7 @@ export function CanvasPreviewView() {
           <button
             type="button"
             onClick={() => setRightDrawer(rightDrawer === "inspector" ? null : "inspector")}
-            title="Toggle Inspect & Comments drawer"
+            title={t("canvas.toggleInspector")}
             aria-pressed={rightDrawer === "inspector"}
             className={cn(
               "relative flex size-7 items-center justify-center rounded-lg transition-colors",
@@ -909,11 +1037,11 @@ export function CanvasPreviewView() {
             size="xs"
             disabled={!activeServer}
             onClick={() => openPresentMode()}
-            title="Launch full-screen interactive prototype"
+            title={t("canvas.presentTooltip")}
             className="h-7 gap-1 rounded-lg px-2.5"
           >
             <PlayIcon className="size-3 fill-current" />
-            Present
+            {t("canvas.present")}
           </Button>
         </div>
 
@@ -1106,7 +1234,7 @@ export function CanvasPreviewView() {
                       <button
                         type="button"
                         onClick={() => openPresentMode(frameId)}
-                        title="Open in Present interactive mode"
+                        title={t("canvas.openPresentTooltip")}
                         className="flex size-6 items-center justify-center rounded-md border bg-card text-muted-foreground transition-colors hover:text-foreground"
                       >
                         <Maximize2Icon className="size-3" />
@@ -1116,7 +1244,7 @@ export function CanvasPreviewView() {
                       <button
                         type="button"
                         onClick={() => frameHandlesRef.current.get(frameId)?.reload()}
-                        title="Reload frame"
+                        title={t("canvas.reloadFrameTooltip")}
                         className="flex size-6 items-center justify-center rounded-md border bg-card text-muted-foreground transition-colors hover:text-foreground"
                       >
                         <RefreshCwIcon className="size-3" />
@@ -1126,7 +1254,7 @@ export function CanvasPreviewView() {
                       <button
                         type="button"
                         onClick={() => void handleDeleteFrame(frameId)}
-                        title="Remove frame from canvas"
+                        title={t("canvas.removeFrameTooltip")}
                         className="flex size-6 items-center justify-center rounded-md border bg-card text-muted-foreground transition-colors hover:text-destructive"
                       >
                         <Trash2Icon className="size-3" />
@@ -1193,14 +1321,14 @@ export function CanvasPreviewView() {
                       <span className="text-sm font-medium text-foreground">{frame.title}</span>
                       <span className="inline-flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
                         {activeServer ? (
-                          "Outside viewport (culled)"
+                          t("canvas.culled")
                         ) : serverBusy ? (
                           <>
                             <Loader2Icon className="size-3.5 animate-spin text-primary" />
-                            Starting Vite preview…
+                            {t("canvas.startingPreviewInline")}
                           </>
                         ) : (
-                          "Preview server paused"
+                          t("canvas.previewPaused")
                         )}
                       </span>
                     </div>
@@ -1240,7 +1368,7 @@ export function CanvasPreviewView() {
                 <>
                   <Loader2Icon className="size-3.5 animate-spin text-primary" />
                   <span>
-                    Starting preview for{" "}
+                    {t("canvas.startingPreviewFor")}{" "}
                     <strong className="font-mono font-medium">{activeDraftId ?? "main"}</strong>…
                   </span>
                 </>
@@ -1253,7 +1381,7 @@ export function CanvasPreviewView() {
                     disabled={serverBusy}
                     onClick={() => void startServer(activeDraftId ?? undefined)}
                   >
-                    <RefreshCwIcon data-icon="inline-start" /> Retry
+                    <RefreshCwIcon data-icon="inline-start" /> {t("common.retry")}
                   </Button>
                 </>
               )}
@@ -1301,7 +1429,7 @@ export function CanvasPreviewView() {
                       disabled={busy}
                       onClick={() => void keepVariation(activeVariationSet.id)}
                     >
-                      <CheckIcon data-icon="inline-start" /> Keep
+                      <CheckIcon data-icon="inline-start" /> {t("canvas.keep")}
                     </Button>
                     <button
                       type="button"
@@ -1309,7 +1437,7 @@ export function CanvasPreviewView() {
                       onClick={() => void discardVariation(activeVariationSet.id)}
                       className="h-7 rounded-md px-2 text-xs text-white/70 transition-colors hover:bg-white/10 hover:text-white"
                     >
-                      Discard
+                      {t("canvas.discard")}
                     </button>
                   </>
                 ) : selectedElements.length > 0 ? (
@@ -1320,7 +1448,7 @@ export function CanvasPreviewView() {
                         ? primarySelectedElement.sourceFile
                           ? `${primarySelectedElement.sourceFile}:${primarySelectedElement.sourceLine ?? 1}`
                           : primarySelectedElement.selector
-                        : `${selectedElements.length} elements selected`}
+                        : t("canvas.elementsSelected", { count: selectedElements.length })}
                     </span>
                     <span className="h-4 w-px bg-white/15" />
                     <button
@@ -1331,14 +1459,14 @@ export function CanvasPreviewView() {
                       }}
                       className="h-7 rounded-md px-2 text-xs text-white/75 hover:bg-white/10 hover:text-white"
                     >
-                      Comment
+                      {t("canvas.commentBtn")}
                     </button>
                     <button
                       type="button"
                       onClick={clearSelectedElements}
                       className="h-7 rounded-md px-2 text-xs text-white/75 hover:bg-white/10 hover:text-white"
                     >
-                      Clear
+                      {t("common.clear")}
                     </button>
                     <Button
                       size="xs"
@@ -1346,14 +1474,19 @@ export function CanvasPreviewView() {
                         setSidebarOpen(true);
                       }}
                     >
-                      Ask Agent
+                      {t("canvas.askAgentBtn")}
                     </Button>
                   </>
                 ) : openComments.length > 0 ? (
                   <>
                     <span className="tabular-nums font-medium">
-                      {openComments.length} open{" "}
-                      {openComments.length === 1 ? "comment" : "comments"}
+                      {t("canvas.openComments", {
+                        count: openComments.length,
+                        unit:
+                          openComments.length === 1
+                            ? t("canvas.commentSingular")
+                            : t("canvas.commentPlural"),
+                      })}
                     </span>
                     <span className="h-4 w-px bg-white/15" />
                     <button
@@ -1364,7 +1497,7 @@ export function CanvasPreviewView() {
                       }}
                       className="h-7 rounded-md px-2 text-xs text-white/75 hover:bg-white/10 hover:text-white"
                     >
-                      Review
+                      {t("canvas.reviewBtn")}
                     </button>
                     <Button
                       size="xs"
@@ -1372,11 +1505,11 @@ export function CanvasPreviewView() {
                       onClick={() => {
                         setSidebarOpen(true);
                         void sendAcpPrompt(
-                          `Please address all ${openComments.length} open canvas comments attached in context.`,
+                          t("canvas.sendCommentsPrompt", { count: openComments.length }),
                         );
                       }}
                     >
-                      <SendIcon data-icon="inline-start" /> Send to Agent
+                      <SendIcon data-icon="inline-start" /> {t("canvas.sendToAgent")}
                     </Button>
                   </>
                 ) : null}
@@ -1390,7 +1523,7 @@ export function CanvasPreviewView() {
             data-canvas-chrome
             role="dialog"
             aria-modal="true"
-            aria-label="Interactive Prototype Present Mode"
+            aria-label={t("canvas.presentAria")}
             className="fixed inset-0 z-50 flex flex-col bg-background"
           >
             <div
@@ -1402,7 +1535,7 @@ export function CanvasPreviewView() {
               <div className="app-no-drag flex min-w-0 items-center gap-2.5 text-xs">
                 <span className="inline-flex items-center gap-1.5 rounded-md bg-live/12 px-2 py-0.5 font-medium text-live">
                   <span className="size-1.5 rounded-full bg-live" />
-                  Live Prototype
+                  {t("canvas.livePrototype")}
                 </span>
                 <Select value={presentTargetId} onValueChange={setPresentTargetId}>
                   <SelectTrigger size="sm" className="h-7 w-56 text-xs">
@@ -1410,7 +1543,9 @@ export function CanvasPreviewView() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectGroup>
-                      <SelectItem value={FULL_APP_PRESENT_ID}>Full Interactive App (/)</SelectItem>
+                      <SelectItem value={FULL_APP_PRESENT_ID}>
+                        {t("canvas.fullInteractiveApp")}
+                      </SelectItem>
                       {pageFrames.map(([fid, f]) => (
                         <SelectItem key={fid} value={fid}>
                           {f.title}
@@ -1423,7 +1558,7 @@ export function CanvasPreviewView() {
                   href={presentUrl}
                   target="_blank"
                   rel="noreferrer"
-                  title="Open in external browser"
+                  title={t("canvas.openExternalBrowser")}
                   className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                 >
                   <ExternalLinkIcon className="size-3.5" />
@@ -1441,7 +1576,7 @@ export function CanvasPreviewView() {
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
-                  <MonitorIcon className="size-3" /> Desktop
+                  <MonitorIcon className="size-3" /> {t("canvas.desktopViewport")}
                 </button>
                 <button
                   type="button"
@@ -1453,26 +1588,72 @@ export function CanvasPreviewView() {
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
-                  <SmartphoneIcon className="size-3" /> Mobile 390
+                  <SmartphoneIcon className="size-3" /> {t("canvas.mobileViewport")}
                 </button>
               </div>
 
               <div className="app-no-drag flex shrink-0 items-center gap-1.5">
+                {presentationFlows.length > 0 &&
+                  (activeFlowId ? (
+                    <Button size="xs" variant="destructive" onClick={stopWalkthrough}>
+                      <SquareIcon data-icon="inline-start" /> {t("canvas.stopWalkthrough")}
+                    </Button>
+                  ) : presentationFlows.length === 1 ? (
+                    <Button
+                      size="xs"
+                      onClick={() => {
+                        const first = presentationFlows[0];
+                        if (first) void runWalkthrough(first.id);
+                      }}
+                    >
+                      <PlayIcon data-icon="inline-start" /> {t("canvas.playWalkthrough")}
+                    </Button>
+                  ) : (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button size="xs">
+                          <PlayIcon data-icon="inline-start" /> {t("canvas.walkthroughs")}
+                          <ChevronDownIcon className="size-3" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-60">
+                        {presentationFlows.map((flow) => (
+                          <DropdownMenuItem
+                            key={flow.id}
+                            onClick={() => void runWalkthrough(flow.id)}
+                          >
+                            <PlayIcon className="size-3.5" />
+                            <span className="truncate">{flow.title}</span>
+                          </DropdownMenuItem>
+                        ))}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  ))}
                 <Button
                   size="xs"
                   variant="ghost"
-                  onClick={() => presentFrameRef.current?.reload()}
-                  title="Reload prototype"
+                  onClick={() => {
+                    stopWalkthrough();
+                    presentFrameRef.current?.reload();
+                  }}
+                  title={t("canvas.reloadPrototypeTooltip")}
                 >
-                  <RefreshCwIcon data-icon="inline-start" /> Reload
+                  <RefreshCwIcon data-icon="inline-start" /> {t("canvas.reload")}
                 </Button>
-                <Button size="xs" variant="outline" onClick={() => setPresentTargetId(null)}>
-                  <Minimize2Icon data-icon="inline-start" /> Exit Present (Esc)
+                <Button
+                  size="xs"
+                  variant="outline"
+                  onClick={() => {
+                    stopWalkthrough();
+                    setPresentTargetId(null);
+                  }}
+                >
+                  <Minimize2Icon data-icon="inline-start" /> {t("canvas.exitPresent")}
                 </Button>
               </div>
             </div>
 
-            <div className="canvas-dot-grid flex min-h-0 flex-1 items-center justify-center overflow-auto p-4">
+            <div className="canvas-dot-grid relative flex min-h-0 flex-1 items-center justify-center overflow-auto p-4">
               <div
                 className={cn(
                   "h-full overflow-hidden rounded-lg border bg-white shadow-xl transition-all",
@@ -1482,12 +1663,47 @@ export function CanvasPreviewView() {
                 <PreviewFrame
                   ref={presentFrameRef}
                   src={presentUrl}
-                  title={presentFrame ? `${presentFrame.title} (Present)` : "Interactive Prototype"}
+                  title={
+                    presentFrame
+                      ? `${presentFrame.title} (${t("canvas.present")})`
+                      : t("canvas.livePrototype")
+                  }
                   selectionMode={false}
                   interactive
                   className="h-full w-full border-0"
                 />
               </div>
+
+              {flowStepState && (
+                <div className="pointer-events-auto fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-xl bg-dock px-4 py-2.5 text-xs text-dock-foreground shadow-xl">
+                  <span
+                    className={cn(
+                      "size-2 shrink-0 rounded-full",
+                      flowStepState.status === "error"
+                        ? "bg-destructive"
+                        : flowStepState.status === "done"
+                          ? "bg-live"
+                          : "animate-pulse bg-primary",
+                    )}
+                  />
+                  <span className="font-mono tabular-nums text-white/70">
+                    {flowStepState.index}/{flowStepState.total}
+                  </span>
+                  <span className="max-w-md truncate font-medium">
+                    {flowStepState.error
+                      ? `${flowStepState.narrate} — ${flowStepState.error}`
+                      : flowStepState.narrate}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setFlowStepState(null)}
+                    className="rounded p-0.5 text-white/60 hover:bg-white/10 hover:text-white"
+                    aria-label={t("canvas.dismissWalkthrough")}
+                  >
+                    <XIcon className="size-3.5" />
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1508,7 +1724,7 @@ export function CanvasPreviewView() {
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                Inspect
+                {t("canvas.inspectTab")}
                 {selectedElements.length > 0 && (
                   <span className="ml-1 tabular-nums font-mono text-[11px] text-selection">
                     {selectedElements.length}
@@ -1525,7 +1741,7 @@ export function CanvasPreviewView() {
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                Comments
+                {t("canvas.commentsTab")}
                 <span className="tabular-nums font-mono text-[11px] text-muted-foreground">
                   {openComments.length}
                 </span>
@@ -1546,7 +1762,7 @@ export function CanvasPreviewView() {
                 <div>
                   <div className="mb-1.5 flex items-center justify-between">
                     <span className="font-medium text-muted-foreground">
-                      Selected elements ({selectedElements.length})
+                      {t("canvas.selectedElements", { count: selectedElements.length })}
                     </span>
                     {selectedElements.length > 0 && (
                       <button
@@ -1554,7 +1770,7 @@ export function CanvasPreviewView() {
                         onClick={clearSelectedElements}
                         className="text-[11px] text-muted-foreground hover:text-foreground"
                       >
-                        Clear
+                        {t("common.clear")}
                       </button>
                     )}
                   </div>
@@ -1569,13 +1785,13 @@ export function CanvasPreviewView() {
                           >
                             <div className="flex items-center justify-between gap-2">
                               <span className="truncate font-semibold text-foreground">
-                                {el.componentName ?? el.tagName ?? "Element"}
+                                {el.componentName ?? el.tagName ?? t("canvas.elementFallback")}
                               </span>
                               <button
                                 type="button"
                                 onClick={() => removeSelectedElement(el.selector, el.frameId)}
                                 className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-                                title="Remove from selection"
+                                title={t("canvas.removeFromSelection")}
                               >
                                 <XIcon className="size-3" />
                               </button>
@@ -1597,10 +1813,11 @@ export function CanvasPreviewView() {
                     </div>
                   ) : (
                     <p className="text-muted-foreground">
-                      Click any element on a frame to inspect its React component &amp; source file.
-                      Hold <kbd className="rounded border px-1 font-mono text-[10px]">Shift</kbd> or{" "}
-                      <kbd className="rounded border px-1 font-mono text-[10px]">⌘</kbd> to
-                      multi-select.
+                      {t("canvas.inspectEmptyPre")}{" "}
+                      <kbd className="rounded border px-1 font-mono text-[10px]">Shift</kbd>{" "}
+                      {t("canvas.inspectEmptyMid")}{" "}
+                      <kbd className="rounded border px-1 font-mono text-[10px]">⌘</kbd>{" "}
+                      {t("canvas.inspectEmptyPost")}
                     </p>
                   )}
                 </div>
@@ -1608,7 +1825,7 @@ export function CanvasPreviewView() {
                 <div>
                   <div className="mb-1.5 flex items-center justify-between">
                     <span className="font-medium text-muted-foreground">
-                      Discovered scenes ({discoveredScenes.length})
+                      {t("canvas.discoveredScenes", { count: discoveredScenes.length })}
                     </span>
                     <Button
                       size="xs"
@@ -1619,14 +1836,14 @@ export function CanvasPreviewView() {
                         setAddFrameOpen(true);
                       }}
                     >
-                      <PlusIcon data-icon="inline-start" /> Place
+                      <PlusIcon data-icon="inline-start" /> {t("canvas.placeScene")}
                     </Button>
                   </div>
                   {discoveredScenes.length === 0 ? (
                     <p className="text-muted-foreground">
-                      Export named React components in{" "}
-                      <code className="font-mono">src/scenes/*.scenes.tsx</code> to inspect states
-                      directly.
+                      {t("canvas.discoveredScenesEmptyPre")}{" "}
+                      <code className="font-mono">src/scenes/*.scenes.tsx</code>{" "}
+                      {t("canvas.discoveredScenesEmptyPost")}
                     </p>
                   ) : (
                     <div className="flex flex-col gap-1">
@@ -1659,8 +1876,8 @@ export function CanvasPreviewView() {
                     onChange={(e) => setCommentText(e.target.value)}
                     placeholder={
                       activeDraftId
-                        ? "Leave an element-anchored note for the agent…"
-                        : "Activate a Draft to add comments…"
+                        ? t("canvas.commentPlaceholder")
+                        : t("canvas.commentDisabledPlaceholder")
                     }
                     disabled={!activeDraftId}
                     className="resize-none text-xs"
@@ -1676,7 +1893,7 @@ export function CanvasPreviewView() {
                   <div className="flex items-center justify-between">
                     <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground">
                       <ImagePlusIcon className="size-3.5" />
-                      <span>Attach image</span>
+                      <span>{t("canvas.attachImage")}</span>
                       <input
                         type="file"
                         accept="image/*"
@@ -1689,7 +1906,7 @@ export function CanvasPreviewView() {
                       disabled={!activeDraftId || !commentText.trim()}
                       onClick={() => void handleSubmitComment()}
                     >
-                      Post
+                      {t("canvas.postComment")}
                     </Button>
                   </div>
                 </div>
@@ -1697,7 +1914,7 @@ export function CanvasPreviewView() {
                 {/* Comment Threads */}
                 {comments.length === 0 ? (
                   <div className="p-6 text-center text-xs text-muted-foreground">
-                    No comments on this Draft yet.
+                    {t("canvas.noCommentsYet")}
                   </div>
                 ) : (
                   comments.map((c, idx) => (
@@ -1713,14 +1930,20 @@ export function CanvasPreviewView() {
                             {idx + 1}
                           </span>
                           <Badge variant={c.status === "open" ? "outline" : "secondary"}>
-                            {c.status}
+                            {c.status === "open"
+                              ? t("canvas.commentStatusOpen")
+                              : t("canvas.commentStatusResolved")}
                           </Badge>
                         </div>
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
                             onClick={() => void toggleCommentStatus(c)}
-                            title={c.status === "open" ? "Resolve" : "Reopen"}
+                            title={
+                              c.status === "open"
+                                ? t("canvas.resolveComment")
+                                : t("canvas.reopenComment")
+                            }
                             className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
                           >
                             {c.status === "open" ? (
@@ -1732,7 +1955,7 @@ export function CanvasPreviewView() {
                           <button
                             type="button"
                             onClick={() => void deleteComment(c.id)}
-                            title="Delete comment"
+                            title={t("canvas.deleteComment")}
                             className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-destructive"
                           >
                             <Trash2Icon className="size-3" />
@@ -1760,7 +1983,7 @@ export function CanvasPreviewView() {
                               variant="ghost"
                               onClick={() => setEditingCommentId(null)}
                             >
-                              Cancel
+                              {t("common.cancel")}
                             </Button>
                             <Button
                               size="xs"
@@ -1769,7 +1992,7 @@ export function CanvasPreviewView() {
                                 setEditingCommentId(null);
                               }}
                             >
-                              Save
+                              {t("common.save")}
                             </Button>
                           </div>
                         </div>
@@ -1797,23 +2020,21 @@ export function CanvasPreviewView() {
       <Dialog open={addFrameOpen} onOpenChange={setAddFrameOpen}>
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>Add frame to canvas</DialogTitle>
-            <DialogDescription>
-              Place a live React scene export or app route directly on this canvas page.
-            </DialogDescription>
+            <DialogTitle>{t("canvas.addFrameModalTitle")}</DialogTitle>
+            <DialogDescription>{t("canvas.addFrameModalDesc")}</DialogDescription>
           </DialogHeader>
           <FieldGroup>
             <Field>
-              <FieldLabel htmlFor="frame-title">Frame title</FieldLabel>
+              <FieldLabel htmlFor="frame-title">{t("canvas.frameTitleLabel")}</FieldLabel>
               <Input
                 id="frame-title"
                 value={newFrameTitle}
                 onChange={(e) => setNewFrameTitle(e.target.value)}
-                placeholder="e.g. Edit Drawer · Validation Error"
+                placeholder={t("canvas.frameTitlePlaceholder")}
               />
             </Field>
             <Field>
-              <FieldLabel>Source type</FieldLabel>
+              <FieldLabel>{t("canvas.sourceTypeLabel")}</FieldLabel>
               <Select
                 value={newFrameKind}
                 onValueChange={(v) => setNewFrameKind(v as "scene" | "route")}
@@ -1823,8 +2044,8 @@ export function CanvasPreviewView() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectGroup>
-                    <SelectItem value="scene">Native .scenes.tsx export</SelectItem>
-                    <SelectItem value="route">App route URL</SelectItem>
+                    <SelectItem value="scene">{t("canvas.sourceTypeScene")}</SelectItem>
+                    <SelectItem value="route">{t("canvas.sourceTypeRoute")}</SelectItem>
                   </SelectGroup>
                 </SelectContent>
               </Select>
@@ -1832,10 +2053,10 @@ export function CanvasPreviewView() {
 
             {newFrameKind === "scene" ? (
               <Field>
-                <FieldLabel>Scene export</FieldLabel>
+                <FieldLabel>{t("canvas.sceneExportLabel")}</FieldLabel>
                 <Select value={newFrameScene} onValueChange={setNewFrameScene}>
                   <SelectTrigger size="sm">
-                    <SelectValue placeholder="Select a discovered scene" />
+                    <SelectValue placeholder={t("canvas.sceneExportPlaceholder")} />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectGroup>
@@ -1850,7 +2071,7 @@ export function CanvasPreviewView() {
               </Field>
             ) : (
               <Field>
-                <FieldLabel htmlFor="frame-route">Route path</FieldLabel>
+                <FieldLabel htmlFor="frame-route">{t("canvas.routePathLabel")}</FieldLabel>
                 <Input
                   id="frame-route"
                   value={newFrameRoute}
@@ -1862,7 +2083,7 @@ export function CanvasPreviewView() {
             )}
 
             <Field>
-              <FieldLabel>Viewport size</FieldLabel>
+              <FieldLabel>{t("canvas.viewportSizeLabel")}</FieldLabel>
               <Select
                 value={newFramePreset}
                 onValueChange={(v) => setNewFramePreset(v as "desktop" | "narrow")}
@@ -1872,8 +2093,8 @@ export function CanvasPreviewView() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectGroup>
-                    <SelectItem value="desktop">Desktop (1440 × 900)</SelectItem>
-                    <SelectItem value="narrow">Narrow (390 × 844)</SelectItem>
+                    <SelectItem value="desktop">{t("canvas.viewportDesktop")}</SelectItem>
+                    <SelectItem value="narrow">{t("canvas.viewportNarrow")}</SelectItem>
                   </SelectGroup>
                 </SelectContent>
               </Select>
@@ -1881,13 +2102,13 @@ export function CanvasPreviewView() {
           </FieldGroup>
           <DialogFooter>
             <Button variant="outline" onClick={() => setAddFrameOpen(false)}>
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button
               disabled={newFrameKind === "scene" && !newFrameScene}
               onClick={() => void handleAddFrame()}
             >
-              Add frame
+              {t("canvas.addFrameSubmit")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1898,7 +2119,7 @@ export function CanvasPreviewView() {
         <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle className="font-mono text-sm">
-              Vite Preview Logs · {activeServer?.key}
+              {t("canvas.logsTitle")} · {activeServer?.key}
             </DialogTitle>
           </DialogHeader>
           <ScrollArea className="max-h-[55vh] rounded-lg border bg-muted/50 p-3">

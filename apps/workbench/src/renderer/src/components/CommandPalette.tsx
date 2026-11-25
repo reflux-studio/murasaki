@@ -5,6 +5,7 @@ import {
   GitBranchIcon,
   GitCompareIcon,
   HomeIcon,
+  LanguagesIcon,
   LayersIcon,
   MoonIcon,
   PlayIcon,
@@ -16,6 +17,7 @@ import {
   SunIcon,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/store/workbench-store";
 
@@ -30,6 +32,7 @@ interface PaletteItem {
 }
 
 export function CommandPalette() {
+  const { t, locale } = useI18n();
   const {
     commandPaletteOpen,
     setCommandPaletteOpen,
@@ -65,35 +68,42 @@ export function CommandPalette() {
   );
 
   const items = useMemo<PaletteItem[]>(() => {
+    const groupNavigate = t("palette.groupNavigate");
+    const groupProjects = t("palette.groupProjects");
+    const groupDrafts = t("palette.groupDrafts");
+    const groupCanvasPages = t("palette.groupCanvasPages");
+    const groupDesignSystems = t("palette.groupDesignSystems");
+    const groupActions = t("palette.groupActions");
+
     const list: PaletteItem[] = [
       {
         id: "nav-home",
-        group: "Navigate",
-        title: "Studio Home",
-        subtitle: "Workspace gallery",
+        group: groupNavigate,
+        title: t("palette.navHome"),
+        subtitle: t("palette.navHomeSub"),
         icon: <HomeIcon className="size-3.5" />,
         run: () => setActiveTab("home"),
       },
       {
         id: "nav-canvas",
-        group: "Navigate",
-        title: "Infinite Canvas",
+        group: groupNavigate,
+        title: t("palette.navCanvas"),
         shortcut: "1",
         icon: <LayersIcon className="size-3.5" />,
         run: () => setActiveTab("canvas"),
       },
       {
         id: "nav-ds",
-        group: "Navigate",
-        title: "Design System Spec",
+        group: groupNavigate,
+        title: t("palette.navDs"),
         shortcut: "2",
         icon: <BookOpenIcon className="size-3.5" />,
         run: () => setActiveTab("design-system"),
       },
       {
         id: "nav-review",
-        group: "Navigate",
-        title: "Review & Diff",
+        group: groupNavigate,
+        title: t("palette.navReview"),
         shortcut: "3",
         icon: <GitCompareIcon className="size-3.5" />,
         run: () => setActiveTab("review"),
@@ -103,7 +113,7 @@ export function CommandPalette() {
     for (const project of projects) {
       list.push({
         id: `project-${project.id}`,
-        group: "Projects",
+        group: groupProjects,
         title: project.name,
         subtitle: `${project.designSystem.id}@${project.designSystem.version}`,
         icon: <BoxIcon className="size-3.5" />,
@@ -114,7 +124,7 @@ export function CommandPalette() {
     for (const draft of drafts) {
       list.push({
         id: `draft-${draft.id}`,
-        group: "Drafts",
+        group: groupDrafts,
         title: draft.title || draft.id,
         subtitle: draft.id,
         icon: <GitBranchIcon className="size-3.5" />,
@@ -128,7 +138,7 @@ export function CommandPalette() {
     for (const page of canvasDoc?.pages ?? []) {
       list.push({
         id: `canvas-page-${page.id}`,
-        group: "Canvas Pages",
+        group: groupCanvasPages,
         title: page.name,
         subtitle: page.id,
         icon: <LayersIcon className="size-3.5" />,
@@ -142,9 +152,9 @@ export function CommandPalette() {
     for (const ds of designSystems) {
       list.push({
         id: `ds-${ds.id}`,
-        group: "Design Systems",
+        group: groupDesignSystems,
         title: ds.name,
-        subtitle: ds.currentVersion ? `v${ds.currentVersion}` : "unreleased",
+        subtitle: ds.currentVersion ? `v${ds.currentVersion}` : t("common.unreleased"),
         icon: <BookOpenIcon className="size-3.5" />,
         run: () => openDesignSystemWorkspace(ds.id),
       });
@@ -153,9 +163,11 @@ export function CommandPalette() {
     if (selectedProjectId) {
       list.push({
         id: "action-server",
-        group: "Actions",
-        title: activeServer ? "Stop Preview Dev Server" : "Start Preview Dev Server",
-        subtitle: activeServer ? `localhost:${activeServer.port}` : (activeDraftId ?? "main"),
+        group: groupActions,
+        title: activeServer ? t("palette.actionStopServer") : t("palette.actionStartServer"),
+        subtitle: activeServer
+          ? `localhost:${activeServer.port}`
+          : (activeDraftId ?? t("common.main")),
         icon: activeServer ? (
           <SquareIcon className="size-3.5" />
         ) : (
@@ -168,9 +180,9 @@ export function CommandPalette() {
       });
       list.push({
         id: "action-audit",
-        group: "Actions",
-        title: "Run Baseline Audit",
-        subtitle: "Typecheck + token drift + DS Delta",
+        group: groupActions,
+        title: t("palette.actionAudit"),
+        subtitle: t("palette.actionAuditSub"),
         icon: <ShieldCheckIcon className="size-3.5" />,
         run: () => runBaselineAudit(),
       });
@@ -179,16 +191,19 @@ export function CommandPalette() {
     list.push(
       {
         id: "action-agent",
-        group: "Actions",
-        title: sidebarOpen ? "Hide Agent Panel" : "Show Agent Panel",
+        group: groupActions,
+        title: sidebarOpen ? t("palette.actionHideAgent") : t("palette.actionShowAgent"),
         shortcut: "⌘\\",
         icon: <BotIcon className="size-3.5" />,
         run: () => setSidebarOpen(!sidebarOpen),
       },
       {
         id: "action-theme",
-        group: "Actions",
-        title: settings.theme === "dark" ? "Switch to Light Theme" : "Switch to Dark Theme",
+        group: groupActions,
+        title:
+          settings.theme === "dark"
+            ? t("palette.actionSwitchLight")
+            : t("palette.actionSwitchDark"),
         icon:
           settings.theme === "dark" ? (
             <SunIcon className="size-3.5" />
@@ -198,17 +213,25 @@ export function CommandPalette() {
         run: () => updateSettings({ theme: settings.theme === "dark" ? "light" : "dark" }),
       },
       {
+        id: "action-locale",
+        group: groupActions,
+        title: t("palette.actionSwitchLocale"),
+        subtitle: locale === "zh-CN" ? "简体中文 → English" : "English → 简体中文",
+        icon: <LanguagesIcon className="size-3.5" />,
+        run: () => updateSettings({ locale: locale === "zh-CN" ? "en" : "zh-CN" }),
+      },
+      {
         id: "action-settings",
-        group: "Actions",
-        title: "Open Workbench Settings",
+        group: groupActions,
+        title: t("palette.actionSettings"),
         shortcut: "⌘,",
         icon: <SettingsIcon className="size-3.5" />,
         run: () => setSettingsOpen(true),
       },
       {
         id: "action-refresh",
-        group: "Actions",
-        title: "Refresh Sandboxes",
+        group: groupActions,
+        title: t("palette.actionRefresh"),
         icon: <RefreshCwIcon className="size-3.5" />,
         run: () => bootstrapAll(),
       },
@@ -216,6 +239,8 @@ export function CommandPalette() {
 
     return list;
   }, [
+    t,
+    locale,
     projects,
     drafts,
     canvasDoc,
@@ -282,13 +307,13 @@ export function CommandPalette() {
     <div className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh]">
       <button
         type="button"
-        aria-label="Close command palette"
+        aria-label={t("palette.closeAria")}
         onClick={() => setCommandPaletteOpen(false)}
         className="fixed inset-0 bg-black/25 backdrop-blur-[1px]"
       />
       <div
         role="dialog"
-        aria-label="Command palette"
+        aria-label={t("palette.dialogAria")}
         className="relative z-10 flex w-[min(560px,calc(100vw-32px))] max-h-[64vh] flex-col overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-xl"
       >
         <div className="flex h-12 shrink-0 items-center gap-2.5 border-b px-4 text-muted-foreground">
@@ -319,7 +344,7 @@ export function CommandPalette() {
                 execute(filtered[selectedIndex]);
               }
             }}
-            placeholder="Jump to project, draft, scene, or command…"
+            placeholder={t("palette.placeholder")}
             className="w-full bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
           />
           <kbd className="rounded border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
@@ -330,7 +355,7 @@ export function CommandPalette() {
         <div className="min-h-0 flex-1 overflow-y-auto py-1.5">
           {filtered.length === 0 ? (
             <div className="px-4 py-8 text-center text-xs text-muted-foreground">
-              No matching results.
+              {t("palette.noResults")}
             </div>
           ) : (
             grouped.map(([group, groupItems]) => (
@@ -375,10 +400,12 @@ export function CommandPalette() {
 
         <div className="flex h-8 shrink-0 items-center justify-end gap-4 border-t px-4 text-[11px] text-muted-foreground">
           <span className="inline-flex items-center gap-1">
-            <kbd className="rounded border px-1 font-mono text-[10px]">↑↓</kbd> Navigate
+            <kbd className="rounded border px-1 font-mono text-[10px]">↑↓</kbd>{" "}
+            {t("palette.hintNavigate")}
           </span>
           <span className="inline-flex items-center gap-1">
-            <kbd className="rounded border px-1 font-mono text-[10px]">↵</kbd> Open
+            <kbd className="rounded border px-1 font-mono text-[10px]">↵</kbd>{" "}
+            {t("palette.hintOpen")}
           </span>
         </div>
       </div>

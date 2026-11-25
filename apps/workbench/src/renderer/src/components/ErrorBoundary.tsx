@@ -2,6 +2,7 @@ import { AlertTriangleIcon, RotateCcwIcon } from "lucide-react";
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { tCurrent } from "@/i18n/core";
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -40,7 +41,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           <div className="flex w-full max-w-lg flex-col gap-3">
             <Alert variant="destructive">
               <AlertTriangleIcon />
-              <AlertTitle>{this.props.title ?? "View Rendering Error"}</AlertTitle>
+              <AlertTitle>{this.props.title ?? tCurrent("errorBoundary.defaultTitle")}</AlertTitle>
               <AlertDescription className="flex flex-col gap-3">
                 <p className="font-mono text-xs break-words">{this.state.error.message}</p>
                 <div>
@@ -49,7 +50,8 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                     variant="outline"
                     onClick={() => this.setState({ error: null })}
                   >
-                    <RotateCcwIcon data-icon="inline-start" /> Reload View
+                    <RotateCcwIcon data-icon="inline-start" />{" "}
+                    {tCurrent("errorBoundary.reloadView")}
                   </Button>
                 </div>
               </AlertDescription>

@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/store/workbench-store";
 
@@ -30,6 +31,7 @@ interface StudioHomeViewProps {
 }
 
 export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeViewProps) {
+  const { t } = useI18n();
   const {
     designSystems,
     projects,
@@ -80,13 +82,13 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
 
   const headingTitle = useMemo(() => {
     if (selection.startsWith("project:")) {
-      return projects.find((p) => p.id === selection.slice(8))?.name ?? "Project";
+      return projects.find((p) => p.id === selection.slice(8))?.name ?? t("home.projectFallback");
     }
     if (selection.startsWith("ds:")) {
-      return designSystems.find((d) => d.id === selection.slice(3))?.name ?? "Design System";
+      return designSystems.find((d) => d.id === selection.slice(3))?.name ?? t("home.dsFallback");
     }
-    return "Workspace";
-  }, [selection, projects, designSystems]);
+    return t("nav.workspace");
+  }, [selection, projects, designSystems, t]);
 
   const isEmpty = projects.length === 0 && designSystems.length === 0;
 
@@ -95,7 +97,7 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
       {/* Quiet Studio Index Rail */}
       <aside className="flex w-58 shrink-0 flex-col border-r bg-sidebar px-2.5 py-4">
         <ScrollArea className="min-h-0 flex-1">
-          <nav className="flex flex-col gap-0.5" aria-label="Workspace index">
+          <nav className="flex flex-col gap-0.5" aria-label={t("home.workspaceIndex")}>
             <button
               type="button"
               onClick={() => {
@@ -110,24 +112,28 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
               )}
             >
               <ClockIcon className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="min-w-0 flex-1 truncate">Overview</span>
+              <span className="min-w-0 flex-1 truncate">{t("home.overview")}</span>
               <span className="tabular-nums text-[11px] text-muted-foreground">{totalCount}</span>
             </button>
 
             <div className="mt-5 mb-1.5 flex items-center justify-between px-2.5">
-              <span className="text-[11px] font-medium text-muted-foreground">Projects</span>
+              <span className="text-[11px] font-medium text-muted-foreground">
+                {t("home.projects")}
+              </span>
               <button
                 type="button"
                 onClick={onNewProject}
                 className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
-                title="New Project"
+                title={t("home.newProjectTooltip")}
               >
                 <PlusIcon className="size-3.5" />
               </button>
             </div>
 
             {projects.length === 0 ? (
-              <p className="px-2.5 py-1 text-xs text-muted-foreground/70">No projects yet</p>
+              <p className="px-2.5 py-1 text-xs text-muted-foreground/70">
+                {t("home.noProjectsYet")}
+              </p>
             ) : (
               projects.map((project) => {
                 const key: HomeSidebarSelection = `project:${project.id}`;
@@ -150,7 +156,7 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
                     {hasLiveServer && (
                       <span
                         className="size-1.5 shrink-0 rounded-full bg-live"
-                        title="Dev server running"
+                        title={t("home.devServerRunning")}
                       />
                     )}
                   </button>
@@ -159,19 +165,23 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
             )}
 
             <div className="mt-5 mb-1.5 flex items-center justify-between px-2.5">
-              <span className="text-[11px] font-medium text-muted-foreground">Design systems</span>
+              <span className="text-[11px] font-medium text-muted-foreground">
+                {t("home.designSystems")}
+              </span>
               <button
                 type="button"
                 onClick={onNewDesignSystem}
                 className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
-                title="New Design System"
+                title={t("home.newDsTooltip")}
               >
                 <PlusIcon className="size-3.5" />
               </button>
             </div>
 
             {designSystems.length === 0 ? (
-              <p className="px-2.5 py-1 text-xs text-muted-foreground/70">No systems yet</p>
+              <p className="px-2.5 py-1 text-xs text-muted-foreground/70">
+                {t("home.noSystemsYet")}
+              </p>
             ) : (
               designSystems.map((ds) => {
                 const key: HomeSidebarSelection = `ds:${ds.id}`;
@@ -191,7 +201,7 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
                     <BookOpenIcon className="size-3.5 shrink-0 text-muted-foreground" />
                     <span className="min-w-0 flex-1 truncate">{ds.name}</span>
                     <span className="font-mono tabular-nums text-[11px] text-muted-foreground">
-                      {ds.currentVersion ? `v${ds.currentVersion}` : "draft"}
+                      {ds.currentVersion ? `v${ds.currentVersion}` : t("common.draft")}
                     </span>
                   </button>
                 );
@@ -210,7 +220,9 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
               )}
             />
             <span className="tabular-nums">
-              {liveServerCount > 0 ? `${liveServerCount} live preview` : "No live previews"}
+              {liveServerCount > 0
+                ? t("home.livePreviewCount", { count: liveServerCount })
+                : t("home.noLivePreviews")}
             </span>
           </span>
           <button
@@ -233,9 +245,14 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
                 {headingTitle}
               </h1>
               <span className="tabular-nums text-xs text-muted-foreground">
-                {projects.length} {projects.length === 1 ? "project" : "projects"} ·{" "}
-                {designSystems.length}{" "}
-                {designSystems.length === 1 ? "design system" : "design systems"}
+                {t("home.summaryCounts", {
+                  projects: projects.length,
+                  projectUnit:
+                    projects.length === 1 ? t("home.projectSingular") : t("home.projectPlural"),
+                  systems: designSystems.length,
+                  systemUnit:
+                    designSystems.length === 1 ? t("home.systemSingular") : t("home.systemPlural"),
+                })}
               </span>
             </div>
 
@@ -244,17 +261,17 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
                 <DropdownMenuTrigger asChild>
                   <Button size="sm">
                     <PlusIcon data-icon="inline-start" />
-                    New
+                    {t("home.newBtn")}
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   <DropdownMenuItem onClick={onNewProject}>
                     <BoxIcon className="size-3.5" />
-                    New Pure-UI Project
+                    {t("home.newPureUiProject")}
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={onNewDesignSystem}>
                     <BookOpenIcon className="size-3.5" />
-                    New Design System
+                    {t("home.newDesignSystem")}
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -267,9 +284,13 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
               <div className="inline-flex items-center gap-0.5 rounded-lg bg-muted p-0.5">
                 {(
                   [
-                    { id: "all", label: "All", count: totalCount },
-                    { id: "projects", label: "Projects", count: projects.length },
-                    { id: "design-systems", label: "Design systems", count: designSystems.length },
+                    { id: "all", label: t("home.tabAll"), count: totalCount },
+                    { id: "projects", label: t("home.tabProjects"), count: projects.length },
+                    {
+                      id: "design-systems",
+                      label: t("home.tabDesignSystems"),
+                      count: designSystems.length,
+                    },
                   ] as const
                 ).map((item) => (
                   <button
@@ -299,7 +320,7 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
                 <Input
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Filter by title or id"
+                  placeholder={t("home.filterPlaceholder")}
                   className="h-8 bg-card pl-8 text-xs"
                 />
               </div>
@@ -318,19 +339,20 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
                   <span className="flex size-8 items-center justify-center rounded-lg bg-muted text-foreground">
                     <BookOpenIcon className="size-4" />
                   </span>
-                  <span className="font-mono text-[11px] text-muted-foreground">Step 1</span>
+                  <span className="font-mono text-[11px] text-muted-foreground">
+                    {t("home.step1")}
+                  </span>
                 </div>
                 <div>
                   <div className="text-sm font-medium text-foreground">
-                    Initialize a Design System
+                    {t("home.onboardDsTitle")}
                   </div>
                   <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                    Create a SemVer-versioned 5-layer living system with tokens, product components,
-                    patterns, and DDRs.
+                    {t("home.onboardDsDesc")}
                   </p>
                 </div>
                 <span className="mt-auto inline-flex items-center gap-1 text-xs font-medium text-primary">
-                  Create Design System <ArrowUpRightIcon className="size-3.5" />
+                  {t("home.onboardDsAction")} <ArrowUpRightIcon className="size-3.5" />
                 </span>
               </button>
 
@@ -343,19 +365,20 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
                   <span className="flex size-8 items-center justify-center rounded-lg bg-muted text-foreground">
                     <BoxIcon className="size-4" />
                   </span>
-                  <span className="font-mono text-[11px] text-muted-foreground">Step 2</span>
+                  <span className="font-mono text-[11px] text-muted-foreground">
+                    {t("home.step2")}
+                  </span>
                 </div>
                 <div>
                   <div className="text-sm font-medium text-foreground">
-                    Create a Pure-UI Project
+                    {t("home.onboardProjTitle")}
                   </div>
                   <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                    Bind a DesignSystem version and open an infinite multi-state canvas backed by
-                    live React + Vite HMR.
+                    {t("home.onboardProjDesc")}
                   </p>
                 </div>
                 <span className="mt-auto inline-flex items-center gap-1 text-xs font-medium text-primary">
-                  Create Project <ArrowUpRightIcon className="size-3.5" />
+                  {t("home.onboardProjAction")} <ArrowUpRightIcon className="size-3.5" />
                 </span>
               </button>
             </div>
@@ -404,7 +427,7 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
                           )}
                         />
                         <span className="font-mono tabular-nums">
-                          {anyRunning ? `:${anyRunning.port}` : "idle"}
+                          {anyRunning ? `:${anyRunning.port}` : t("common.idle")}
                         </span>
                       </div>
                     </div>
@@ -456,7 +479,7 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
                     </div>
                     <div className="flex flex-col gap-1">
                       <span className="font-mono text-[11px] text-muted-foreground">
-                        5-layer living system
+                        {t("home.livingSystemSubtitle")}
                       </span>
                       <span className="text-base font-medium tracking-tight text-foreground">
                         {ds.name}
@@ -464,9 +487,11 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
                     </div>
                     <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
                       <span className="rounded bg-card px-1.5 py-0.5 font-mono border">
-                        {ds.currentVersion ? `v${ds.currentVersion}` : "unreleased"}
+                        {ds.currentVersion ? `v${ds.currentVersion}` : t("common.unreleased")}
                       </span>
-                      <span className="tabular-nums">{ds.releaseCount} releases</span>
+                      <span className="tabular-nums">
+                        {t("home.releaseCount", { count: ds.releaseCount })}
+                      </span>
                     </div>
                   </div>
 
@@ -484,7 +509,7 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
                         <span className="truncate">{ds.id}</span>
                       </span>
                       <span className="shrink-0 font-mono">
-                        {ds.currentVersion ? `v${ds.currentVersion}` : "working tree"}
+                        {ds.currentVersion ? `v${ds.currentVersion}` : t("common.workingTree")}
                       </span>
                     </div>
                   </div>
@@ -495,7 +520,7 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
 
           {!isEmpty && filteredProjects.length === 0 && filteredDesignSystems.length === 0 && (
             <div className="py-16 text-center text-sm text-muted-foreground">
-              No matching projects or design systems for &ldquo;{query}&rdquo;.
+              {t("home.noMatches", { query })}
             </div>
           )}
         </div>

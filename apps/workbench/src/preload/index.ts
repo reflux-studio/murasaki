@@ -1,5 +1,9 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { AcpSessionEvent, PalladioDesktopApi } from "../shared/ipc-types.js";
+import type {
+  AcpSessionEvent,
+  BuildRuntimeEvent,
+  PalladioDesktopApi,
+} from "../shared/ipc-types.js";
 
 const palladioApi: PalladioDesktopApi = {
   ds: {
@@ -39,15 +43,28 @@ const palladioApi: PalladioDesktopApi = {
   runtime: {
     start: (projectId, draftId) => ipcRenderer.invoke("palladio:runtime:start", projectId, draftId),
     stop: (projectId, draftId) => ipcRenderer.invoke("palladio:runtime:stop", projectId, draftId),
+    rebuild: (projectId, draftId) =>
+      ipcRenderer.invoke("palladio:runtime:rebuild", projectId, draftId),
     status: () => ipcRenderer.invoke("palladio:runtime:status"),
     readLogs: (keyOrProject) => ipcRenderer.invoke("palladio:runtime:readLogs", keyOrProject),
     captureRoute: (input) => ipcRenderer.invoke("palladio:runtime:captureRoute", input),
+    onBuildEvent: (listener) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: BuildRuntimeEvent) => {
+        listener(payload);
+      };
+      ipcRenderer.on("palladio:runtime-build-event", wrapped);
+      return () => {
+        ipcRenderer.removeListener("palladio:runtime-build-event", wrapped);
+      };
+    },
   },
   canvas: {
     load: (projectId, draftId) => ipcRenderer.invoke("palladio:canvas:load", projectId, draftId),
     save: (input) => ipcRenderer.invoke("palladio:canvas:save", input),
     listScenes: (projectId, draftId) =>
       ipcRenderer.invoke("palladio:canvas:listScenes", projectId, draftId),
+    loadFlows: (projectId, draftId) =>
+      ipcRenderer.invoke("palladio:canvas:loadFlows", projectId, draftId),
     getInspectorOverlayScript: (selectionEnabled) =>
       ipcRenderer.invoke("palladio:canvas:getOverlayScript", selectionEnabled),
     resolveElement: (input) => ipcRenderer.invoke("palladio:canvas:resolveElement", input),

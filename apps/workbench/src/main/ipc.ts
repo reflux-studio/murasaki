@@ -31,9 +31,9 @@ import { type BrowserWindow, ipcMain } from "electron";
 import type { WorkbenchSettings } from "../shared/ipc-types.js";
 
 const DEFAULT_SETTINGS: WorkbenchSettings = {
+  locale: "zh-CN",
   theme: "system",
   defaultViewport: "desktop",
-  defaultUiLibrary: "shadcn",
   autoReleaseInitialDs: true,
   defaultAdapterId: "claude-code",
   defaultSkillIds: ["design-page"],
@@ -42,6 +42,7 @@ const DEFAULT_SETTINGS: WorkbenchSettings = {
 
 function mergeSettings(raw: Partial<WorkbenchSettings> | null | undefined): WorkbenchSettings {
   return {
+    locale: raw?.locale === "zh-CN" || raw?.locale === "en" ? raw.locale : DEFAULT_SETTINGS.locale,
     theme:
       raw?.theme === "light" || raw?.theme === "dark" || raw?.theme === "system"
         ? raw.theme
@@ -52,12 +53,6 @@ function mergeSettings(raw: Partial<WorkbenchSettings> | null | undefined): Work
       raw?.defaultViewport === "fit"
         ? raw.defaultViewport
         : DEFAULT_SETTINGS.defaultViewport,
-    defaultUiLibrary:
-      raw?.defaultUiLibrary === "shadcn" ||
-      raw?.defaultUiLibrary === "base-ui" ||
-      raw?.defaultUiLibrary === "antd"
-        ? raw.defaultUiLibrary
-        : DEFAULT_SETTINGS.defaultUiLibrary,
     autoReleaseInitialDs:
       typeof raw?.autoReleaseInitialDs === "boolean"
         ? raw.autoReleaseInitialDs
@@ -202,6 +197,13 @@ export function registerWorkbenchIpc(
     }
   });
 
+  devServerManager.onBuildEvent((event) => {
+    const win = getWindow();
+    if (win && !win.isDestroyed()) {
+      win.webContents.send("palladio:runtime-build-event", event);
+    }
+  });
+
   // DesignSystem channels
   ipcMain.handle("palladio:ds:list", () => designSystemService.list());
   ipcMain.handle("palladio:ds:init", (_e, input) => designSystemService.init(input));
@@ -260,12 +262,15 @@ export function registerWorkbenchIpc(
     return draftService.discard(projectId, draftId);
   });
 
-  // Runtime DevServer & Capture channels
+  // Runtime Compiler & Static Preview channels
   ipcMain.handle("palladio:runtime:start", (_e, projectId, draftId) =>
     devServerManager.start({ projectId, draftId }),
   );
   ipcMain.handle("palladio:runtime:stop", (_e, projectId, draftId) =>
     devServerManager.stop({ projectId, draftId }),
+  );
+  ipcMain.handle("palladio:runtime:rebuild", (_e, projectId, draftId) =>
+    devServerManager.rebuild({ projectId, draftId }),
   );
   ipcMain.handle("palladio:runtime:status", () => devServerManager.status());
   ipcMain.handle("palladio:runtime:readLogs", (_e, input) => devServerManager.readLogs(input));
@@ -290,13 +295,16 @@ export function registerWorkbenchIpc(
     });
   });
 
-  // Canvas manifest, scenes, inspection & source-map resolution channels
+  // Canvas manifest, scenes, flows, inspection & source-map resolution channels
   ipcMain.handle("palladio:canvas:load", (_e, projectId, draftId) =>
     canvasService.load({ projectId, draftId }),
   );
   ipcMain.handle("palladio:canvas:save", (_e, input) => canvasService.save(input));
   ipcMain.handle("palladio:canvas:listScenes", (_e, projectId, draftId) =>
     canvasService.listScenes({ projectId, draftId }),
+  );
+  ipcMain.handle("palladio:canvas:loadFlows", (_e, projectId, draftId) =>
+    canvasService.loadFlows({ projectId, draftId }),
   );
   ipcMain.handle("palladio:canvas:getOverlayScript", (_e, selectionEnabled) =>
     createInspectorOverlayScript({ selectionEnabled: Boolean(selectionEnabled) }),

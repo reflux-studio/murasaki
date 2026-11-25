@@ -23,11 +23,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/store/workbench-store";
 import type { DomDiffResult, PromoteGovernanceInput } from "../../../shared/ipc-types";
 
 export function ReviewDiffView() {
+  const { t } = useI18n();
   const {
     selectedProjectId,
     activeDraftId,
@@ -123,10 +125,8 @@ export function ReviewDiffView() {
       <div className="canvas-dot-grid flex flex-1 items-center justify-center p-8">
         <div className="flex max-w-sm flex-col items-center gap-2 rounded-xl border bg-card p-6 text-center shadow-xs">
           <GitCompareIcon className="size-6 text-muted-foreground" />
-          <div className="text-sm font-medium">No active Draft</div>
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            Create or select an isolated Draft worktree to compare V1 baseline against V2 changes.
-          </p>
+          <div className="text-sm font-medium">{t("review.noDraftTitle")}</div>
+          <p className="text-xs leading-relaxed text-muted-foreground">{t("review.noDraftDesc")}</p>
         </div>
       </div>
     );
@@ -140,19 +140,17 @@ export function ReviewDiffView() {
             <GitCompareIcon className="size-5" />
           </div>
           <div>
-            <div className="text-sm font-semibold text-foreground">
-              Side-by-Side V1 / V2 &amp; DS Delta Review
-            </div>
+            <div className="text-sm font-semibold text-foreground">{t("review.cardTitle")}</div>
             <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-              Launches an isolated read-only <code className="font-mono text-foreground">V1</code>{" "}
-              baseline worktree alongside{" "}
-              <code className="font-mono text-foreground">{activeDraftId}</code> on two dynamic
-              ports with live DOM diffing and explicit Promote gates.
+              {t("review.cardDescPre")} <code className="font-mono text-foreground">V1</code>{" "}
+              {t("review.cardDescMid")}{" "}
+              <code className="font-mono text-foreground">{activeDraftId}</code>{" "}
+              {t("review.cardDescPost")}
             </p>
           </div>
           <Button disabled={busy} onClick={() => void startReview()}>
             <PlayIcon data-icon="inline-start" />
-            {busy ? "Launching V1 / V2…" : "Start V1 / V2 Review"}
+            {busy ? t("review.launchingBtn") : t("review.startBtn")}
           </Button>
         </div>
       </div>
@@ -179,7 +177,7 @@ export function ReviewDiffView() {
       }));
     await completeReviewAndMerge(
       promotions,
-      `Promote & merge Draft ${activeDraftId} into project main`,
+      t("review.mergeCommitMessage", { draftId: activeDraftId }),
     );
   };
 
@@ -203,7 +201,7 @@ export function ReviewDiffView() {
                 <span className="text-destructive">-{domDiff.removed.length}</span>
               </span>
             ) : (
-              <span className="text-muted-foreground">Computing diff…</span>
+              <span className="text-muted-foreground">{t("review.computingDiff")}</span>
             )}
           </div>
 
@@ -218,7 +216,7 @@ export function ReviewDiffView() {
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
-              Sync scroll
+              {t("review.syncScroll")}
             </button>
             <button
               type="button"
@@ -230,7 +228,7 @@ export function ReviewDiffView() {
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
-              Highlight
+              {t("review.highlight")}
             </button>
             <button
               type="button"
@@ -248,9 +246,9 @@ export function ReviewDiffView() {
               <ShieldCheckIcon className="size-3.5" />
               {auditReport
                 ? auditReport.passed
-                  ? "Audit pass"
-                  : `${blockingIssues.length} blocking`
-                : "Audit"}
+                  ? t("review.auditPass")
+                  : t("review.auditBlocking", { count: blockingIssues.length })
+                : t("review.audit")}
             </button>
 
             <span className="h-3.5 w-px bg-border" />
@@ -261,7 +259,7 @@ export function ReviewDiffView() {
               onClick={() => setRightDrawer(deltaOpen ? null : "delta")}
             >
               <PanelRightIcon data-icon="inline-start" />
-              DS Delta ({pendingProposals.length + blockingIssues.length})
+              {t("review.dsDeltaBtn", { count: pendingProposals.length + blockingIssues.length })}
             </Button>
 
             <Button
@@ -269,7 +267,7 @@ export function ReviewDiffView() {
               variant="ghost"
               disabled={busy}
               onClick={() => void stopReview(false)}
-              title="Stop review session"
+              title={t("review.stopSessionTooltip")}
             >
               <SquareIcon className="size-3" />
             </Button>
@@ -281,7 +279,8 @@ export function ReviewDiffView() {
           <div className="flex min-h-0 flex-col gap-2">
             <div className="flex items-center justify-between px-0.5 text-xs">
               <span className="font-medium text-foreground">
-                V1 · Baseline <span className="font-mono text-muted-foreground">(main)</span>
+                {t("review.v1Label")}{" "}
+                <span className="font-mono text-muted-foreground">(main)</span>
               </span>
               <span className="font-mono tabular-nums text-[11px] text-muted-foreground">
                 :{reviewSession.v1Port}
@@ -291,7 +290,7 @@ export function ReviewDiffView() {
               <PreviewFrame
                 ref={v1Ref}
                 src={v1Url}
-                title="V1 Baseline Preview"
+                title={t("review.v1Title")}
                 className="h-full w-full border-0"
                 onReady={() => setV1Ready(true)}
                 onScroll={(scrollY) => {
@@ -304,7 +303,7 @@ export function ReviewDiffView() {
           <div className="flex min-h-0 flex-col gap-2">
             <div className="flex items-center justify-between px-0.5 text-xs">
               <span className="font-medium text-foreground">
-                V2 · Draft{" "}
+                {t("review.v2Label")}{" "}
                 <span className="font-mono text-muted-foreground">({activeDraftId})</span>
               </span>
               <span className="font-mono tabular-nums text-[11px] text-muted-foreground">
@@ -315,7 +314,7 @@ export function ReviewDiffView() {
               <PreviewFrame
                 ref={v2Ref}
                 src={v2Url}
-                title="V2 Draft Preview"
+                title={t("review.v2Title")}
                 className="h-full w-full border-0"
                 onReady={() => setV2Ready(true)}
                 onScroll={(scrollY) => {
@@ -332,15 +331,24 @@ export function ReviewDiffView() {
               <span className="h-4 w-px bg-white/15" />
               <span className="tabular-nums text-xs text-white/75">
                 {blockingIssues.length > 0
-                  ? `${blockingIssues.length} blocking issue${blockingIssues.length > 1 ? "s" : ""}`
-                  : `${selectedCount}/${pendingProposals.length} proposals selected`}
+                  ? t("review.blockingIssuesDock", {
+                      count: blockingIssues.length,
+                      unit:
+                        blockingIssues.length === 1
+                          ? t("review.issueSingular")
+                          : t("review.issuePlural"),
+                    })
+                  : t("review.proposalsSelectedDock", {
+                      selected: selectedCount,
+                      total: pendingProposals.length,
+                    })}
               </span>
               <button
                 type="button"
                 onClick={() => setRightDrawer(deltaOpen ? null : "delta")}
                 className="h-7 rounded-md px-2 text-xs text-white/80 hover:bg-white/10 hover:text-white"
               >
-                {deltaOpen ? "Hide Delta" : "Inspect Delta"}
+                {deltaOpen ? t("review.hideDelta") : t("review.inspectDelta")}
               </button>
               <Button
                 size="xs"
@@ -348,7 +356,7 @@ export function ReviewDiffView() {
                 onClick={() => void handleMergeAndPromote()}
               >
                 <CheckIcon data-icon="inline-start" />
-                Merge &amp; Promote
+                {t("review.mergeAndPromote")}
               </Button>
             </div>
           </div>
@@ -359,7 +367,7 @@ export function ReviewDiffView() {
       {deltaOpen && (
         <aside className="flex w-96 shrink-0 flex-col border-l bg-card">
           <div className="flex h-11 shrink-0 items-center justify-between border-b px-4">
-            <span className="text-xs font-semibold">DS Delta &amp; Governance</span>
+            <span className="text-xs font-semibold">{t("review.drawerTitle")}</span>
             <button
               type="button"
               onClick={() => setRightDrawer(null)}
@@ -373,7 +381,9 @@ export function ReviewDiffView() {
             <div className="flex flex-col gap-5 p-4 text-xs">
               {/* Reused Assets */}
               <div>
-                <div className="mb-2 font-medium text-muted-foreground">Reused assets</div>
+                <div className="mb-2 font-medium text-muted-foreground">
+                  {t("review.reusedAssets")}
+                </div>
                 <div className="flex flex-wrap gap-1.5">
                   {(auditReport?.dsDelta.reusedComponents ?? []).map((id) => (
                     <span
@@ -393,7 +403,7 @@ export function ReviewDiffView() {
                   ))}
                   {(auditReport?.dsDelta.reusedComponents.length ?? 0) === 0 &&
                     (auditReport?.dsDelta.reusedPatterns.length ?? 0) === 0 && (
-                      <span className="text-muted-foreground">No reused assets detected yet.</span>
+                      <span className="text-muted-foreground">{t("review.noReusedAssets")}</span>
                     )}
                 </div>
               </div>
@@ -402,12 +412,12 @@ export function ReviewDiffView() {
               <div>
                 <div className="mb-2 flex items-center justify-between">
                   <span className="font-medium text-muted-foreground">
-                    Audit findings ({blockingIssues.length})
+                    {t("review.auditFindings", { count: blockingIssues.length })}
                   </span>
                 </div>
                 {blockingIssues.length === 0 ? (
                   <div className="flex items-center gap-1.5 rounded-lg border bg-muted/30 px-3 py-2 text-live">
-                    <CheckCircle2Icon className="size-3.5" /> Zero blocking issues
+                    <CheckCircle2Icon className="size-3.5" /> {t("review.zeroBlocking")}
                   </div>
                 ) : (
                   <div className="flex flex-col gap-2">
@@ -431,7 +441,7 @@ export function ReviewDiffView() {
                             <Input
                               value={exceptionReason}
                               onChange={(e) => setExceptionReason(e.target.value)}
-                              placeholder="Reason for controlled exception…"
+                              placeholder={t("review.exceptionPlaceholder")}
                               className="h-7 bg-card text-xs"
                             />
                             <div className="flex justify-end gap-1">
@@ -440,7 +450,7 @@ export function ReviewDiffView() {
                                 variant="ghost"
                                 onClick={() => setExceptionTargetId(null)}
                               >
-                                Cancel
+                                {t("common.cancel")}
                               </Button>
                               <Button
                                 size="xs"
@@ -463,7 +473,7 @@ export function ReviewDiffView() {
                                   setExceptionReason("");
                                 }}
                               >
-                                Record exception
+                                {t("review.recordException")}
                               </Button>
                             </div>
                           </div>
@@ -474,7 +484,7 @@ export function ReviewDiffView() {
                               variant="outline"
                               onClick={() => setExceptionTargetId(issue.id)}
                             >
-                              Record controlled exception
+                              {t("review.recordControlledException")}
                             </Button>
                           </div>
                         )}
@@ -488,7 +498,7 @@ export function ReviewDiffView() {
               <div>
                 <div className="mb-2 flex items-center justify-between">
                   <span className="font-medium text-muted-foreground">
-                    Pending proposals ({pendingProposals.length})
+                    {t("review.pendingProposals", { count: pendingProposals.length })}
                   </span>
                   <Select
                     value={releaseBump}
@@ -508,7 +518,7 @@ export function ReviewDiffView() {
                 </div>
 
                 {pendingProposals.length === 0 ? (
-                  <p className="text-muted-foreground">No pending proposals on this Draft.</p>
+                  <p className="text-muted-foreground">{t("review.noPendingProposals")}</p>
                 ) : (
                   <div className="flex flex-col divide-y rounded-xl border">
                     {pendingProposals.map((proposal) => {
@@ -551,9 +561,11 @@ export function ReviewDiffView() {
                             </SelectTrigger>
                             <SelectContent>
                               <SelectGroup>
-                                <SelectItem value="project">Promote to Project scope</SelectItem>
+                                <SelectItem value="project">
+                                  {t("review.promoteToProject")}
+                                </SelectItem>
                                 <SelectItem value="design-system">
-                                  Promote upstream to DesignSystem
+                                  {t("review.promoteToDs")}
                                 </SelectItem>
                               </SelectGroup>
                             </SelectContent>
