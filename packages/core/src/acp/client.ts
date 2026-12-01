@@ -12,6 +12,12 @@ import type { CapturedScreenshot } from "../runtime/viewport-capture.js";
 import type { DesignComment } from "../workbench/comments-service.js";
 import type { SelectedElementAnchor } from "../workbench/source-resolver.js";
 import { AgentAdapterRegistry, type AgentAdapterSpec, buildAugmentedChildEnv } from "./adapters.js";
+import {
+  extractExplicitSlashSkills,
+  materializeProviderSkills,
+  resolveProviderSkillsDir,
+  type SkillMaterializeItem,
+} from "./skill-injector.js";
 
 export interface McpLaunchSpec {
   name: string;
@@ -135,6 +141,7 @@ export interface AcpSessionManagerOptions {
   draftService?: DraftService;
   adapterRegistry?: AgentAdapterRegistry;
   defaultMcpServer?: McpLaunchSpec;
+  resolveSkills?: (skillIds?: string[]) => Promise<SkillMaterializeItem[]>;
 }
 
 function makeDraftKey(projectId: string, draftId: string): string {
@@ -222,7 +229,15 @@ export function buildContextualPrompt(
   }
 
   if (context.skillHints && context.skillHints.length > 0) {
-    sections.push("Active Palladio Skills:");
+    const validIds = context.skillHints.map((s) => s.id);
+    const explicitlySelected = extractExplicitSlashSkills(userText, validIds);
+    if (explicitlySelected.length > 0) {
+      sections.push("Explicitly selected skills (MUST read and follow their SKILL.md):");
+      for (const skillId of explicitlySelected) {
+        sections.push(`- ${skillId}`);
+      }
+    }
+    sections.push("Materialized Palladio Skills (available in workspace native skills directory):");
     for (const skill of context.skillHints) {
       sections.push(`- ${skill.id}${skill.summary ? `: ${skill.summary}` : ""}`);
     }
@@ -388,14 +403,18 @@ function normalizeConfigOptions(
 export class AcpSessionManager {
   readonly draftService: DraftService;
   readonly adapterRegistry: AgentAdapterRegistry;
+  private readonly homeDir?: string;
   private readonly defaultMcpServer?: McpLaunchSpec;
+  private readonly resolveSkills?: (skillIds?: string[]) => Promise<SkillMaterializeItem[]>;
   private readonly sessions = new Map<string, ManagedSessionState>();
   private readonly listeners = new Set<(event: AcpSessionEvent) => void>();
 
   constructor(options: AcpSessionManagerOptions = {}) {
+    this.homeDir = options.homeDir;
     this.draftService = options.draftService ?? new DraftService({ homeDir: options.homeDir });
     this.adapterRegistry = options.adapterRegistry ?? new AgentAdapterRegistry();
     this.defaultMcpServer = options.defaultMcpServer;
+    this.resolveSkills = options.resolveSkills;
   }
 
   onEvent(listener: (event: AcpSessionEvent) => void): () => void {
@@ -452,6 +471,30 @@ export class AcpSessionManager {
     return state ? this.toSnapshot(state) : null;
   }
 
+  async syncSkills(input: {
+    projectId: string;
+    draftId: string;
+    adapterId: string;
+    skillIds?: string[];
+  }): Promise<{ skillsDir: string; count: number }> {
+    const draft = await this.draftService.requireActiveDraft(input.projectId, input.draftId);
+    if (!this.resolveSkills) {
+      return { skillsDir: resolveProviderSkillsDir(draft.worktreePath, input.adapterId), count: 0 };
+    }
+    const skills = await this.resolveSkills(input.skillIds);
+    const codexHomeDir =
+      input.adapterId === "codex" && this.homeDir
+        ? path.join(this.homeDir, "runtime", "codex-home", `${input.projectId}--${input.draftId}`)
+        : undefined;
+    const result = await materializeProviderSkills({
+      workDir: draft.worktreePath,
+      adapterId: input.adapterId,
+      skills,
+      codexHomeDir,
+    });
+    return { skillsDir: result.skillsDir, count: result.writtenSkills.length };
+  }
+
   /**
    * Ensure a 1:1 ACP session exists for (projectId, draftId) bound to its isolated Draft worktree.
    */
@@ -459,11 +502,29 @@ export class AcpSessionManager {
     projectId: string;
     draftId: string;
     adapterId: string;
+    skillIds?: string[];
     mcpServer?: McpLaunchSpec;
   }): Promise<AcpDraftSessionSnapshot> {
     const draft = await this.draftService.requireActiveDraft(input.projectId, input.draftId);
     const draftKey = makeDraftKey(input.projectId, input.draftId);
     const existing = this.sessions.get(draftKey);
+
+    let skillEnv: Record<string, string> = {};
+    if (this.resolveSkills) {
+      const skills = await this.resolveSkills(input.skillIds);
+      const codexHomeDir =
+        input.adapterId === "codex" && this.homeDir
+          ? path.join(this.homeDir, "runtime", "codex-home", `${input.projectId}--${input.draftId}`)
+          : undefined;
+      const mat = await materializeProviderSkills({
+        workDir: draft.worktreePath,
+        adapterId: input.adapterId,
+        skills,
+        codexHomeDir,
+      });
+      skillEnv = mat.extraEnv;
+    }
+
     if (
       existing &&
       existing.adapterId === input.adapterId &&
@@ -499,7 +560,7 @@ export class AcpSessionManager {
     const child = spawn(executable, spawnArgs, {
       cwd: draft.worktreePath,
       stdio: ["pipe", "pipe", "pipe"],
-      env: buildAugmentedChildEnv(adapter.env, [path.dirname(executable)]),
+      env: buildAugmentedChildEnv({ ...adapter.env, ...skillEnv }, [path.dirname(executable)]),
     });
 
     const procState: {

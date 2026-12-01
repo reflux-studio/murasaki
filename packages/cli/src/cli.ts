@@ -4,13 +4,13 @@ import {
   AuditService,
   capturePreviewRoute,
   DesignSystemService,
-  DevServerManager,
   DraftService,
   exportDtcgTokens,
   GovernanceProposalKindSchema,
   GovernanceProposalScopeSchema,
   GovernanceService,
   PalladioError,
+  PreviewRuntimeManager,
   ProjectService,
   type ReleaseBump,
   type TokenExportFormat,
@@ -29,7 +29,7 @@ interface CoreContext {
   draft: DraftService;
   audit: AuditService;
   governance: GovernanceService;
-  preview: DevServerManager;
+  preview: PreviewRuntimeManager;
 }
 
 function createCoreContext(opts: GlobalOptions): CoreContext {
@@ -47,8 +47,9 @@ function createCoreContext(opts: GlobalOptions): CoreContext {
     projectService: project,
     draftService: draft,
   });
-  const preview = new DevServerManager({
+  const preview = new PreviewRuntimeManager({
     homeDir: opts.home,
+    designSystemService: ds,
     projectService: project,
     draftService: draft,
   });
@@ -311,7 +312,7 @@ function registerProjectCommands(program: Command): void {
         id: string,
         cmdOpts: {
           name: string;
-          ds: string;
+          ds?: string;
           dsVersion?: string;
           description?: string;
         },
@@ -322,13 +323,15 @@ function registerProjectCommands(program: Command): void {
           id,
           name: cmdOpts.name,
           description: cmdOpts.description,
-          designSystemId: cmdOpts.ds,
+          ...(cmdOpts.ds ? { designSystemId: cmdOpts.ds } : {}),
           designSystemVersion: cmdOpts.dsVersion,
         });
+        const dsLabel =
+          summary.designSystems.map((r) => `${r.id}@${r.version}`).join(", ") || "standalone";
         printOutput(
           globals,
           { ok: true, project: summary },
-          `Initialized Project "${summary.id}" (${summary.designSystem.id}@${summary.designSystem.version}) at ${summary.sandboxPath}`,
+          `Initialized Project "${summary.id}" (${dsLabel}) at ${summary.sandboxPath}`,
         );
       },
     );
@@ -343,10 +346,11 @@ function registerProjectCommands(program: Command): void {
         projects.length === 0
           ? "No Projects registered."
           : projects
-              .map(
-                (p) =>
-                  `${p.id}\t${p.designSystem.id}@${p.designSystem.version}\t${p.runtime}\t${p.sandboxPath}`,
-              )
+              .map((p) => {
+                const dsLabel =
+                  p.designSystems.map((r) => `${r.id}@${r.version}`).join(",") || "standalone";
+                return `${p.id}\t${dsLabel}\t${p.runtime}\t${p.sandboxPath}`;
+              })
               .join("\n");
       printOutput(globals, { ok: true, projects }, human);
     });
@@ -361,8 +365,40 @@ function registerProjectCommands(program: Command): void {
       const ctx = createCoreContext(globals);
       const target = await ctx.draft.resolveTargetDir(id, cmdOpts.draft);
       const inspection = await ctx.project.inspect(id, target.dir);
-      const human = `Project ${inspection.manifest.id} (${inspection.manifest.designSystem.id}@${inspection.manifest.designSystem.version}) - ${inspection.pages.length} page(s)`;
+      const dsLabel =
+        inspection.resolvedDesignSystem.upstreams.map((u) => `${u.id}@${u.version}`).join(", ") ||
+        "local";
+      const human = `Project ${inspection.manifest.id} (${dsLabel}) - ${inspection.pages.length} page(s)`;
       printOutput(globals, { ok: true, ...inspection }, human);
+    });
+
+  project
+    .command("bind-ds")
+    .description("Bind an external DesignSystem package reference to a Project (zero copy)")
+    .argument("<id>", "Project id")
+    .argument("<dsId>", "DesignSystem id")
+    .option("--version <semver>", "Pinned SemVer version (defaults to latest release)")
+    .action(async (id: string, dsId: string, cmdOpts: { version?: string }, cmd: Command) => {
+      const globals = cmd.optsWithGlobals<GlobalOptions>();
+      const res = await createCoreContext(globals).project.bindDesignSystem(
+        id,
+        dsId,
+        cmdOpts.version,
+      );
+      const list = res.designSystems.map((r) => `${r.id}@${r.version}`).join(", ");
+      printOutput(globals, { ok: true, ...res }, `Project ${id} design systems: ${list}`);
+    });
+
+  project
+    .command("unbind-ds")
+    .description("Remove an external DesignSystem package reference from a Project")
+    .argument("<id>", "Project id")
+    .argument("<dsId>", "DesignSystem id")
+    .action(async (id: string, dsId: string, _cmdOpts: unknown, cmd: Command) => {
+      const globals = cmd.optsWithGlobals<GlobalOptions>();
+      const res = await createCoreContext(globals).project.unbindDesignSystem(id, dsId);
+      const list = res.designSystems.map((r) => `${r.id}@${r.version}`).join(", ") || "standalone";
+      printOutput(globals, { ok: true, ...res }, `Project ${id} design systems: ${list}`);
     });
 
   project
@@ -727,11 +763,11 @@ function registerGovernanceCommands(program: Command): void {
 function registerPreviewCommands(program: Command): void {
   const preview = program
     .command("preview")
-    .description("Manually start/stop isolated Vite dev servers and capture multi-viewport views");
+    .description("Manage Native ESM preview servers and capture multi-viewport views");
 
   preview
     .command("start")
-    .description("Start a Vite preview dev server on a dynamic free port for a Project or Draft")
+    .description("Start a Native ESM preview server on a free port for a Project or Draft")
     .argument("<projectId>", "Project id")
     .option("--draft <draftId>", "Draft id")
     .action(async (projectId: string, cmdOpts: { draft?: string }, cmd: Command) => {
@@ -749,7 +785,7 @@ function registerPreviewCommands(program: Command): void {
 
   preview
     .command("stop")
-    .description("Stop a running preview dev server (or all running servers)")
+    .description("Stop a running preview server (or all running servers)")
     .argument("[projectId]", "Project id")
     .option("--draft <draftId>", "Draft id")
     .option("--all", "Stop all running preview servers", false)
@@ -766,7 +802,7 @@ function registerPreviewCommands(program: Command): void {
           printOutput(
             globals,
             { ok: true, ...res },
-            `Stopped ${res.stoppedKeys.length} preview server(s)`,
+            `Stopped ${res.stoppedCount} preview server(s)`,
           );
           return;
         }

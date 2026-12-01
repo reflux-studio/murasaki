@@ -136,13 +136,11 @@ export class DesignSystemEditorService {
       throw error;
     }
 
+    const entryRelFile = component.entry?.file ?? `code/react/${toPascalName(component.id)}.tsx`;
     if (input.tsxSource !== undefined) {
-      const dsSourceDir = path.join(inspected.sandboxPath, "code", "react");
-      await mkdir(dsSourceDir, { recursive: true });
-      await writeFileAtomic(
-        path.join(dsSourceDir, `${toPascalName(component.id)}.tsx`),
-        input.tsxSource,
-      );
+      const targetDsFile = path.join(inspected.sandboxPath, entryRelFile);
+      await mkdir(path.dirname(targetDsFile), { recursive: true });
+      await writeFileAtomic(targetDsFile, input.tsxSource);
     }
 
     const syncedProjects: SyncedProjectTarget[] = [];
@@ -152,7 +150,7 @@ export class DesignSystemEditorService {
       const targetFilter = input.targetProjectIds ? new Set(input.targetProjectIds) : null;
 
       for (const project of projects) {
-        if (project.designSystem.id !== input.designSystemId) {
+        if (!project.designSystems.some((ref) => ref.id === input.designSystemId)) {
           continue;
         }
         if (targetFilter && !targetFilter.has(project.id)) {
@@ -179,10 +177,17 @@ export class DesignSystemEditorService {
             exportDtcgTokens(latestDs.tokens, "css"),
           );
           if (input.tsxSource !== undefined) {
-            await writeFileAtomic(
-              path.join(targetDir, "src", "components", `${toPascalName(component.id)}.tsx`),
-              input.tsxSource,
+            const relInsideComponents = entryRelFile.startsWith("code/react/")
+              ? entryRelFile.slice("code/react/".length)
+              : `${toPascalName(component.id)}.tsx`;
+            const targetProjectFile = path.join(
+              targetDir,
+              "src",
+              "components",
+              relInsideComponents,
             );
+            await mkdir(path.dirname(targetProjectFile), { recursive: true });
+            await writeFileAtomic(targetProjectFile, input.tsxSource);
           }
         }
 

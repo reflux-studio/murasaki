@@ -121,13 +121,13 @@ describe("Ticket 08: Curated Skills, Token/Workspace Export & 10-Page B-End 1-to
       await readFile(path.join(projectOutDir, "HANDOFF.json"), "utf8"),
     ) as {
       project: { pages: string[] };
-      designSystem: { id: string; version: string; components: Array<{ targetMapping: unknown }> };
+      designSystem: { id: string; version: string; components: Array<{ id: string }> };
       acceptedDdrs: Array<{ id: string }>;
     };
     expect(handoff.project.pages).toHaveLength(10);
     expect(handoff.designSystem.id).toBe("b2b-admin-ds");
     expect(handoff.designSystem.version).toBe("0.1.0");
-    expect(handoff.designSystem.components[0]?.targetMapping).toBeDefined();
+    expect(handoff.designSystem.components.length).toBeGreaterThan(0);
     expect(handoff.acceptedDdrs.map((d) => d.id)).toEqual(["ddr-0001", "ddr-0002"]);
   });
 
@@ -188,10 +188,6 @@ describe("Ticket 08: Curated Skills, Token/Workspace Export & 10-Page B-End 1-to
               whenToUse: ["Editing entities with >5 fields while preserving table context."],
               avoid: ["Simple destructive confirmation."],
               instead: [{ scenario: "Destructive confirm", use: "destructive-confirm-modal" }],
-            },
-            targetMapping: {
-              "react-base-ui": { component: "Drawer" },
-              antd: { component: "Drawer" },
             },
           },
         },

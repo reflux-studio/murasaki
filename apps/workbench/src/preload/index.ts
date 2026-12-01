@@ -1,9 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type {
-  AcpSessionEvent,
-  BuildRuntimeEvent,
-  PalladioDesktopApi,
-} from "../shared/ipc-types.js";
+import type { AcpSessionEvent, PalladioDesktopApi } from "../shared/ipc-types.js";
 
 const palladioApi: PalladioDesktopApi = {
   ds: {
@@ -25,6 +21,14 @@ const palladioApi: PalladioDesktopApi = {
     init: (input) => ipcRenderer.invoke("palladio:project:init", input),
     inspect: (id, targetDirOverride) =>
       ipcRenderer.invoke("palladio:project:inspect", id, targetDirOverride),
+    inspectResolvedDs: (id, draftId) =>
+      ipcRenderer.invoke("palladio:project:inspectResolvedDs", id, draftId),
+    exportResolvedTokens: (id, format, draftId) =>
+      ipcRenderer.invoke("palladio:project:exportResolvedTokens", id, format, draftId),
+    bindDesignSystem: (id, designSystemId, version) =>
+      ipcRenderer.invoke("palladio:project:bindDesignSystem", id, designSystemId, version),
+    unbindDesignSystem: (id, designSystemId) =>
+      ipcRenderer.invoke("palladio:project:unbindDesignSystem", id, designSystemId),
     previewUpgrade: (id, targetVersion) =>
       ipcRenderer.invoke("palladio:project:previewUpgrade", id, targetVersion),
     upgradeDesignSystem: (id, targetVersion) =>
@@ -42,27 +46,17 @@ const palladioApi: PalladioDesktopApi = {
   },
   runtime: {
     start: (projectId, draftId) => ipcRenderer.invoke("palladio:runtime:start", projectId, draftId),
+    startDesignSystem: (designSystemId) =>
+      ipcRenderer.invoke("palladio:runtime:startDesignSystem", designSystemId),
     stop: (projectId, draftId) => ipcRenderer.invoke("palladio:runtime:stop", projectId, draftId),
-    rebuild: (projectId, draftId) =>
-      ipcRenderer.invoke("palladio:runtime:rebuild", projectId, draftId),
     status: () => ipcRenderer.invoke("palladio:runtime:status"),
-    readLogs: (keyOrProject) => ipcRenderer.invoke("palladio:runtime:readLogs", keyOrProject),
     captureRoute: (input) => ipcRenderer.invoke("palladio:runtime:captureRoute", input),
-    onBuildEvent: (listener) => {
-      const wrapped = (_event: Electron.IpcRendererEvent, payload: BuildRuntimeEvent) => {
-        listener(payload);
-      };
-      ipcRenderer.on("palladio:runtime-build-event", wrapped);
-      return () => {
-        ipcRenderer.removeListener("palladio:runtime-build-event", wrapped);
-      };
-    },
   },
   canvas: {
     load: (projectId, draftId) => ipcRenderer.invoke("palladio:canvas:load", projectId, draftId),
     save: (input) => ipcRenderer.invoke("palladio:canvas:save", input),
-    listScenes: (projectId, draftId) =>
-      ipcRenderer.invoke("palladio:canvas:listScenes", projectId, draftId),
+    listModules: (projectId, draftId) =>
+      ipcRenderer.invoke("palladio:canvas:listModules", projectId, draftId),
     loadFlows: (projectId, draftId) =>
       ipcRenderer.invoke("palladio:canvas:loadFlows", projectId, draftId),
     getInspectorOverlayScript: (selectionEnabled) =>
@@ -105,6 +99,7 @@ const palladioApi: PalladioDesktopApi = {
     promote: (projectId, input) => ipcRenderer.invoke("palladio:audit:promote", projectId, input),
   },
   review: {
+    listRefs: (projectId) => ipcRenderer.invoke("palladio:review:listRefs", projectId),
     startSession: (input) => ipcRenderer.invoke("palladio:review:startSession", input),
     stopSession: (input) => ipcRenderer.invoke("palladio:review:stopSession", input),
     computeDomDiff: (v1Nodes, v2Nodes) =>
@@ -116,6 +111,7 @@ const palladioApi: PalladioDesktopApi = {
     registerAdapter: (spec) => ipcRenderer.invoke("palladio:acp:registerAdapter", spec),
     removeAdapter: (id) => ipcRenderer.invoke("palladio:acp:removeAdapter", id),
     ensureSession: (input) => ipcRenderer.invoke("palladio:acp:ensureSession", input),
+    syncSkills: (input) => ipcRenderer.invoke("palladio:acp:syncSkills", input),
     getSession: (projectId, draftId) =>
       ipcRenderer.invoke("palladio:acp:getSession", projectId, draftId),
     setConfigOption: (projectId, draftId, configId, value) =>

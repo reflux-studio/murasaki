@@ -83,12 +83,23 @@ export function usePanZoomCanvas(options: { handTool: boolean }) {
       const target = e.target as HTMLElement | null;
       if (
         target &&
-        (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
       ) {
         return;
       }
       if (e.code === "Space") {
+        // Let open menus, select popups, or modal dialogs handle Space normally
+        if (document.querySelector('[role="menu"], [role="listbox"], [role="dialog"]')) {
+          return;
+        }
         e.preventDefault();
+        const activeEl = document.activeElement;
+        if (activeEl instanceof HTMLButtonElement) {
+          activeEl.blur();
+        }
         if (!e.repeat) {
           setSpaceHeld(true);
         }
@@ -100,11 +111,11 @@ export function usePanZoomCanvas(options: { handTool: boolean }) {
       }
     };
     const onBlur = () => setSpaceHeld(false);
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keyup", onKeyUp);
     window.addEventListener("blur", onBlur);
     return () => {
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
@@ -226,7 +237,12 @@ export function usePanZoomCanvas(options: { handTool: boolean }) {
   const onPointerDown = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>) => {
       const target = e.target as HTMLElement | null;
-      if (target?.closest("[data-canvas-chrome]") || target?.closest("[data-frame-interactive]")) {
+      // Ignore synthetic events bubbled from React Portals (DropdownMenu, Select, Dialog, Popover)
+      // whose real DOM nodes live outside the canvas viewport.
+      if (!target || !e.currentTarget.contains(target)) {
+        return;
+      }
+      if (target.closest("[data-canvas-chrome]") || target.closest("[data-frame-interactive]")) {
         return;
       }
       const isMiddle = e.button === 1;

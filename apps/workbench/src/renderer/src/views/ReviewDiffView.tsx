@@ -1,5 +1,6 @@
 import {
   AlertTriangleIcon,
+  ArrowRightIcon,
   CheckCircle2Icon,
   CheckIcon,
   GitCompareIcon,
@@ -10,7 +11,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { PreviewFrame, type PreviewFrameHandle } from "@/components/PreviewFrame";
+import { SandboxRenderer, type SandboxRendererHandle } from "@/components/SandboxRenderer";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -34,11 +35,13 @@ export function ReviewDiffView() {
     selectedProjectId,
     activeDraftId,
     activeRoute,
+    reviewRefs,
     reviewSession,
     auditReport,
     rightDrawer,
     busy,
     setRightDrawer,
+    loadReviewRefs,
     startReview,
     stopReview,
     runBaselineAudit,
@@ -46,14 +49,17 @@ export function ReviewDiffView() {
     completeReviewAndMerge,
   } = useWorkbenchStore();
 
-  const v1Ref = useRef<PreviewFrameHandle | null>(null);
-  const v2Ref = useRef<PreviewFrameHandle | null>(null);
+  const v1Ref = useRef<SandboxRendererHandle | null>(null);
+  const v2Ref = useRef<SandboxRendererHandle | null>(null);
 
   const [v1Ready, setV1Ready] = useState(false);
   const [v2Ready, setV2Ready] = useState(false);
   const [syncScroll, setSyncScroll] = useState(true);
   const [highlightDiff, setHighlightDiff] = useState(true);
   const [domDiff, setDomDiff] = useState<DomDiffResult | null>(null);
+
+  const [selectedBaseRefId, setSelectedBaseRefId] = useState<string>("branch:main");
+  const [selectedTargetRefId, setSelectedTargetRefId] = useState<string>("");
 
   const [exceptionTargetId, setExceptionTargetId] = useState<string | null>(null);
   const [exceptionReason, setExceptionReason] = useState("");
@@ -62,6 +68,33 @@ export function ReviewDiffView() {
     {},
   );
   const [releaseBump, setReleaseBump] = useState<"patch" | "minor" | "major">("minor");
+
+  useEffect(() => {
+    if (selectedProjectId) {
+      void loadReviewRefs();
+    }
+  }, [selectedProjectId, loadReviewRefs]);
+
+  useEffect(() => {
+    if (reviewRefs.length === 0) return;
+    const defaultTarget =
+      activeDraftId && reviewRefs.some((r) => r.id === `draft:${activeDraftId}`)
+        ? `draft:${activeDraftId}`
+        : (reviewRefs.find((r) => r.id === "branch:main")?.id ?? reviewRefs[0]?.id ?? "");
+    const defaultBase =
+      defaultTarget === "branch:main"
+        ? (reviewRefs.find((r) => r.kind === "tag")?.id ??
+          reviewRefs.find((r) => r.kind === "commit" && r.id !== defaultTarget)?.id ??
+          "branch:main")
+        : "branch:main";
+
+    setSelectedTargetRefId((prev) =>
+      prev && reviewRefs.some((r) => r.id === prev) ? prev : defaultTarget,
+    );
+    setSelectedBaseRefId((prev) =>
+      prev && reviewRefs.some((r) => r.id === prev) ? prev : defaultBase,
+    );
+  }, [reviewRefs, activeDraftId]);
 
   const activeSessionId = reviewSession?.sessionId ?? null;
   useEffect(() => {
@@ -120,38 +153,120 @@ export function ReviewDiffView() {
     void computeAndPaintDiff();
   }, [computeAndPaintDiff]);
 
-  if (!selectedProjectId || !activeDraftId) {
+  if (!selectedProjectId) {
     return (
       <div className="canvas-dot-grid flex flex-1 items-center justify-center p-8">
         <div className="flex max-w-sm flex-col items-center gap-2 rounded-xl border bg-card p-6 text-center shadow-xs">
           <GitCompareIcon className="size-6 text-muted-foreground" />
-          <div className="text-sm font-medium">{t("review.noDraftTitle")}</div>
-          <p className="text-xs leading-relaxed text-muted-foreground">{t("review.noDraftDesc")}</p>
+          <div className="text-sm font-medium">{t("review.noProjectTitle")}</div>
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            {t("review.noProjectDesc")}
+          </p>
         </div>
       </div>
     );
   }
 
+  const formatRefItem = (item: { kind: string; label: string; description?: string }) => {
+    const kindPrefix =
+      item.kind === "draft"
+        ? "draft"
+        : item.kind === "tag"
+          ? "tag"
+          : item.kind === "branch"
+            ? "branch"
+            : "commit";
+    return item.description
+      ? `[${kindPrefix}] ${item.label} · ${item.description}`
+      : `[${kindPrefix}] ${item.label}`;
+  };
+
   if (!reviewSession) {
+    const canCompare =
+      Boolean(selectedBaseRefId) &&
+      Boolean(selectedTargetRefId) &&
+      selectedBaseRefId !== selectedTargetRefId;
+
     return (
       <div className="canvas-dot-grid flex flex-1 items-center justify-center p-8">
-        <div className="flex max-w-md flex-col items-center gap-4 rounded-xl border bg-card p-7 text-center shadow-xs">
-          <div className="flex size-10 items-center justify-center rounded-xl bg-muted text-foreground">
-            <GitCompareIcon className="size-5" />
+        <div className="flex w-full max-w-xl flex-col gap-5 rounded-2xl border bg-card p-7 shadow-xs">
+          <div className="flex items-start gap-3.5">
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-muted text-foreground">
+              <GitCompareIcon className="size-5" />
+            </div>
+            <div>
+              <div className="text-sm font-semibold text-foreground">{t("review.cardTitle")}</div>
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                {t("review.compareSetupDesc")}
+              </p>
+            </div>
           </div>
-          <div>
-            <div className="text-sm font-semibold text-foreground">{t("review.cardTitle")}</div>
-            <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-              {t("review.cardDescPre")} <code className="font-mono text-foreground">V1</code>{" "}
-              {t("review.cardDescMid")}{" "}
-              <code className="font-mono text-foreground">{activeDraftId}</code>{" "}
-              {t("review.cardDescPost")}
-            </p>
+
+          <div className="grid grid-cols-1 items-end gap-3 rounded-xl border bg-muted/30 p-4 sm:grid-cols-[1fr_auto_1fr]">
+            <div className="flex min-w-0 flex-col gap-1.5">
+              <span className="text-[11px] font-medium text-muted-foreground">
+                {t("review.baseVersionLabel")}
+              </span>
+              <Select value={selectedBaseRefId} onValueChange={setSelectedBaseRefId}>
+                <SelectTrigger size="sm" className="h-8 w-full bg-card text-xs">
+                  <SelectValue placeholder={t("review.selectRefPlaceholder")} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {reviewRefs.map((r) => (
+                      <SelectItem key={`base-${r.id}`} value={r.id}>
+                        <span className="truncate font-mono text-xs">{formatRefItem(r)}</span>
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="hidden pb-1.5 text-muted-foreground sm:flex">
+              <ArrowRightIcon className="size-4" />
+            </div>
+
+            <div className="flex min-w-0 flex-col gap-1.5">
+              <span className="text-[11px] font-medium text-muted-foreground">
+                {t("review.targetVersionLabel")}
+              </span>
+              <Select value={selectedTargetRefId} onValueChange={setSelectedTargetRefId}>
+                <SelectTrigger size="sm" className="h-8 w-full bg-card text-xs">
+                  <SelectValue placeholder={t("review.selectRefPlaceholder")} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {reviewRefs.map((r) => (
+                      <SelectItem key={`target-${r.id}`} value={r.id}>
+                        <span className="truncate font-mono text-xs">{formatRefItem(r)}</span>
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </div>
           </div>
-          <Button disabled={busy} onClick={() => void startReview()}>
-            <PlayIcon data-icon="inline-start" />
-            {busy ? t("review.launchingBtn") : t("review.startBtn")}
-          </Button>
+
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[11px] text-muted-foreground">
+              {selectedBaseRefId === selectedTargetRefId
+                ? t("review.sameRefHint")
+                : t("review.readyCompareHint")}
+            </span>
+            <Button
+              disabled={busy || !canCompare}
+              onClick={() =>
+                void startReview({
+                  baseRefId: selectedBaseRefId,
+                  targetRefId: selectedTargetRefId,
+                })
+              }
+            >
+              <PlayIcon data-icon="inline-start" />
+              {busy ? t("review.launchingBtn") : t("review.startBtn")}
+            </Button>
+          </div>
         </div>
       </div>
     );
@@ -167,6 +282,8 @@ export function ReviewDiffView() {
   const deltaOpen = rightDrawer === "delta";
 
   const handleMergeAndPromote = async () => {
+    const targetDraft = reviewSession.draftId ?? activeDraftId;
+    if (!targetDraft) return;
     const promotions: PromoteGovernanceInput[] = pendingProposals
       .filter((p) => selectedProposalIds[p.id])
       .map((p) => ({
@@ -177,20 +294,70 @@ export function ReviewDiffView() {
       }));
     await completeReviewAndMerge(
       promotions,
-      t("review.mergeCommitMessage", { draftId: activeDraftId }),
+      t("review.mergeCommitMessage", { draftId: targetDraft }),
     );
   };
 
   return (
     <div className="relative flex min-h-0 flex-1 overflow-hidden">
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Ryugi GroupVerdict-style Single-Row Inline Bar (44px) */}
+        {/* Top Bar with Base <-> Target Ref Switchers + Diff Stats */}
         <div className="flex h-11 shrink-0 items-center justify-between gap-3 border-b bg-card px-4 text-xs">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <span className="rounded-md bg-foreground px-2 py-0.5 font-mono text-[11px] font-medium text-background">
-              {activeDraftId}
+          <div className="flex min-w-0 items-center gap-2">
+            <Select
+              value={reviewSession.baseRefId}
+              onValueChange={(nextBase) => {
+                setSelectedBaseRefId(nextBase);
+                if (nextBase !== reviewSession.targetRefId) {
+                  void startReview({
+                    baseRefId: nextBase,
+                    targetRefId: reviewSession.targetRefId,
+                  });
+                }
+              }}
+            >
+              <SelectTrigger size="sm" className="h-7 max-w-44 font-mono text-[11px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {reviewRefs.map((r) => (
+                    <SelectItem key={`top-base-${r.id}`} value={r.id}>
+                      <span className="truncate font-mono text-xs">{r.label}</span>
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+            <ArrowRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+            <Select
+              value={reviewSession.targetRefId}
+              onValueChange={(nextTarget) => {
+                setSelectedTargetRefId(nextTarget);
+                if (nextTarget !== reviewSession.baseRefId) {
+                  void startReview({
+                    baseRefId: reviewSession.baseRefId,
+                    targetRefId: nextTarget,
+                  });
+                }
+              }}
+            >
+              <SelectTrigger size="sm" className="h-7 max-w-44 font-mono text-[11px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {reviewRefs.map((r) => (
+                    <SelectItem key={`top-target-${r.id}`} value={r.id}>
+                      <span className="truncate font-mono text-xs">{r.label}</span>
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+            <span className="hidden font-mono text-muted-foreground xl:inline">
+              {normalizedRoute}
             </span>
-            <span className="font-mono text-muted-foreground">{normalizedRoute}</span>
             <span className="h-3.5 w-px bg-border" />
             {domDiff ? (
               <span className="flex items-center gap-2 font-mono tabular-nums text-[11px]">
@@ -280,16 +447,14 @@ export function ReviewDiffView() {
             <div className="flex items-center justify-between px-0.5 text-xs">
               <span className="font-medium text-foreground">
                 {t("review.v1Label")}{" "}
-                <span className="font-mono text-muted-foreground">(main)</span>
-              </span>
-              <span className="font-mono tabular-nums text-[11px] text-muted-foreground">
-                :{reviewSession.v1Port}
+                <span className="font-mono text-muted-foreground">({reviewSession.baseLabel})</span>
               </span>
             </div>
             <div className="min-h-0 flex-1 overflow-hidden rounded-lg border bg-white shadow-sm">
-              <PreviewFrame
+              <SandboxRenderer
                 ref={v1Ref}
                 src={v1Url}
+                mode="canvas"
                 title={t("review.v1Title")}
                 className="h-full w-full border-0"
                 onReady={() => setV1Ready(true)}
@@ -304,16 +469,16 @@ export function ReviewDiffView() {
             <div className="flex items-center justify-between px-0.5 text-xs">
               <span className="font-medium text-foreground">
                 {t("review.v2Label")}{" "}
-                <span className="font-mono text-muted-foreground">({activeDraftId})</span>
-              </span>
-              <span className="font-mono tabular-nums text-[11px] text-muted-foreground">
-                :{reviewSession.v2Port}
+                <span className="font-mono text-muted-foreground">
+                  ({reviewSession.targetLabel})
+                </span>
               </span>
             </div>
             <div className="min-h-0 flex-1 overflow-hidden rounded-lg border bg-white shadow-sm">
-              <PreviewFrame
+              <SandboxRenderer
                 ref={v2Ref}
                 src={v2Url}
+                mode="canvas"
                 title={t("review.v2Title")}
                 className="h-full w-full border-0"
                 onReady={() => setV2Ready(true)}
@@ -327,7 +492,7 @@ export function ReviewDiffView() {
           {/* Bottom-Center Dark Decision Dock */}
           <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center px-4">
             <div className="pointer-events-auto flex h-11 items-center gap-3 rounded-xl bg-dock px-4 text-[13px] text-dock-foreground shadow-xl">
-              <span className="font-mono text-xs">{activeDraftId}</span>
+              <span className="font-mono text-xs">{reviewSession.targetLabel}</span>
               <span className="h-4 w-px bg-white/15" />
               <span className="tabular-nums text-xs text-white/75">
                 {blockingIssues.length > 0
@@ -350,14 +515,16 @@ export function ReviewDiffView() {
               >
                 {deltaOpen ? t("review.hideDelta") : t("review.inspectDelta")}
               </button>
-              <Button
-                size="xs"
-                disabled={busy || blockingIssues.length > 0}
-                onClick={() => void handleMergeAndPromote()}
-              >
-                <CheckIcon data-icon="inline-start" />
-                {t("review.mergeAndPromote")}
-              </Button>
+              {reviewSession.canMergeDraft && reviewSession.draftId && (
+                <Button
+                  size="xs"
+                  disabled={busy || blockingIssues.length > 0}
+                  onClick={() => void handleMergeAndPromote()}
+                >
+                  <CheckIcon data-icon="inline-start" />
+                  {t("review.mergeAndPromote")}
+                </Button>
+              )}
             </div>
           </div>
         </div>
@@ -457,7 +624,7 @@ export function ReviewDiffView() {
                                 disabled={!exceptionReason.trim()}
                                 onClick={async () => {
                                   await recordException({
-                                    draftId: activeDraftId,
+                                    draftId: reviewSession.draftId ?? undefined,
                                     page: issue.file,
                                     element: issue.element,
                                     targetRule: issue.targetRule,

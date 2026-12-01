@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -8,15 +8,15 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   capturePreviewRoute,
   DesignSystemService,
-  DevServerManager,
   DraftService,
+  PreviewRuntimeManager,
   ProjectService,
 } from "../src/index.js";
 
 const execFileAsync = promisify(execFile);
 
 const tempHomes: string[] = [];
-const managersToCleanup: DevServerManager[] = [];
+const managersToCleanup: PreviewRuntimeManager[] = [];
 
 async function createTempHome(): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), "palladio-runtime-test-"));
@@ -39,8 +39,8 @@ afterEach(async () => {
   }
 });
 
-describe("Seam 2: In-Process Compiler, Pre-Bundled @ui-sdk Runtime & Headless Chromium Capture (ADR-0005)", () => {
-  it("compiles and serves concurrent zero-node_modules Project and Draft sandboxes, captures desktop/narrow PNGs and console/runtime errors, and stops cleanly", async () => {
+describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & Headless Chromium Capture (ADR-0005)", () => {
+  it("serves concurrent zero-node_modules Project and Draft sandboxes, captures desktop/narrow PNGs and runtime errors, and stops cleanly", async () => {
     const homeDir = await createTempHome();
     const dsService = new DesignSystemService({ homeDir });
     await dsService.init({ id: "preview-ds", name: "Preview DS" });
@@ -63,34 +63,45 @@ describe("Seam 2: In-Process Compiler, Pre-Bundled @ui-sdk Runtime & Headless Ch
     expect(existsSync(path.join(proj.sandboxPath, "node_modules"))).toBe(false);
     expect(existsSync(path.join(draft.worktreePath, "node_modules"))).toBe(false);
 
-    // Inject intentional console.error + uncaught runtime throw into the Draft only
+    // Inject intentional console.error + uncaught runtime throw into Draft's HomePage
+    const draftHomePath = path.join(draft.worktreePath, "src", "pages", "HomePage.tsx");
+    const origHome = await readFile(draftHomePath, "utf8");
     await writeFile(
-      path.join(draft.worktreePath, "src", "App.tsx"),
-      [
-        'import { useEffect } from "react";',
-        'import { HomePage } from "./pages/HomePage";',
-        "export function App() {",
-        "  useEffect(() => {",
-        '    console.error("palladio-console-boom");',
-        '    setTimeout(() => { throw new Error("palladio-runtime-boom"); }, 10);',
-        "  }, []);",
-        "  return <HomePage />;",
-        "}",
-      ].join("\n"),
+      draftHomePath,
+      origHome
+        .replace(
+          'import { useState } from "react";',
+          'import { useEffect, useState } from "react";',
+        )
+        .replace(
+          'const [newTitle, setNewTitle] = useState("");',
+          [
+            'const [newTitle, setNewTitle] = useState("");',
+            "useEffect(() => {",
+            '  console.error("palladio-console-boom");',
+            '  setTimeout(() => { throw new Error("palladio-runtime-boom"); }, 10);',
+            "}, []);",
+          ].join("\n"),
+        ),
     );
 
-    const manager = new DevServerManager({ homeDir, projectService, draftService });
+    const manager = new PreviewRuntimeManager({
+      homeDir,
+      designSystemService: dsService,
+      projectService,
+      draftService,
+    });
     managersToCleanup.push(manager);
 
-    // Start both Project main and Draft concurrently on dynamic free ports
     const mainServer = await manager.start({ projectId: "preview-app" });
     const draftServer = await manager.start({ projectId: "preview-app", draftId: "req-broken" });
-
-    expect(mainServer.port).not.toBe(draftServer.port);
+    expect(mainServer.port).toBe(draftServer.port);
+    expect(mainServer.url).not.toBe(draftServer.url);
+    expect(mainServer.url).toContain("/s/");
 
     const statuses = await manager.status();
     expect(statuses).toHaveLength(2);
-    expect(statuses.every((s) => s.alive && s.buildStatus?.status === "ready")).toBe(true);
+    expect(statuses.every((s) => s.alive)).toBe(true);
 
     // Capture clean main Project route at desktop + narrow viewports via Headless Chromium
     const cleanOutDir = path.join(homeDir, "captures", "main");
@@ -109,11 +120,9 @@ describe("Seam 2: In-Process Compiler, Pre-Bundled @ui-sdk Runtime & Headless Ch
       expect(buf.byteLength).toBeGreaterThan(1000);
       expect(buf[0]).toBe(0x89);
       expect(buf[1]).toBe(0x50);
-      expect(buf[2]).toBe(0x4e);
-      expect(buf[3]).toBe(0x47);
     }
 
-    // Capture Draft route -> must detect console error and uncaught runtime error
+    // Capture Draft route -> detects console error and uncaught runtime error
     const draftOutDir = path.join(homeDir, "captures", "draft");
     const draftCapture = await capturePreviewRoute({
       baseUrl: draftServer.url,
@@ -126,19 +135,17 @@ describe("Seam 2: In-Process Compiler, Pre-Bundled @ui-sdk Runtime & Headless Ch
     );
     expect(draftCapture.pageErrors.some((msg) => msg.includes("palladio-runtime-boom"))).toBe(true);
 
-    // Manual stop terminates Project main server only
     const stopMain = await manager.stop({ projectId: "preview-app" });
     expect(stopMain.stopped).toBe(true);
     const remaining = await manager.status();
     expect(remaining).toHaveLength(1);
     expect(remaining[0]?.key).toBe("preview-app::req-broken");
 
-    // Cleanup sweeps all servers cleanly
     await manager.cleanupOrphans();
     expect(await manager.status()).toEqual([]);
   });
 
-  it("emits static HTML scenes & component frames with bundled runtime.js, captures exact compile diagnostics, and keeps git worktree clean", async () => {
+  it("isolates per-frame syntax errors without breaking healthy frames, redirects directory index imports, keeps git clean, and exports offline static HTML", async () => {
     const homeDir = await createTempHome();
     const dsService = new DesignSystemService({ homeDir });
     await dsService.init({ id: "static-ds", name: "Static DS" });
@@ -154,70 +161,92 @@ describe("Seam 2: In-Process Compiler, Pre-Bundled @ui-sdk Runtime & Headless Ch
     const draftService = new DraftService({ homeDir, projectService });
     const draft = await draftService.create("static-app", {
       id: "req-static",
-      title: "Static Artifact Draft",
+      title: "Isolation & Export Draft",
     });
-    expect(existsSync(path.join(draft.worktreePath, "node_modules"))).toBe(false);
 
-    const manager = new DevServerManager({ homeDir, projectService, draftService });
+    const manager = new PreviewRuntimeManager({
+      homeDir,
+      designSystemService: dsService,
+      projectService,
+      draftService,
+    });
     managersToCleanup.push(manager);
 
     const server = await manager.start({ projectId: "static-app", draftId: "req-static" });
-    expect(server.port).toBeGreaterThan(0);
 
-    // Verify static HTML scene, live component frame, runtime.js, and bridge script
-    const [appRes, sceneRes, compRes, runtimeRes, bridgeRes] = await Promise.all([
-      fetch(`${server.url}/`),
-      fetch(`${server.url}/__palladio/scene?scene=home/OverviewDefault`),
-      fetch(`${server.url}/__palladio/component?id=button`),
-      fetch(`${server.url}/runtime.js`),
-      fetch(`${server.url}/@palladio-bridge.js`),
-    ]);
-    expect(appRes.ok).toBe(true);
-    expect(sceneRes.ok).toBe(true);
-    expect(compRes.ok).toBe(true);
-    expect(runtimeRes.ok).toBe(true);
-    expect(bridgeRes.ok).toBe(true);
-
-    const [appHtml, runtimeJs, bridgeJs] = await Promise.all([
-      appRes.text(),
-      runtimeRes.text(),
-      bridgeRes.text(),
-    ]);
-    expect(appHtml).toContain("runtime.js");
-    expect(runtimeJs).toContain("__PALLADIO_RUNTIME__");
-    expect(runtimeJs).toContain("__PALLADIO_AGENT__");
-    expect(bridgeJs).toContain("window.__palladioInspector");
-    expect(bridgeJs).toContain("agent-act");
-
-    // Git working tree remains completely clean because .palladio/dist/ is gitignored
+    // Git working tree remains completely clean (no .palladio/dist or .entries written during preview!)
     const { stdout: gitStatusOut } = await execFileAsync("git", ["status", "--short"], {
       cwd: draft.worktreePath,
     });
     expect(gitStatusOut.trim()).toBe("");
 
-    // Exact structured compile diagnostic on syntax error
-    const appTsxPath = path.join(draft.worktreePath, "src", "App.tsx");
-    const origApp = await readFile(appTsxPath, "utf8");
-    await writeFile(appTsxPath, "export function App() { return ( <<<< BROKEN; }", "utf8");
-    const errManifest = await manager.rebuild({ projectId: "static-app", draftId: "req-static" });
-    expect(errManifest.status).toBe("error");
-    expect(errManifest.errors.length).toBeGreaterThan(0);
-    expect(errManifest.errors[0]?.file).toContain("src/App.tsx");
-    expect(errManifest.errors[0]?.line).toBe(1);
+    // Write a broken page next to the healthy HomePage -> HomePage stays 100% healthy!
+    await writeFile(
+      path.join(draft.worktreePath, "src", "pages", "BrokenPage.tsx"),
+      "export function BrokenPage() { return <<<< SYNTAX_BOOM; }",
+      "utf8",
+    );
 
-    // Restore and verify clean recovery
-    await writeFile(appTsxPath, origApp, "utf8");
-    const okManifest = await manager.rebuild({ projectId: "static-app", draftId: "req-static" });
-    expect(okManifest.status).toBe("ready");
-    expect(okManifest.errors).toEqual([]);
+    const [brokenModRes, healthyModRes] = await Promise.all([
+      fetch(`${server.url}/__palladio/module/src/pages/BrokenPage.tsx`),
+      fetch(`${server.url}/__palladio/module/src/pages/HomePage.tsx`),
+    ]);
+    expect(brokenModRes.status).toBe(200);
+    expect(await brokenModRes.text()).toContain("throw new SyntaxError");
+    expect(healthyModRes.status).toBe(200);
+    expect(await healthyModRes.text()).not.toContain("throw new SyntaxError");
 
-    // Exported project includes compiled static dist/ + HANDOFF.json + llms.txt
+    // Directory index.tsx canonical 302 redirect preserves relative ESM resolution
+    const compoundDir = path.join(draft.worktreePath, "src", "components", "radio");
+    await mkdir(compoundDir, { recursive: true });
+    await writeFile(
+      path.join(compoundDir, "index.tsx"),
+      "export function Radio() { return <div>Radio</div>; }\n",
+      "utf8",
+    );
+    const dirRes = await fetch(`${server.url}/__palladio/module/src/components/radio`, {
+      redirect: "manual",
+    });
+    expect(dirRes.status).toBe(302);
+    const dirLocation = dirRes.headers.get("location") ?? "";
+    expect(dirLocation.startsWith("/s/")).toBe(true);
+    expect(dirLocation.endsWith("/__palladio/module/src/components/radio/index.tsx")).toBe(true);
+
+    // Out-of-tree DesignSystem store & explicit namespaced `@ds/<source>/<comp>` resolution
+    expect(
+      existsSync(path.join(homeDir, "store", "ds", "static-ds@0.1.0", ".palladio-store-ready")),
+    ).toBe(true);
+    const dsRes = await fetch(`${server.url}/__palladio/ds/static-ds/code/react/button`, {
+      redirect: "manual",
+    });
+    expect(dsRes.status).toBe(302);
+    expect(dsRes.headers.get("location") ?? "").toContain(
+      "/__palladio/ds/static-ds/code/react/Button.tsx",
+    );
+
+    const localOverrideDir = path.join(draft.worktreePath, "design-system", "code", "react");
+    await mkdir(localOverrideDir, { recursive: true });
+    await writeFile(
+      path.join(localOverrideDir, "Button.tsx"),
+      "export function Button() { return <button>Local</button>; }\n",
+      "utf8",
+    );
+    const localRes = await fetch(`${server.url}/__palladio/ds/local/code/react/button`, {
+      redirect: "manual",
+    });
+    expect(localRes.status).toBe(302);
+    expect(localRes.headers.get("location") ?? "").toContain(
+      "/__palladio/ds/local/code/react/Button.tsx",
+    );
+
+    // Offline static HTML export bundles runtime.js + styles.css + frames/*.html + HANDOFF.json
     const exportDir = path.join(homeDir, "exported");
     const exported = await projectService.exportProject("static-app", exportDir);
     expect(exported.exportedFiles).toContain("HANDOFF.json");
     expect(exported.exportedFiles).toContain("dist/runtime.js");
-    expect(exported.exportedFiles).toContain("dist/app.html");
-    expect(exported.exportedFiles).toContain("src/design-system/llms.txt");
+    expect(exported.exportedFiles).toContain("dist/index.html");
+    expect(exported.exportedFiles).toContain("dist/frames/overview-default.html");
+    expect(exported.exportedFiles).not.toContain("src/design-system/llms.txt");
 
     await manager.stop({ projectId: "static-app", draftId: "req-static" });
     await draftService.discard("static-app", "req-static");

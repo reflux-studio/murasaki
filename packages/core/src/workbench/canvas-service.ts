@@ -9,14 +9,14 @@ import {
   type CanvasDocument,
   CanvasDocumentSchema,
   type CanvasFrame,
-  type DiscoveredScene,
+  type DiscoveredModule,
 } from "../schemas/canvas.js";
 import {
   type PresentationFlowsDocument,
   PresentationFlowsDocumentSchema,
 } from "../schemas/project.js";
 
-const SCENE_FILE_RE = /\.scenes\.(?:tsx|jsx|ts|js)$/;
+const MODULE_FILE_RE = /\.(?:tsx|jsx)$/;
 const IGNORED_DIRS = new Set(["node_modules", "dist", ".git", ".vite", ".palladio"]);
 
 export interface CanvasServiceOptions {
@@ -29,27 +29,18 @@ export interface LoadedCanvasResult {
   canvas: CanvasDocument;
   persisted: boolean;
   filePath: string;
-  discoveredScenes: DiscoveredScene[];
+  discoveredModules: DiscoveredModule[];
 }
 
-export function normalizeSceneSlug(relFilePath: string): string {
-  const posix = relFilePath.replace(/\\/g, "/").replace(/^\/+/, "");
-  const withoutRoot = posix.startsWith("src/scenes/")
-    ? posix.slice("src/scenes/".length)
-    : posix.startsWith("src/")
-      ? posix.slice("src/".length)
-      : posix;
-  return withoutRoot.replace(SCENE_FILE_RE, "");
-}
-
-function humanizeExportName(name: string): string {
-  return name
+function humanizeFileLabel(relFilePath: string): string {
+  const base = path.basename(relFilePath).replace(MODULE_FILE_RE, "");
+  return base
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .replace(/[_-]+/g, " ")
     .trim();
 }
 
-async function collectSceneFiles(rootDir: string, currentDir: string): Promise<string[]> {
+async function collectModuleFiles(rootDir: string, currentDir: string): Promise<string[]> {
   if (!existsSync(currentDir)) {
     return [];
   }
@@ -60,8 +51,8 @@ async function collectSceneFiles(rootDir: string, currentDir: string): Promise<s
     if (IGNORED_DIRS.has(entry.name)) continue;
     const fullPath = path.join(currentDir, entry.name);
     if (entry.isDirectory()) {
-      results.push(...(await collectSceneFiles(rootDir, fullPath)));
-    } else if (entry.isFile() && SCENE_FILE_RE.test(entry.name)) {
+      results.push(...(await collectModuleFiles(rootDir, fullPath)));
+    } else if (entry.isFile() && MODULE_FILE_RE.test(entry.name)) {
       results.push(path.relative(rootDir, fullPath).replace(/\\/g, "/"));
     }
   }
@@ -69,8 +60,9 @@ async function collectSceneFiles(rootDir: string, currentDir: string): Promise<s
   return results.sort();
 }
 
-function extractExportedSceneNames(code: string): string[] {
-  const names: string[] = [];
+function extractModuleExports(code: string): { exports: string[]; hasDefault: boolean } {
+  const named: string[] = [];
+  let hasDefault = false;
   try {
     const ast = parse(code, {
       sourceType: "module",
@@ -78,14 +70,16 @@ function extractExportedSceneNames(code: string): string[] {
       errorRecovery: true,
     });
     for (const node of ast.program.body) {
-      if (node.type === "ExportNamedDeclaration") {
+      if (node.type === "ExportDefaultDeclaration") {
+        hasDefault = true;
+      } else if (node.type === "ExportNamedDeclaration") {
         if (node.declaration) {
           if (node.declaration.type === "FunctionDeclaration" && node.declaration.id?.name) {
-            names.push(node.declaration.id.name);
+            named.push(node.declaration.id.name);
           } else if (node.declaration.type === "VariableDeclaration") {
             for (const decl of node.declaration.declarations) {
               if (decl.id.type === "Identifier") {
-                names.push(decl.id.name);
+                named.push(decl.id.name);
               }
             }
           }
@@ -95,59 +89,55 @@ function extractExportedSceneNames(code: string): string[] {
             const exportedName =
               spec.exported.type === "Identifier" ? spec.exported.name : spec.exported.value;
             if (exportedName) {
-              names.push(exportedName);
+              named.push(exportedName);
             }
           }
         }
       }
     }
   } catch {
-    // Fallback regex for partially edited files
-    const matches = code.matchAll(/export\s+(?:const|function)\s+([A-Z][A-Za-z0-9_]*)\b/g);
-    for (const match of matches) {
-      if (match[1]) names.push(match[1]);
+    for (const match of code.matchAll(/export\s+(?:const|function)\s+([A-Z][A-Za-z0-9_]*)\b/g)) {
+      if (match[1]) named.push(match[1]);
     }
+    hasDefault = /export\s+default\b/.test(code);
   }
 
-  return Array.from(new Set(names.filter((name) => /^[A-Z]/.test(name))));
+  return {
+    exports: Array.from(new Set(named.filter((name) => /^[A-Z]/.test(name)))),
+    hasDefault,
+  };
 }
 
-function synthesizeDefaultCanvas(discoveredScenes: DiscoveredScene[]): CanvasDocument {
+function synthesizeDefaultCanvas(discoveredModules: DiscoveredModule[]): CanvasDocument {
   const pageId = "overview";
+  const pageModules = discoveredModules.filter((m) => m.file.startsWith("src/pages/"));
+  const primary = pageModules[0] ?? discoveredModules[0];
   const frames: Record<string, CanvasFrame> = {};
 
-  if (discoveredScenes.length > 0) {
-    discoveredScenes.forEach((scene, idx) => {
-      const frameId = `scene-${idx + 1}`;
-      frames[frameId] = {
-        page: pageId,
-        title: scene.label,
-        x: idx * 1560,
-        y: 0,
-        w: 1440,
-        h: 900,
-        target: {
-          kind: "scene",
-          scene: scene.id,
-        },
-      };
-    });
-
-    return {
-      schemaVersion: "1",
-      activePage: pageId,
-      pages: [{ id: pageId, name: "Overview" }],
-      groups: {
-        "discovered-scenes": {
-          page: pageId,
-          title: "Live Scenes",
-          kind: "states",
-          frames: Object.keys(frames),
-        },
-      },
-      frames,
-      edges: [],
-      notes: {},
+  if (primary) {
+    frames["desktop-main"] = {
+      page: pageId,
+      title: `${primary.label} · Desktop`,
+      stateTag: "desktop",
+      file: primary.file,
+      export: primary.hasDefault ? undefined : primary.exports[0],
+      props: {},
+      x: 0,
+      y: 0,
+      w: 1280,
+      h: 820,
+    };
+    frames["narrow-main"] = {
+      page: pageId,
+      title: `${primary.label} · Mobile 390`,
+      stateTag: "mobile",
+      file: primary.file,
+      export: primary.hasDefault ? undefined : primary.exports[0],
+      props: {},
+      x: 1380,
+      y: 0,
+      w: 390,
+      h: 820,
     };
   }
 
@@ -155,47 +145,20 @@ function synthesizeDefaultCanvas(discoveredScenes: DiscoveredScene[]): CanvasDoc
     schemaVersion: "1",
     activePage: pageId,
     pages: [{ id: pageId, name: "Overview" }],
-    groups: {
-      responsive: {
-        page: pageId,
-        title: "Main Route · Responsive",
-        kind: "responsive",
-        frames: ["desktop-home", "narrow-home"],
-      },
-    },
-    frames: {
-      "desktop-home": {
-        page: pageId,
-        title: "Home · Desktop 1440",
-        stateTag: "desktop",
-        x: 0,
-        y: 0,
-        w: 1440,
-        h: 900,
-        target: { kind: "route", route: "/" },
-      },
-      "narrow-home": {
-        page: pageId,
-        title: "Home · Narrow 390",
-        stateTag: "mobile",
-        x: 1520,
-        y: 0,
-        w: 390,
-        h: 844,
-        target: { kind: "route", route: "/" },
-      },
-    },
+    groups:
+      Object.keys(frames).length > 0
+        ? {
+            responsive: {
+              page: pageId,
+              title: "Responsive Overview",
+              kind: "responsive",
+              frames: Object.keys(frames),
+            },
+          }
+        : {},
+    frames,
     edges: [],
-    notes: {
-      "canvas-tip": {
-        page: pageId,
-        kind: "sticky",
-        x: 0,
-        y: 952,
-        w: 420,
-        text: "Add native React state exports in src/scenes/*.scenes.tsx to inspect empty, error, drawer, and result states side by side on this canvas.",
-      },
-    },
+    notes: {},
   };
 }
 
@@ -211,34 +174,36 @@ export class CanvasService {
       new DraftService({ homeDir: options.homeDir, projectService: this.projectService });
   }
 
-  async listScenes(input: { projectId: string; draftId?: string }): Promise<DiscoveredScene[]> {
+  async listModules(input: { projectId: string; draftId?: string }): Promise<DiscoveredModule[]> {
     const { dir } = await this.draftService.resolveTargetDir(input.projectId, input.draftId);
+    const pagesDir = path.join(dir, "src", "pages");
     const srcDir = path.join(dir, "src");
-    const relFiles = await collectSceneFiles(dir, srcDir);
-    const scenes: DiscoveredScene[] = [];
+    const [pageFiles, allSrcFiles] = await Promise.all([
+      collectModuleFiles(dir, pagesDir),
+      collectModuleFiles(dir, srcDir),
+    ]);
+    const orderedFiles = [...pageFiles, ...allSrcFiles.filter((f) => !pageFiles.includes(f))];
 
-    for (const relFile of relFiles) {
+    const modules: DiscoveredModule[] = [];
+    for (const relFile of orderedFiles) {
       const code = await readFile(path.join(dir, relFile), "utf8").catch(() => "");
-      const exportNames = extractExportedSceneNames(code);
-      const slug = normalizeSceneSlug(relFile);
-      for (const exportName of exportNames) {
-        scenes.push({
-          id: `${slug}/${exportName}`,
-          slug,
-          exportName,
-          filePath: relFile,
-          label: humanizeExportName(exportName),
-        });
-      }
+      const { exports, hasDefault } = extractModuleExports(code);
+      if (!hasDefault && exports.length === 0) continue;
+      modules.push({
+        file: relFile,
+        label: humanizeFileLabel(relFile),
+        exports,
+        hasDefault,
+      });
     }
 
-    return scenes;
+    return modules;
   }
 
   async load(input: { projectId: string; draftId?: string }): Promise<LoadedCanvasResult> {
     const { dir } = await this.draftService.resolveTargetDir(input.projectId, input.draftId);
     const filePath = path.join(dir, "palladio.canvas.json");
-    const discoveredScenes = await this.listScenes(input);
+    const discoveredModules = await this.listModules(input);
 
     if (existsSync(filePath)) {
       const raw = await readJsonFile(filePath);
@@ -247,15 +212,15 @@ export class CanvasService {
         canvas: parsed,
         persisted: true,
         filePath,
-        discoveredScenes,
+        discoveredModules,
       };
     }
 
     return {
-      canvas: synthesizeDefaultCanvas(discoveredScenes),
+      canvas: synthesizeDefaultCanvas(discoveredModules),
       persisted: false,
       filePath,
-      discoveredScenes,
+      discoveredModules,
     };
   }
 
@@ -268,12 +233,12 @@ export class CanvasService {
     const filePath = path.join(dir, "palladio.canvas.json");
     const validated = CanvasDocumentSchema.parse(input.canvas);
     await writeJsonAtomic(filePath, validated);
-    const discoveredScenes = await this.listScenes(input);
+    const discoveredModules = await this.listModules(input);
     return {
       canvas: validated,
       persisted: true,
       filePath,
-      discoveredScenes,
+      discoveredModules,
     };
   }
 

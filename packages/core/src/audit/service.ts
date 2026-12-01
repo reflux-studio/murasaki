@@ -1,14 +1,15 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { execa } from "execa";
+import { resolveWorkspaceDesignSystem } from "../design-system/resolver.js";
 import { DraftService } from "../draft/service.js";
 import { readJsonFile } from "../infra/atomic-file.js";
 import { ProjectService } from "../project/service.js";
-import type { DesignSystemSnapshot } from "../schemas/design-system.js";
 import {
   ExceptionLedgerSchema,
   type ExceptionRecord,
   type GovernanceProposal,
+  getProjectDesignSystemRefs,
   ProposalsIndexSchema,
 } from "../schemas/project.js";
 import {
@@ -99,9 +100,14 @@ export class AuditService {
     const targetDir = resolved.dir;
 
     const manifest = await this.projectService.readManifest(targetDir);
-    const dsSnapshot = await readJsonFile<DesignSystemSnapshot>(
-      path.join(targetDir, "src", "design-system", "snapshot.json"),
-    );
+    const resolvedDs = await resolveWorkspaceDesignSystem({
+      workspaceDir: targetDir,
+      homeDir: this.projectService.homeStore.homeDir,
+      designSystemService: this.projectService.designSystemService,
+    });
+    const dsSnapshot = resolvedDs.snapshot;
+    const refs = getProjectDesignSystemRefs(manifest);
+    const primaryRef = refs[0];
 
     const exceptionsPath = path.join(targetDir, ".palladio", "exceptions.json");
     const exceptions = existsSync(exceptionsPath)
@@ -114,11 +120,20 @@ export class AuditService {
       : [];
     const pendingProposals = allProposals.filter((p) => p.status === "Proposed");
 
-    const targetFiles = await collectSourceFiles(targetDir, "src");
+    const targetSrcFiles = await collectSourceFiles(targetDir, "src");
+    const targetLocalDsFiles = existsSync(path.join(targetDir, "design-system", "code"))
+      ? await collectSourceFiles(targetDir, "design-system/code")
+      : [];
+    const targetFiles = [...targetSrcFiles, ...targetLocalDsFiles];
     const mainFiles =
       targetDir === mainProject.sandboxPath
         ? targetFiles
-        : await collectSourceFiles(mainProject.sandboxPath, "src");
+        : [
+            ...(await collectSourceFiles(mainProject.sandboxPath, "src")),
+            ...(existsSync(path.join(mainProject.sandboxPath, "design-system", "code"))
+              ? await collectSourceFiles(mainProject.sandboxPath, "design-system/code")
+              : []),
+          ];
 
     const mainFileMap = new Map(mainFiles.map((f) => [f.relPath, f.content]));
     const addedPages: string[] = [];
@@ -127,7 +142,10 @@ export class AuditService {
     const reusedPatterns = new Set<string>();
     const rawIssues: AuditIssue[] = [];
 
-    if (options.runTypecheck !== false) {
+    const shouldRunTypecheck =
+      options.runTypecheck === true ||
+      (options.runTypecheck !== false && manifest.runtime !== "palladio-ui-sdk");
+    if (shouldRunTypecheck) {
       rawIssues.push(...(await runOptionalTypecheck(targetDir)));
     }
 
@@ -177,8 +195,8 @@ export class AuditService {
       projectId,
       draftId: resolved.draft?.id ?? null,
       targetDir,
-      designSystemId: manifest.designSystem.id,
-      designSystemVersion: manifest.designSystem.version,
+      designSystemId: primaryRef?.id ?? "local",
+      designSystemVersion: primaryRef?.version ?? "0.0.0",
       passed: blockingIssues.length === 0,
       blockingIssues,
       advisories,

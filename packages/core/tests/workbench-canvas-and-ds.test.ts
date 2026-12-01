@@ -9,8 +9,8 @@ import {
   createInspectorOverlayScript,
   DesignSystemEditorService,
   DesignSystemService,
-  DevServerManager,
   DraftService,
+  PreviewRuntimeManager,
   ProjectService,
   parseReactDebugStack,
   resolveChromiumExecutablePath,
@@ -22,7 +22,7 @@ import {
 const REPO_NODE_MODULES = path.resolve(import.meta.dirname, "../../../node_modules");
 
 const tempHomes: string[] = [];
-const managersToCleanup: DevServerManager[] = [];
+const managersToCleanup: PreviewRuntimeManager[] = [];
 
 async function createTempHome(): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), "palladio-wb-canvas-"));
@@ -72,7 +72,12 @@ describe("Seam 2: Workbench Canvas Selection, Comments, Multi-Variant Bar & Live
     await symlink(REPO_NODE_MODULES, path.join(proj.sandboxPath, "node_modules"));
     await symlink(REPO_NODE_MODULES, path.join(draftA.worktreePath, "node_modules"));
 
-    const devManager = new DevServerManager({ homeDir, projectService, draftService });
+    const devManager = new PreviewRuntimeManager({
+      homeDir,
+      designSystemService: dsService,
+      projectService,
+      draftService,
+    });
     managersToCleanup.push(devManager);
     const server = await devManager.start({ projectId: "crm-ui", draftId: "req-11" });
 

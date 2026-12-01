@@ -257,7 +257,6 @@ describe("Seam 1: Baseline Audit, DS Delta, Explicit Promote, DDR lifecycle & Ex
           avoid: ["Destructive confirm"],
           instead: [],
         },
-        targetMapping: { "react-base-ui": { component: "Drawer" } },
       },
     });
 

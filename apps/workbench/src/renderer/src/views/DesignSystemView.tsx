@@ -5,31 +5,37 @@ import {
   CheckIcon,
   Code2Icon,
   CopyIcon,
-  PlusIcon,
-  RefreshCwIcon,
+  Loader2Icon,
   SearchIcon,
   TagIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { SandboxRenderer } from "@/components/SandboxRenderer";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/store/workbench-store";
-import type { Ddr, ProductComponent, TokenExportFormat } from "../../../shared/ipc-types";
+import type {
+  Ddr,
+  DesignSystemSourceMeta,
+  ResolvedComponentItem,
+  ResolvedDdrItem,
+  ResolvedExemplarItem,
+  ResolvedPatternItem,
+  ResolvedTokenSourceInfo,
+  TokenExportFormat,
+} from "../../../shared/ipc-types";
 
 type DsSection =
   | "components"
@@ -98,272 +104,6 @@ function flattenAndResolveTokens(tokens: Record<string, unknown>): FlatTokenItem
   });
 }
 
-function buildStarterComponentTsx(comp: ProductComponent): string {
-  const pascal =
-    comp.id
-      .split("-")
-      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-      .join("") || "CustomComponent";
-
-  if (comp.id.toLowerCase().includes("drawer")) {
-    return `import {
-  Drawer as UiDrawer,
-  DrawerBackdrop,
-  DrawerClose,
-  DrawerContent,
-  DrawerDescription,
-  DrawerTitle,
-  DrawerTrigger,
-} from "@ui-sdk/react/drawer";
-import { X } from "lucide-react";
-
-export interface ${pascal}Props {
-  placement?: "right" | "left";
-  size?: "md" | "lg";
-  title?: string;
-  description?: string;
-}
-
-export function ${pascal}Preview({
-  placement = "right",
-  size = "md",
-  title = ${JSON.stringify(comp.name)},
-  description = ${JSON.stringify(comp.description || "Contextual drawer rendered inside the isolated sandbox.")},
-}: ${pascal}Props) {
-  const side = placement === "left" ? "left" : "right";
-  const widthClass = size === "lg" ? "w-[min(420px,88vw)]" : "w-[min(320px,80vw)]";
-
-  return (
-    <UiDrawer key={side} side={side}>
-      <DrawerTrigger
-        data-palladio-component=${JSON.stringify(comp.id)}
-        className="inline-flex items-center justify-center gap-2 h-9 px-4 text-sm font-medium cursor-pointer border"
-        style={{
-          borderRadius: "var(--component-button-radius, 6px)",
-          background: "var(--semantic-accent-primary, #2563eb)",
-          color: "var(--semantic-text-on-accent, #ffffff)",
-          borderColor: "var(--semantic-accent-primary, #2563eb)",
-        }}
-      >
-        Open {title} ({side} · {size})
-      </DrawerTrigger>
-      <DrawerBackdrop className="fixed inset-0 bg-black/25 backdrop-blur-[1px]" />
-      <DrawerContent
-        className={\`fixed inset-y-0 \${side === "left" ? "left-0 border-r" : "right-0 border-l"} \${widthClass} flex flex-col justify-between p-5 shadow-2xl\`}
-        style={{
-          background: "var(--semantic-bg-surface, #ffffff)",
-          borderColor: "var(--semantic-border-default, #e2e8f0)",
-          color: "var(--semantic-text-primary, #0f172a)",
-        }}
-      >
-        <div className="flex flex-col gap-3">
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex flex-col gap-1">
-              <DrawerTitle className="text-base font-semibold m-0">{title}</DrawerTitle>
-              <DrawerDescription className="text-xs opacity-70 m-0">{description}</DrawerDescription>
-            </div>
-            <DrawerClose
-              aria-label="Close drawer"
-              className="p-1 rounded-md hover:bg-black/5 cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </DrawerClose>
-          </div>
-          <div
-            className="rounded-lg border p-3 text-xs opacity-80"
-            style={{
-              background: "var(--semantic-bg-canvas, #f8fafc)",
-              borderColor: "var(--semantic-border-default, #e2e8f0)",
-            }}
-          >
-            Placement: <strong>{side}</strong> · Width preset: <strong>{size}</strong>. Contained
-            strictly inside the preview iframe sandbox.
-          </div>
-        </div>
-        <div className="flex justify-end gap-2 pt-4 border-t" style={{ borderColor: "var(--semantic-border-default, #e2e8f0)" }}>
-          <DrawerClose
-            className="h-8 px-3 rounded-md border text-xs font-medium cursor-pointer"
-            style={{
-              background: "var(--semantic-bg-surface, #ffffff)",
-              borderColor: "var(--semantic-border-default, #e2e8f0)",
-            }}
-          >
-            Cancel
-          </DrawerClose>
-          <DrawerClose
-            className="h-8 px-3 rounded-md text-xs font-medium cursor-pointer"
-            style={{
-              background: "var(--semantic-accent-primary, #2563eb)",
-              color: "var(--semantic-text-on-accent, #ffffff)",
-            }}
-          >
-            Confirm
-          </DrawerClose>
-        </div>
-      </DrawerContent>
-    </UiDrawer>
-  );
-}
-`;
-  }
-
-  return `export interface ${pascal}Props {
-  [key: string]: unknown;
-}
-
-export function ${pascal}Preview(props: ${pascal}Props) {
-  const entries = Object.entries(props).filter(([k]) => k !== "children");
-  return (
-    <div
-      data-palladio-component=${JSON.stringify(comp.id)}
-      className="rounded-xl border px-5 py-4 shadow-xs flex flex-col gap-2 min-w-[240px]"
-      style={{
-        background: "var(--semantic-bg-surface, #ffffff)",
-        borderColor: "var(--semantic-border-default, #e2e8f0)",
-        color: "var(--semantic-text-primary, #0f172a)",
-      }}
-    >
-      <div className="text-sm font-semibold">${comp.name}</div>
-      <div className="flex flex-wrap gap-1.5">
-        {entries.map(([k, v]) => (
-          <span
-            key={k}
-            className="rounded border px-2 py-0.5 font-mono text-[11px] opacity-80"
-            style={{ borderColor: "var(--semantic-border-default, #e2e8f0)" }}
-          >
-            {k}={String(v)}
-          </span>
-        ))}
-      </div>
-    </div>
-  );
-}
-`;
-}
-
-function ComponentSandboxStage({
-  component,
-  variantState,
-  liveServerUrl,
-  isCompiled,
-  readOnly,
-  busy,
-  onGenerateSandbox,
-}: {
-  component: ProductComponent;
-  variantState: Record<string, string>;
-  liveServerUrl: string | null;
-  isCompiled: boolean;
-  readOnly: boolean;
-  busy: boolean;
-  onGenerateSandbox: () => void;
-}) {
-  const { t } = useI18n();
-  const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const variantStateRef = useRef(variantState);
-  variantStateRef.current = variantState;
-
-  const expectedOrigin = useMemo(() => {
-    if (!liveServerUrl) return "";
-    try {
-      return new URL(liveServerUrl).origin;
-    } catch {
-      return "";
-    }
-  }, [liveServerUrl]);
-
-  // Keep the iframe src stable across prop clicks so toggling props updates live via postMessage
-  // without reloading the iframe or losing overlay/open state.
-  const stableSrc = useMemo(() => {
-    if (!liveServerUrl || !isCompiled) return null;
-    const defaults = Object.fromEntries(
-      Object.entries(component.variants).map(([k, dim]) => [k, dim.default]),
-    );
-    const propsParam = encodeURIComponent(JSON.stringify(defaults));
-    return `${liveServerUrl}/__palladio/component?id=${encodeURIComponent(component.id)}&props=${propsParam}`;
-  }, [liveServerUrl, isCompiled, component.id, component.variants]);
-
-  const propsKey = JSON.stringify(variantState);
-  useEffect(() => {
-    void propsKey;
-    const targetWindow = iframeRef.current?.contentWindow;
-    if (!targetWindow || !expectedOrigin) return;
-    targetWindow.postMessage(
-      { source: "palladio-host", type: "set-component-props", props: variantStateRef.current },
-      expectedOrigin,
-    );
-  }, [propsKey, expectedOrigin]);
-
-  useEffect(() => {
-    if (!expectedOrigin) return;
-    const onMessage = (event: MessageEvent) => {
-      const targetWindow = iframeRef.current?.contentWindow;
-      if (!targetWindow || event.source !== targetWindow || event.origin !== expectedOrigin) return;
-      const msg = event.data as { source?: string; type?: string } | null;
-      if (msg?.source === "palladio-preview" && msg.type === "gallery-ready") {
-        targetWindow.postMessage(
-          { source: "palladio-host", type: "set-component-props", props: variantStateRef.current },
-          expectedOrigin,
-        );
-      }
-    };
-    window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
-  }, [expectedOrigin]);
-
-  if (stableSrc) {
-    return (
-      <div className="overflow-hidden rounded-xl border bg-card">
-        <div className="flex items-center justify-between border-b bg-muted/40 px-3 py-1.5 text-[11px] text-muted-foreground">
-          <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-            <span className="size-1.5 rounded-full bg-live" />
-            {t("ds.sandboxBadge")}
-          </span>
-          <span className="font-mono">/__palladio/component?id={component.id}</span>
-        </div>
-        <iframe
-          ref={iframeRef}
-          key={`${component.id}::${liveServerUrl}`}
-          title={t("ds.sandboxTitle", { name: component.name })}
-          src={stableSrc}
-          className="h-80 w-full border-0 bg-white"
-          onLoad={() => {
-            const targetWindow = iframeRef.current?.contentWindow;
-            if (targetWindow && expectedOrigin) {
-              targetWindow.postMessage(
-                {
-                  source: "palladio-host",
-                  type: "set-component-props",
-                  props: variantStateRef.current,
-                },
-                expectedOrigin,
-              );
-            }
-          }}
-        />
-      </div>
-    );
-  }
-
-  return (
-    <div className="canvas-dot-grid flex min-h-56 flex-col items-center justify-center gap-3 rounded-xl border p-8 text-center">
-      <div className="text-sm font-medium text-foreground">
-        {t("ds.noSandboxPre")} <span className="font-mono">{component.id}</span>{" "}
-        {t("ds.noSandboxPost")}
-      </div>
-      <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
-        {t("ds.noSandboxDesc")}
-      </p>
-      {!readOnly && (
-        <Button size="sm" variant="outline" disabled={busy} onClick={onGenerateSandbox}>
-          <Code2Icon data-icon="inline-start" />
-          {t("ds.generateSandbox")}
-        </Button>
-      )}
-    </div>
-  );
-}
-
 interface DesignSystemViewProps {
   onOpenRelease?: () => void;
 }
@@ -371,75 +111,174 @@ interface DesignSystemViewProps {
 export function DesignSystemView({ onOpenRelease }: DesignSystemViewProps) {
   const { t } = useI18n();
   const {
-    dsInspection,
-    exceptionsResult,
-    exportTokens,
-    saveFoundation,
-    saveComponentAndSync,
-    servers,
+    workspaceMode,
     selectedProjectId,
     activeDraftId,
-    busy,
+    projects,
+    dsInspection,
+    projectResolvedDs,
+    exceptionsResult,
+    exportTokens,
+    exportProjectTokens,
+    ensureDesignSystemServerRunning,
+    ensureServerRunning,
+    servers,
   } = useWorkbenchStore();
 
-  const liveServer = useMemo(() => {
-    if (selectedProjectId) {
-      const exact = servers.find(
-        (s) =>
-          s.alive && s.projectId === selectedProjectId && s.draftId === (activeDraftId ?? null),
-      );
-      if (exact) return exact;
+  const isProjectMode = workspaceMode === "project";
+  const activeProject = useMemo(
+    () => projects.find((p) => p.id === selectedProjectId) ?? null,
+    [projects, selectedProjectId],
+  );
+
+  // Resolve the active preview server URL (either the project sandbox or standalone DS sandbox)
+  const dsId = !isProjectMode ? (dsInspection?.id ?? null) : null;
+  const dsServer = useMemo(
+    () => (dsId ? (servers.find((s) => s.alive && s.key === `ds::${dsId}`) ?? null) : null),
+    [servers, dsId],
+  );
+  const projectServer = useMemo(
+    () =>
+      isProjectMode && selectedProjectId
+        ? (servers.find(
+            (s) =>
+              s.alive && s.projectId === selectedProjectId && s.draftId === (activeDraftId ?? null),
+          ) ?? null)
+        : null,
+    [isProjectMode, servers, selectedProjectId, activeDraftId],
+  );
+
+  useEffect(() => {
+    if (!isProjectMode && dsId && !dsServer) {
+      void ensureDesignSystemServerRunning(dsId);
     }
-    return servers.find((s) => s.alive) ?? null;
-  }, [servers, selectedProjectId, activeDraftId]);
+  }, [isProjectMode, dsId, dsServer, ensureDesignSystemServerRunning]);
+
+  useEffect(() => {
+    if (isProjectMode && selectedProjectId && !projectServer) {
+      void ensureServerRunning(undefined, { silent: true });
+    }
+  }, [isProjectMode, selectedProjectId, projectServer, ensureServerRunning]);
+
+  const activeServerUrl = isProjectMode ? (projectServer?.url ?? null) : (dsServer?.url ?? null);
+
+  // Unified data view across standalone DS vs merged Project DS (local + upstreams)
+  const snapshot = isProjectMode
+    ? (projectResolvedDs?.snapshot ?? null)
+    : (dsInspection?.snapshot ?? null);
+  const sources: DesignSystemSourceMeta[] = useMemo(
+    () => (isProjectMode ? (projectResolvedDs?.sources ?? []) : []),
+    [isProjectMode, projectResolvedDs],
+  );
+  const showSourceFilter = isProjectMode && sources.length > 0;
+  const showSourceBadges =
+    isProjectMode && (sources.length > 1 || sources.some((s) => s.kind === "upstream"));
+
+  const allComponents: ResolvedComponentItem[] = useMemo(() => {
+    if (isProjectMode) {
+      return projectResolvedDs?.components ?? [];
+    }
+    if (!dsInspection) return [];
+    return dsInspection.snapshot.components.map((c) => ({
+      ...c,
+      sourceId: dsInspection.id,
+      sourceLabel: dsInspection.id,
+      sourceKind: "local" as const,
+    }));
+  }, [isProjectMode, projectResolvedDs, dsInspection]);
+
+  const allPatterns: ResolvedPatternItem[] = useMemo(() => {
+    if (isProjectMode) {
+      return projectResolvedDs?.patterns ?? [];
+    }
+    if (!dsInspection) return [];
+    return dsInspection.snapshot.patterns.map((p) => ({
+      ...p,
+      sourceId: dsInspection.id,
+      sourceLabel: dsInspection.id,
+      sourceKind: "local" as const,
+    }));
+  }, [isProjectMode, projectResolvedDs, dsInspection]);
+
+  const allExemplars: ResolvedExemplarItem[] = useMemo(() => {
+    if (isProjectMode) {
+      return projectResolvedDs?.exemplars ?? [];
+    }
+    if (!dsInspection) return [];
+    return dsInspection.snapshot.exemplars.map((ex) => ({
+      ...ex,
+      sourceId: dsInspection.id,
+      sourceLabel: dsInspection.id,
+      sourceKind: "local" as const,
+    }));
+  }, [isProjectMode, projectResolvedDs, dsInspection]);
+
+  const allDdrs: ResolvedDdrItem[] = useMemo(() => {
+    if (isProjectMode) {
+      return projectResolvedDs?.ddrs ?? [];
+    }
+    if (!dsInspection) return [];
+    return dsInspection.snapshot.ddrs.map((d) => ({
+      ...d,
+      sourceId: dsInspection.id,
+      sourceLabel: dsInspection.id,
+      sourceKind: "local" as const,
+    }));
+  }, [isProjectMode, projectResolvedDs, dsInspection]);
+
+  const tokenSources: Record<string, ResolvedTokenSourceInfo> = useMemo(
+    () => (isProjectMode ? (projectResolvedDs?.tokenSources ?? {}) : {}),
+    [isProjectMode, projectResolvedDs],
+  );
 
   const [activeSection, setActiveSection] = useState<DsSection>("components");
-  const [selectedComponentId, setSelectedComponentId] = useState("");
+  const [sourceFilter, setSourceFilter] = useState<string>("ALL");
+  const [selectedComponentKey, setSelectedComponentKey] = useState("");
   const [variantState, setVariantState] = useState<Record<string, string>>({});
-  const [editingDescription, setEditingDescription] = useState("");
   const [componentSearch, setComponentSearch] = useState("");
 
   const [exportOpen, setExportOpen] = useState(false);
   const [exportFormat, setExportFormat] = useState<TokenExportFormat>("css");
   const [exportedCode, setExportedCode] = useState("");
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
-
   const [ddrStatusFilter, setDdrStatusFilter] = useState<"ALL" | Ddr["status"]>("ALL");
 
-  const [newCompOpen, setNewCompOpen] = useState(false);
-  const [newCompId, setNewCompId] = useState("drawer");
-  const [newCompName, setNewCompName] = useState("Drawer");
-  const [newCompDesc, setNewCompDesc] = useState(
-    "Slide-over contextual detail/edit panel for >5 form fields.",
-  );
-  const [newCompWhen, setNewCompWhen] = useState(
-    "Editing multi-field entities without losing parent list scroll context.",
-  );
-  const [newCompAvoid, setNewCompAvoid] = useState(
-    "Short 1-2 field confirmations or full-page analytics workflows.",
-  );
+  // Reset source filter when switching workspace or when selected source disappears
+  useEffect(() => {
+    if (sourceFilter !== "ALL" && !sources.some((s) => s.id === sourceFilter)) {
+      setSourceFilter("ALL");
+    }
+  }, [sources, sourceFilter]);
 
-  const [densityDraft, setDensityDraft] = useState<"compact" | "comfortable" | "spacious">(
-    "comfortable",
-  );
-  const [toneDraft, setToneDraft] = useState("");
-
-  const snapshot = dsInspection?.snapshot;
-  const readOnly = dsInspection?.source === "tag";
+  const filteredComponents = useMemo(() => {
+    const q = componentSearch.trim().toLowerCase();
+    return allComponents.filter((c) => {
+      if (sourceFilter !== "ALL" && c.sourceId !== sourceFilter) return false;
+      if (!q) return true;
+      return (
+        c.name.toLowerCase().includes(q) ||
+        c.id.toLowerCase().includes(q) ||
+        c.description.toLowerCase().includes(q)
+      );
+    });
+  }, [allComponents, sourceFilter, componentSearch]);
 
   useEffect(() => {
-    if (!snapshot) return;
-    setDensityDraft(snapshot.foundation.layoutFramework.density);
-    setToneDraft(snapshot.foundation.toneOfVoice);
-    const first = snapshot.components[0];
-    if (first && !snapshot.components.some((c) => c.id === selectedComponentId)) {
-      setSelectedComponentId(first.id);
+    const first = filteredComponents[0];
+    if (
+      first &&
+      !filteredComponents.some((c) => `${c.sourceId}::${c.id}` === selectedComponentKey)
+    ) {
+      setSelectedComponentKey(`${first.sourceId}::${first.id}`);
     }
-  }, [snapshot, selectedComponentId]);
+  }, [filteredComponents, selectedComponentKey]);
 
   const activeComponent = useMemo(
-    () => snapshot?.components.find((c) => c.id === selectedComponentId) ?? snapshot?.components[0],
-    [snapshot, selectedComponentId],
+    () =>
+      filteredComponents.find((c) => `${c.sourceId}::${c.id}` === selectedComponentKey) ??
+      filteredComponents[0] ??
+      null,
+    [filteredComponents, selectedComponentKey],
   );
 
   useEffect(() => {
@@ -447,38 +286,79 @@ export function DesignSystemView({ onOpenRelease }: DesignSystemViewProps) {
     setVariantState(
       Object.fromEntries(Object.entries(activeComponent.variants).map(([k, v]) => [k, v.default])),
     );
-    setEditingDescription(activeComponent.description);
   }, [activeComponent]);
 
-  const flatTokens = useMemo(
-    () => (snapshot ? flattenAndResolveTokens(snapshot.tokens as Record<string, unknown>) : []),
-    [snapshot],
+  const flatTokens = useMemo(() => {
+    if (!snapshot) return [];
+    const list = flattenAndResolveTokens(snapshot.tokens as Record<string, unknown>);
+    if (sourceFilter === "ALL") return list;
+    return list.filter((tk) => tokenSources[tk.path]?.sourceId === sourceFilter);
+  }, [snapshot, sourceFilter, tokenSources]);
+
+  const filteredPatterns = useMemo(
+    () =>
+      sourceFilter === "ALL" ? allPatterns : allPatterns.filter((p) => p.sourceId === sourceFilter),
+    [allPatterns, sourceFilter],
   );
 
-  const filteredComponents = useMemo(() => {
-    if (!snapshot) return [];
-    const q = componentSearch.trim().toLowerCase();
-    if (!q) return snapshot.components;
-    return snapshot.components.filter(
-      (c) =>
-        c.name.toLowerCase().includes(q) ||
-        c.id.toLowerCase().includes(q) ||
-        c.description.toLowerCase().includes(q),
-    );
-  }, [snapshot, componentSearch]);
+  const filteredExemplars = useMemo(
+    () =>
+      sourceFilter === "ALL"
+        ? allExemplars
+        : allExemplars.filter((e) => e.sourceId === sourceFilter),
+    [allExemplars, sourceFilter],
+  );
 
   const filteredDdrs = useMemo(() => {
-    if (!snapshot) return [];
-    if (ddrStatusFilter === "ALL") return snapshot.ddrs;
-    return snapshot.ddrs.filter((d) => d.status === ddrStatusFilter);
-  }, [snapshot, ddrStatusFilter]);
+    return allDdrs.filter((d) => {
+      if (sourceFilter !== "ALL" && d.sourceId !== sourceFilter) return false;
+      if (ddrStatusFilter !== "ALL" && d.status !== ddrStatusFilter) return false;
+      return true;
+    });
+  }, [allDdrs, sourceFilter, ddrStatusFilter]);
 
   useEffect(() => {
-    if (!exportOpen || !dsInspection) return;
-    void exportTokens(exportFormat).then((code) => setExportedCode(code));
-  }, [exportOpen, exportFormat, dsInspection, exportTokens]);
+    if (!exportOpen) return;
+    const runExport = isProjectMode ? exportProjectTokens : exportTokens;
+    void runExport(exportFormat).then((code) => setExportedCode(code));
+  }, [exportOpen, exportFormat, isProjectMode, exportProjectTokens, exportTokens]);
 
-  if (!dsInspection || !snapshot) {
+  // Loading & Empty states
+  if (isProjectMode && !projectResolvedDs && selectedProjectId) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-8">
+        <div className="flex items-center gap-2 rounded-xl border bg-card px-4 py-2.5 text-xs text-muted-foreground shadow-xs">
+          <Loader2Icon className="size-3.5 animate-spin" />
+          <span>{t("common.loading")}</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (isProjectMode && (!projectResolvedDs || projectResolvedDs.sources.length === 0)) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-8 text-center">
+        <div className="flex max-w-sm flex-col items-center gap-2">
+          <BookOpenIcon className="size-6 text-muted-foreground" />
+          <div className="text-sm font-medium">{t("ds.noBoundDsTitle")}</div>
+          <p className="text-xs leading-relaxed text-muted-foreground">{t("ds.noBoundDsDesc")}</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isProjectMode && !dsInspection && dsId) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-8">
+        <div className="flex items-center gap-2 rounded-xl border bg-card px-4 py-2.5 text-xs text-muted-foreground shadow-xs">
+          <Loader2Icon className="size-3.5 animate-spin" />
+          <span>{t("common.loading")}</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!snapshot || (!isProjectMode && !dsInspection)) {
     return (
       <div className="flex flex-1 items-center justify-center p-8 text-center">
         <div className="flex max-w-sm flex-col items-center gap-2">
@@ -490,45 +370,7 @@ export function DesignSystemView({ onOpenRelease }: DesignSystemViewProps) {
     );
   }
 
-  const handleSaveComponent = async () => {
-    if (!activeComponent || readOnly) return;
-    const updatedVariants = Object.fromEntries(
-      Object.entries(activeComponent.variants).map(([k, dim]) => [
-        k,
-        { ...dim, default: variantState[k] ?? dim.default },
-      ]),
-    );
-    await saveComponentAndSync({
-      ...activeComponent,
-      description: editingDescription,
-      variants: updatedVariants,
-    });
-  };
-
-  const handleDeriveComponent = async () => {
-    if (readOnly || !newCompId.trim()) return;
-    const comp: ProductComponent = {
-      id: newCompId
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9-]/g, "-"),
-      name: newCompName.trim() || newCompId.trim(),
-      description: newCompDesc.trim(),
-      variants: {
-        placement: { values: ["right", "left"], default: "right" },
-        size: { values: ["md", "lg"], default: "md" },
-      },
-      usage: {
-        whenToUse: [newCompWhen.trim()],
-        avoid: [newCompAvoid.trim()],
-        instead: [],
-      },
-      targetMapping: {},
-    };
-    await saveComponentAndSync(comp, buildStarterComponentTsx(comp));
-    setSelectedComponentId(comp.id);
-    setNewCompOpen(false);
-  };
+  const isTagSnapshot = !isProjectMode && dsInspection?.source === "tag";
 
   const copyTokenVar = (tokenPath: string) => {
     const cssVar = `var(--${tokenPath.replace(/\./g, "-")})`;
@@ -537,21 +379,41 @@ export function DesignSystemView({ onOpenRelease }: DesignSystemViewProps) {
     setTimeout(() => setCopiedToken(null), 1400);
   };
 
+  const renderSourceBadge = (item: { sourceId: string; sourceKind: "local" | "upstream" }) => {
+    if (!showSourceBadges) return null;
+    if (item.sourceKind === "local") {
+      return (
+        <span className="shrink-0 rounded bg-foreground/8 px-1.5 py-0.5 text-[10px] font-medium text-foreground">
+          {t("ds.sourceLocal")}
+        </span>
+      );
+    }
+    return (
+      <span className="max-w-[84px] shrink-0 truncate font-mono text-[10px] text-muted-foreground">
+        {item.sourceId}
+      </span>
+    );
+  };
+
   const assetNav: Array<{ id: DsSection; label: string; count?: number }> = [
-    { id: "components", label: t("ds.navComponents"), count: snapshot.components.length },
+    { id: "components", label: t("ds.navComponents"), count: allComponents.length },
     { id: "tokens", label: t("ds.navTokens"), count: flatTokens.length },
     { id: "foundation", label: t("ds.navFoundation") },
-    { id: "patterns", label: t("ds.navPatterns"), count: snapshot.patterns.length },
-    { id: "exemplars", label: t("ds.navExemplars"), count: snapshot.exemplars.length },
+    { id: "patterns", label: t("ds.navPatterns"), count: allPatterns.length },
+    { id: "exemplars", label: t("ds.navExemplars"), count: allExemplars.length },
   ];
 
   const governanceNav: Array<{ id: DsSection; label: string; count?: number }> = [
-    { id: "ddr", label: t("ds.navDdr"), count: snapshot.ddrs.length },
-    {
-      id: "exceptions",
-      label: t("ds.navExceptions"),
-      count: exceptionsResult?.exceptions.length ?? 0,
-    },
+    { id: "ddr", label: t("ds.navDdr"), count: allDdrs.length },
+    ...(isProjectMode
+      ? [
+          {
+            id: "exceptions" as const,
+            label: t("ds.navExceptions"),
+            count: exceptionsResult?.exceptions.length ?? 0,
+          },
+        ]
+      : []),
   ];
 
   const tierTitle = (tier: "semantic" | "component" | "primitive") =>
@@ -570,9 +432,13 @@ export function DesignSystemView({ onOpenRelease }: DesignSystemViewProps) {
           ? t("ds.ddrProposed")
           : t("ds.ddrSuperseded");
 
+  const headerTitle = isProjectMode
+    ? (activeProject?.name ?? snapshot.manifest.name)
+    : snapshot.manifest.name;
+
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden bg-background">
-      {/* Slim Editorial Contents Rail (Ryugi Document idiom) */}
+      {/* Slim Editorial Contents Rail */}
       <aside className="flex w-48 shrink-0 flex-col justify-between px-4 py-6">
         <div className="flex flex-col gap-5">
           <div>
@@ -639,7 +505,7 @@ export function DesignSystemView({ onOpenRelease }: DesignSystemViewProps) {
         </div>
 
         <div className="flex flex-col gap-1.5 border-t pt-4">
-          {onOpenRelease && !readOnly && (
+          {!isProjectMode && onOpenRelease && !isTagSnapshot && (
             <Button size="xs" variant="outline" className="justify-start" onClick={onOpenRelease}>
               <TagIcon data-icon="inline-start" /> {t("ds.releaseTag")}
             </Button>
@@ -655,137 +521,186 @@ export function DesignSystemView({ onOpenRelease }: DesignSystemViewProps) {
         </div>
       </aside>
 
-      {/* Main Editorial Reading & Interactive Stage */}
+      {/* Main Editorial Read-Only Showcase & Interactive Sandbox */}
       <ScrollArea className="min-h-0 flex-1 border-l bg-card">
         <div className="mx-auto flex max-w-4xl flex-col gap-6 px-8 py-7">
-          {/* Quiet Header */}
-          <div className="flex flex-wrap items-baseline justify-between gap-3 border-b pb-5">
-            <div className="flex items-baseline gap-2.5">
-              <h1 className="text-[22px] font-semibold tracking-tight text-foreground">
-                {snapshot.manifest.name}
-              </h1>
-              <span className="rounded-md bg-muted px-2 py-0.5 font-mono text-xs text-muted-foreground">
-                {dsInspection.source === "working"
-                  ? t("common.workingTree")
-                  : (dsInspection.tag ?? `v${dsInspection.version}`)}
-              </span>
+          {/* Header + Progressive Source Scope Filter (for multi-DS project workspaces) */}
+          <div className="flex flex-col gap-3 border-b pb-5">
+            <div className="flex flex-wrap items-baseline justify-between gap-3">
+              <div className="flex items-baseline gap-2.5">
+                <h1 className="text-[22px] font-semibold tracking-tight text-foreground">
+                  {headerTitle}
+                </h1>
+                {!isProjectMode && dsInspection && (
+                  <span className="rounded-md bg-muted px-2 py-0.5 font-mono text-xs text-muted-foreground">
+                    {dsInspection.source === "working"
+                      ? t("common.workingTree")
+                      : (dsInspection.tag ?? `v${dsInspection.version}`)}
+                  </span>
+                )}
+              </div>
+              {isTagSnapshot && (
+                <span className="text-xs text-amber-600 dark:text-amber-400">
+                  {t("ds.readOnlyNotice")}
+                </span>
+              )}
             </div>
-            {readOnly && (
-              <span className="text-xs text-amber-600 dark:text-amber-400">
-                {t("ds.readOnlyNotice")}
-              </span>
+
+            {showSourceFilter && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setSourceFilter("ALL")}
+                  className={cn(
+                    "inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors",
+                    sourceFilter === "ALL"
+                      ? "border-foreground/20 bg-foreground font-medium text-background"
+                      : "bg-background text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <span>{t("ds.sourceAll")}</span>
+                  <span className="font-mono text-[11px] opacity-75">{allComponents.length}</span>
+                </button>
+                {sources.map((src) => {
+                  const active = sourceFilter === src.id;
+                  const label = src.kind === "local" ? t("ds.sourceLocal") : src.label;
+                  return (
+                    <button
+                      key={src.id}
+                      type="button"
+                      onClick={() => setSourceFilter(src.id)}
+                      className={cn(
+                        "inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors",
+                        active
+                          ? "border-foreground/20 bg-foreground font-medium text-background"
+                          : "bg-background text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      <span className={src.kind === "upstream" ? "font-mono text-[11.5px]" : ""}>
+                        {label}
+                      </span>
+                      <span className="font-mono text-[11px] opacity-75">{src.componentCount}</span>
+                    </button>
+                  );
+                })}
+              </div>
             )}
           </div>
 
-          {/* SECTION: Components */}
+          {/* SECTION: Components (100% Read-Only & Config-Driven) */}
           {activeSection === "components" && (
             <div className="flex flex-col gap-6">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="relative w-60">
-                  <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                  <Input
-                    value={componentSearch}
-                    onChange={(e) => setComponentSearch(e.target.value)}
-                    placeholder={t("ds.filterComponents")}
-                    className="h-8 pl-8 text-xs"
-                  />
-                </div>
-                {!readOnly && (
-                  <Button size="sm" variant="outline" onClick={() => setNewCompOpen(true)}>
-                    <PlusIcon data-icon="inline-start" /> {t("ds.deriveComponent")}
-                  </Button>
-                )}
+              <div className="relative w-60">
+                <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  value={componentSearch}
+                  onChange={(e) => setComponentSearch(e.target.value)}
+                  placeholder={t("ds.filterComponents")}
+                  className="h-8 pl-8 text-xs"
+                />
               </div>
 
-              <div className="grid grid-cols-1 gap-6 lg:grid-cols-[180px_minmax(0,1fr)]">
-                {/* Quiet component index */}
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-[200px_1fr]">
+                {/* Component Index List (clean — no 2v/3v noise; source/override badge when merged) */}
                 <div className="flex flex-col gap-0.5">
                   {filteredComponents.map((comp) => {
-                    const active = comp.id === activeComponent?.id;
+                    const compKey = `${comp.sourceId}::${comp.id}`;
+                    const active =
+                      activeComponent &&
+                      `${activeComponent.sourceId}::${activeComponent.id}` === compKey;
                     return (
                       <button
-                        key={comp.id}
+                        key={compKey}
                         type="button"
-                        onClick={() => setSelectedComponentId(comp.id)}
+                        onClick={() => setSelectedComponentKey(compKey)}
                         className={cn(
-                          "flex h-8 items-center justify-between rounded-md px-2.5 text-left text-[13px] transition-colors",
+                          "flex h-8 items-center justify-between gap-2 rounded-lg px-2.5 text-left text-[13px] transition-colors",
                           active
-                            ? "bg-muted font-medium text-foreground"
-                            : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
+                            ? "bg-accent font-medium text-foreground"
+                            : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
                         )}
                       >
                         <span className="truncate">{comp.name}</span>
-                        <span className="font-mono text-[10.5px] text-muted-foreground">
-                          {Object.keys(comp.variants).length}v
-                        </span>
+                        {renderSourceBadge(comp)}
                       </button>
                     );
                   })}
                 </div>
 
-                {/* Component Stage & Spec */}
+                {/* Component Specimen & Live Isolated Sandbox */}
                 {activeComponent && (
-                  <div className="flex min-w-0 flex-col gap-5">
-                    <div className="flex items-start justify-between gap-4">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h2 className="truncate text-base font-semibold text-foreground">
-                            {activeComponent.name}
-                          </h2>
-                          <span className="font-mono text-xs text-muted-foreground">
-                            {activeComponent.id}
-                          </span>
-                        </div>
-                        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                          {activeComponent.description}
-                        </p>
+                  <div className="flex min-w-0 flex-col gap-6">
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-base font-semibold tracking-tight text-foreground">
+                          {activeComponent.name}
+                        </h2>
+                        <span className="font-mono text-xs text-muted-foreground">
+                          {activeComponent.id}
+                        </span>
+                        {renderSourceBadge(activeComponent)}
                       </div>
-                      <Badge variant="outline" className="shrink-0">
-                        {t("ds.dimsCount", { count: Object.keys(activeComponent.variants).length })}
-                      </Badge>
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        {activeComponent.description}
+                      </p>
                     </div>
 
-                    <ComponentSandboxStage
-                      component={activeComponent}
-                      variantState={variantState}
-                      liveServerUrl={liveServer?.url ?? null}
-                      isCompiled={Boolean(
-                        liveServer?.buildStatus?.components.some(
-                          (c) => c.id.toLowerCase() === activeComponent.id.toLowerCase(),
-                        ),
+                    {/* Primary Interactive Component Sandbox */}
+                    <div className="overflow-hidden rounded-xl border bg-background">
+                      {activeComponent.entry && activeServerUrl ? (
+                        <div className="h-[260px] w-full">
+                          <SandboxRenderer
+                            key={`${isProjectMode ? (selectedProjectId ?? "proj") : (dsId ?? "ds")}:${activeComponent.sourceId}:${activeComponent.id}:${activeComponent.entry.file}:${activeComponent.entry.export ?? ""}`}
+                            serverUrl={activeServerUrl}
+                            source={isProjectMode ? activeComponent.sourceId : undefined}
+                            target={{
+                              file: activeComponent.entry.file,
+                              export: activeComponent.entry.export,
+                              props: {
+                                ...(activeComponent.entry.props ?? {}),
+                                ...variantState,
+                              },
+                            }}
+                            mode="component"
+                            label={activeComponent.name}
+                            title={`${activeComponent.name} sandbox`}
+                            interactive
+                            className="h-full w-full border-0"
+                          />
+                        </div>
+                      ) : (
+                        <div className="flex h-[200px] flex-col items-center justify-center gap-2 px-6 text-center">
+                          <div className="text-xs font-medium text-foreground">
+                            {t("ds.noEntryConfigured", { id: activeComponent.id })}
+                          </div>
+                          <p className="max-w-md text-[11px] leading-relaxed text-muted-foreground">
+                            {t("ds.noEntryConfiguredDesc")}
+                          </p>
+                        </div>
                       )}
-                      readOnly={readOnly}
-                      busy={busy}
-                      onGenerateSandbox={() => {
-                        void saveComponentAndSync(
-                          activeComponent,
-                          buildStarterComponentTsx(activeComponent),
-                        );
-                      }}
-                    />
+                    </div>
 
-                    {/* Compact variant strip */}
+                    {/* Interactive Variant Props Switcher */}
                     {Object.keys(activeComponent.variants).length > 0 && (
-                      <div className="flex flex-wrap items-center gap-4 border-b pb-4">
-                        {Object.entries(activeComponent.variants).map(([dimName, dim]) => (
-                          <div key={dimName} className="flex items-center gap-2">
-                            <span className="font-mono text-xs text-muted-foreground">
-                              {dimName}
+                      <div className="flex flex-wrap items-center gap-4">
+                        {Object.entries(activeComponent.variants).map(([dimKey, dim]) => (
+                          <div key={dimKey} className="flex items-center gap-2">
+                            <span className="font-mono text-[11px] text-muted-foreground">
+                              {dimKey}
                             </span>
                             <ToggleGroup
                               type="single"
                               variant="outline"
                               size="sm"
                               spacing={0}
-                              value={variantState[dimName] ?? dim.default}
-                              onValueChange={(val) => {
-                                if (val) setVariantState((prev) => ({ ...prev, [dimName]: val }));
+                              value={variantState[dimKey] ?? dim.default}
+                              onValueChange={(v) => {
+                                if (v) setVariantState((prev) => ({ ...prev, [dimKey]: v }));
                               }}
-                              className="flex-wrap"
                             >
-                              {dim.values.map((v) => (
-                                <ToggleGroupItem key={v} value={v}>
-                                  {v}
+                              {dim.values.map((val) => (
+                                <ToggleGroupItem key={val} value={val} className="h-6 px-2 text-xs">
+                                  {val}
                                 </ToggleGroupItem>
                               ))}
                             </ToggleGroup>
@@ -794,82 +709,105 @@ export function DesignSystemView({ onOpenRelease }: DesignSystemViewProps) {
                       </div>
                     )}
 
-                    {/* Editorial Usage Boundaries (2-column, zero Card boxes) */}
-                    <div className="grid grid-cols-1 gap-6 sm:grid-cols-2">
+                    {/* Config-Driven Composite Demos */}
+                    {activeComponent.demos &&
+                      activeComponent.demos.length > 0 &&
+                      activeServerUrl && (
+                        <div className="flex flex-col gap-3 border-t pt-5">
+                          <div className="text-xs font-medium text-foreground">
+                            {t("ds.demosHeading")}
+                          </div>
+                          <div className="flex flex-col gap-4">
+                            {activeComponent.demos.map((demo) => (
+                              <div
+                                key={demo.id}
+                                className="overflow-hidden rounded-xl border bg-background"
+                              >
+                                <div className="border-b bg-card px-4 py-2.5">
+                                  <div className="text-xs font-medium text-foreground">
+                                    {demo.title}
+                                  </div>
+                                  {demo.description && (
+                                    <p className="mt-0.5 text-[11px] text-muted-foreground">
+                                      {demo.description}
+                                    </p>
+                                  )}
+                                </div>
+                                <div className="h-[220px] w-full">
+                                  <SandboxRenderer
+                                    key={`${isProjectMode ? (selectedProjectId ?? "proj") : (dsId ?? "ds")}:${activeComponent.sourceId}:demo:${demo.id}:${demo.file}:${demo.export ?? ""}`}
+                                    serverUrl={activeServerUrl}
+                                    source={isProjectMode ? activeComponent.sourceId : undefined}
+                                    target={{
+                                      file: demo.file,
+                                      export: demo.export,
+                                      props: demo.props,
+                                    }}
+                                    mode="component"
+                                    label={demo.title}
+                                    title={demo.title}
+                                    interactive
+                                    className="h-full w-full border-0"
+                                  />
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                    {/* Usage Boundaries (Read-Only) */}
+                    <div className="grid grid-cols-1 gap-6 border-t pt-5 sm:grid-cols-2">
                       <div>
-                        <h3 className="mb-2 text-xs font-semibold text-foreground">
+                        <div className="mb-2 text-xs font-medium text-foreground">
                           {t("ds.whenToUse")}
-                        </h3>
+                        </div>
                         <ul className="flex flex-col gap-1.5 text-xs leading-relaxed text-muted-foreground">
                           {activeComponent.usage.whenToUse.map((line) => (
                             <li key={line} className="flex gap-2">
-                              <span className="text-live">•</span>
+                              <span className="mt-1.5 size-1 shrink-0 rounded-full bg-live" />
                               <span>{line}</span>
                             </li>
                           ))}
                         </ul>
                       </div>
                       <div>
-                        <h3 className="mb-2 text-xs font-semibold text-foreground">
+                        <div className="mb-2 text-xs font-medium text-foreground">
                           {t("ds.avoidInstead")}
-                        </h3>
+                        </div>
                         <ul className="flex flex-col gap-1.5 text-xs leading-relaxed text-muted-foreground">
                           {activeComponent.usage.avoid.map((line) => (
                             <li key={line} className="flex gap-2">
-                              <span className="text-destructive">•</span>
+                              <span className="mt-1.5 size-1 shrink-0 rounded-full bg-destructive" />
                               <span>{line}</span>
                             </li>
                           ))}
-                          {activeComponent.usage.instead.map((item) => (
-                            <li key={`${item.scenario}-${item.use}`} className="flex gap-2">
+                          {activeComponent.usage.instead.map((rule) => (
+                            <li key={rule.scenario} className="flex gap-2">
                               <ArrowRightIcon className="mt-0.5 size-3 shrink-0 text-primary" />
                               <span>
-                                {t("ds.insteadLinePre")} <strong>{item.scenario}</strong>
-                                {t("ds.insteadLineMid")} <strong>{item.use}</strong>
+                                {t("ds.insteadLinePre")}{" "}
+                                <strong className="font-medium text-foreground">
+                                  {rule.scenario}
+                                </strong>
+                                {t("ds.insteadLineMid")}{" "}
+                                <strong className="font-medium text-foreground">{rule.use}</strong>.
                               </span>
                             </li>
                           ))}
                         </ul>
                       </div>
                     </div>
-
-                    {/* Inline Contract Sync */}
-                    {!readOnly && (
-                      <div className="flex flex-col gap-2 border-t pt-4">
-                        <label
-                          htmlFor="comp-desc-edit"
-                          className="text-xs font-medium text-muted-foreground"
-                        >
-                          {t("ds.contractDescription")}
-                        </label>
-                        <div className="flex gap-2">
-                          <Input
-                            id="comp-desc-edit"
-                            value={editingDescription}
-                            onChange={(e) => setEditingDescription(e.target.value)}
-                            className="h-8 text-xs"
-                          />
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={busy}
-                            onClick={() => void handleSaveComponent()}
-                          >
-                            <RefreshCwIcon data-icon="inline-start" /> {t("ds.saveAndSync")}
-                          </Button>
-                        </div>
-                      </div>
-                    )}
                   </div>
                 )}
               </div>
             </div>
           )}
 
-          {/* SECTION: Tokens */}
+          {/* SECTION: Design Tokens */}
           {activeSection === "tokens" && (
             <div className="flex flex-col gap-6">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <p className="text-xs text-muted-foreground">{t("ds.tokensIntro")}</p>
                 <Button size="xs" variant="outline" onClick={() => setExportOpen(true)}>
                   <Code2Icon data-icon="inline-start" /> {t("ds.exportMultiPlatform")}
@@ -877,45 +815,60 @@ export function DesignSystemView({ onOpenRelease }: DesignSystemViewProps) {
               </div>
 
               {(["semantic", "component", "primitive"] as const).map((tier) => {
-                const items = flatTokens.filter((tItem) => tItem.tier === tier);
+                const items = flatTokens.filter((tk) => tk.tier === tier);
                 if (items.length === 0) return null;
                 return (
                   <div key={tier} className="flex flex-col gap-2">
-                    <h2 className="text-xs font-semibold text-foreground">
-                      {tierTitle(tier)}{" "}
-                      <span className="font-mono font-normal text-muted-foreground">
-                        ({items.length})
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-xs font-medium text-foreground">{tierTitle(tier)}</h3>
+                      <span className="font-mono text-[11px] text-muted-foreground">
+                        {items.length}
                       </span>
-                    </h2>
+                    </div>
                     <div className="divide-y rounded-xl border">
-                      {items.map((tok) => {
-                        const isColor =
-                          tok.type === "color" ||
-                          /^#|^rgb|^hsl|^oklch/i.test(tok.resolvedValue.trim());
+                      {items.map((item) => {
+                        const isColor = item.type === "color";
+                        const copied = copiedToken === item.path;
+                        const srcInfo = tokenSources[item.path];
                         return (
                           <button
-                            key={tok.path}
+                            key={item.path}
                             type="button"
-                            onClick={() => copyTokenVar(tok.path)}
-                            className="flex w-full items-center justify-between gap-4 px-3.5 py-2 text-left text-xs transition-colors hover:bg-muted/50"
+                            onClick={() => copyTokenVar(item.path)}
+                            className="flex w-full items-center justify-between gap-4 px-3.5 py-2.5 text-left text-xs transition-colors hover:bg-muted/40"
                           >
-                            <div className="flex min-w-0 items-center gap-2.5">
+                            <div className="flex min-w-0 items-center gap-3">
                               {isColor ? (
                                 <span
-                                  className="size-4 shrink-0 rounded border"
-                                  style={{ backgroundColor: tok.resolvedValue }}
+                                  className="size-4 shrink-0 rounded-[4px] border"
+                                  style={{ backgroundColor: item.resolvedValue }}
                                 />
                               ) : (
-                                <span className="flex size-4 shrink-0 items-center justify-center rounded border bg-muted font-mono text-[9px] text-muted-foreground">
-                                  #
+                                <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] bg-muted font-mono text-[9px] text-muted-foreground">
+                                  T
                                 </span>
                               )}
-                              <span className="truncate font-mono text-foreground">{tok.path}</span>
+                              <span className="truncate font-mono text-foreground">
+                                {item.path}
+                              </span>
+                              {showSourceBadges && srcInfo?.overrides && (
+                                <span className="shrink-0 rounded bg-primary/12 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                                  {t("ds.localOverride")}
+                                </span>
+                              )}
                             </div>
                             <div className="flex shrink-0 items-center gap-3 font-mono text-[11px] text-muted-foreground">
-                              <span className="max-w-44 truncate">{tok.resolvedValue}</span>
-                              {copiedToken === tok.path ? (
-                                <CheckIcon className="size-3 text-live" />
+                              {srcInfo?.overrides && (
+                                <span className="hidden line-through opacity-60 sm:inline">
+                                  {srcInfo.overrides.previousValue}
+                                </span>
+                              )}
+                              {item.rawValue !== item.resolvedValue && (
+                                <span className="hidden opacity-60 sm:inline">{item.rawValue}</span>
+                              )}
+                              <span className="text-foreground">{item.resolvedValue}</span>
+                              {copied ? (
+                                <CheckIcon className="size-3.5 text-live" />
                               ) : (
                                 <CopyIcon className="size-3 opacity-40" />
                               )}
@@ -930,105 +883,99 @@ export function DesignSystemView({ onOpenRelease }: DesignSystemViewProps) {
             </div>
           )}
 
-          {/* SECTION: Foundation */}
+          {/* SECTION: Foundation (Read-Only) */}
           {activeSection === "foundation" && (
             <div className="flex flex-col gap-6">
-              <div className="divide-y rounded-xl border">
-                <div className="flex items-center justify-between gap-4 px-4 py-3 text-xs">
-                  <div>
-                    <div className="font-medium text-foreground">{t("ds.navShell")}</div>
-                    <div className="text-muted-foreground">{t("ds.navShellDesc")}</div>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="rounded-xl border p-4">
+                  <div className="text-xs font-medium text-foreground">{t("ds.navShell")}</div>
+                  <p className="mt-1 text-xs text-muted-foreground">{t("ds.navShellDesc")}</p>
+                  <div className="mt-3 font-mono text-xs text-foreground">
+                    {snapshot.foundation.layoutFramework.shell} ·{" "}
+                    {snapshot.foundation.layoutFramework.gridColumns} cols
                   </div>
-                  <span className="font-mono text-foreground">
-                    {snapshot.foundation.layoutFramework.shell}
-                  </span>
                 </div>
-                <div className="flex items-center justify-between gap-4 px-4 py-3 text-xs">
-                  <div>
-                    <div className="font-medium text-foreground">{t("ds.defaultDensity")}</div>
-                    <div className="text-muted-foreground">{t("ds.defaultDensityDesc")}</div>
+                <div className="rounded-xl border p-4">
+                  <div className="text-xs font-medium text-foreground">
+                    {t("ds.defaultDensity")}
                   </div>
-                  <ToggleGroup
-                    type="single"
-                    variant="outline"
-                    size="sm"
-                    spacing={0}
-                    disabled={readOnly}
-                    value={densityDraft}
-                    onValueChange={(v) => {
-                      if (v) setDensityDraft(v as "compact" | "comfortable" | "spacious");
-                    }}
-                  >
-                    <ToggleGroupItem value="compact">{t("ds.densityCompact")}</ToggleGroupItem>
-                    <ToggleGroupItem value="comfortable">
-                      {t("ds.densityComfortable")}
-                    </ToggleGroupItem>
-                    <ToggleGroupItem value="spacious">{t("ds.densitySpacious")}</ToggleGroupItem>
-                  </ToggleGroup>
+                  <p className="mt-1 text-xs text-muted-foreground">{t("ds.defaultDensityDesc")}</p>
+                  <div className="mt-3 font-mono text-xs text-foreground">
+                    {snapshot.foundation.layoutFramework.density}
+                  </div>
                 </div>
-                <div className="flex flex-col gap-2 px-4 py-3 text-xs">
-                  <div className="font-medium text-foreground">{t("ds.voicePhilosophy")}</div>
-                  <Textarea
-                    rows={3}
-                    disabled={readOnly}
-                    value={toneDraft}
-                    onChange={(e) => setToneDraft(e.target.value)}
-                    className="text-xs"
-                  />
-                  {!readOnly && (
-                    <div className="flex justify-end">
-                      <Button
-                        size="xs"
-                        disabled={busy}
-                        onClick={() =>
-                          void saveFoundation({
-                            ...snapshot.foundation,
-                            toneOfVoice: toneDraft,
-                            layoutFramework: {
-                              ...snapshot.foundation.layoutFramework,
-                              density: densityDraft,
-                            },
-                          })
-                        }
-                      >
-                        {t("ds.saveFoundation")}
-                      </Button>
-                    </div>
-                  )}
+              </div>
+
+              <div className="rounded-xl border p-4">
+                <div className="mb-2 text-xs font-medium text-foreground">
+                  {t("ds.voicePhilosophy")}
                 </div>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  {snapshot.foundation.toneOfVoice}
+                </p>
+                {snapshot.foundation.principles.length > 0 && (
+                  <ul className="mt-3 flex flex-col gap-1.5 border-t pt-3 text-xs text-muted-foreground">
+                    {snapshot.foundation.principles.map((p) => (
+                      <li key={p} className="flex gap-2">
+                        <span className="mt-1.5 size-1 shrink-0 rounded-full bg-foreground/40" />
+                        <span>{p}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             </div>
           )}
 
           {/* SECTION: Patterns */}
           {activeSection === "patterns" && (
-            <div className="flex flex-col divide-y rounded-xl border">
-              {snapshot.patterns.length === 0 ? (
-                <div className="p-8 text-center text-xs text-muted-foreground">
+            <div className="flex flex-col gap-4">
+              {filteredPatterns.length === 0 ? (
+                <div className="rounded-xl border border-dashed p-10 text-center text-xs text-muted-foreground">
                   {t("ds.noPatterns")}
                 </div>
               ) : (
-                snapshot.patterns.map((pattern) => (
-                  <div key={pattern.id} className="flex flex-col gap-2 p-4">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-medium text-foreground">{pattern.name}</span>
-                      <span className="font-mono text-[11px] text-muted-foreground">
-                        {pattern.id}
-                      </span>
-                    </div>
-                    <p className="text-xs leading-relaxed text-muted-foreground">
-                      {pattern.description}
-                    </p>
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      {pattern.slots.map((slot) => (
-                        <span
-                          key={slot.name}
-                          className="rounded-md border bg-muted/50 px-2 py-0.5 font-mono text-[11px] text-foreground"
-                        >
-                          {slot.name}
+                filteredPatterns.map((pat) => (
+                  <div
+                    key={`${pat.sourceId}::${pat.id}`}
+                    className="overflow-hidden rounded-xl border"
+                  >
+                    <div className="flex flex-col gap-2 p-5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-semibold text-foreground">{pat.name}</span>
+                          {renderSourceBadge(pat)}
+                        </div>
+                        <span className="font-mono text-[11px] text-muted-foreground">
+                          {pat.id}
                         </span>
-                      ))}
+                      </div>
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        {pat.description}
+                      </p>
+                      <div className="mt-1 flex flex-wrap gap-1.5">
+                        {pat.components.map((c) => (
+                          <Badge key={c} variant="secondary" className="font-mono text-[10.5px]">
+                            {c}
+                          </Badge>
+                        ))}
+                      </div>
                     </div>
+                    {pat.entry && activeServerUrl && (
+                      <div className="h-[240px] w-full border-t bg-background">
+                        <SandboxRenderer
+                          key={`pattern:${pat.sourceId}:${pat.id}:${pat.entry.file}`}
+                          serverUrl={activeServerUrl}
+                          source={isProjectMode ? pat.sourceId : undefined}
+                          target={pat.entry}
+                          mode="component"
+                          label={pat.name}
+                          title={pat.name}
+                          interactive
+                          className="h-full w-full border-0"
+                        />
+                      </div>
+                    )}
                   </div>
                 ))
               )}
@@ -1037,21 +984,44 @@ export function DesignSystemView({ onOpenRelease }: DesignSystemViewProps) {
 
           {/* SECTION: Exemplars */}
           {activeSection === "exemplars" && (
-            <div className="flex flex-col divide-y rounded-xl border">
-              {snapshot.exemplars.length === 0 ? (
-                <div className="p-8 text-center text-xs text-muted-foreground">
+            <div className="flex flex-col gap-4">
+              {filteredExemplars.length === 0 ? (
+                <div className="rounded-xl border border-dashed p-10 text-center text-xs text-muted-foreground">
                   {t("ds.noExemplars")}
                 </div>
               ) : (
-                snapshot.exemplars.map((ex) => (
-                  <div key={ex.id} className="flex flex-col gap-1.5 p-4 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-medium text-foreground">{ex.name}</span>
-                      <span className="font-mono text-[11px] text-muted-foreground">
-                        {ex.route}
-                      </span>
+                filteredExemplars.map((ex) => (
+                  <div
+                    key={`${ex.sourceId}::${ex.id}`}
+                    className="overflow-hidden rounded-xl border"
+                  >
+                    <div className="flex flex-col gap-1.5 p-5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-semibold text-foreground">{ex.name}</span>
+                          {renderSourceBadge(ex)}
+                        </div>
+                        <span className="font-mono text-[11px] text-muted-foreground">{ex.id}</span>
+                      </div>
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        {ex.description}
+                      </p>
                     </div>
-                    <p className="text-muted-foreground">{ex.description}</p>
+                    {ex.entry && activeServerUrl && (
+                      <div className="h-[260px] w-full border-t bg-background">
+                        <SandboxRenderer
+                          key={`exemplar:${ex.sourceId}:${ex.id}:${ex.entry.file}`}
+                          serverUrl={activeServerUrl}
+                          source={isProjectMode ? ex.sourceId : undefined}
+                          target={ex.entry}
+                          mode="component"
+                          label={ex.name}
+                          title={ex.name}
+                          interactive
+                          className="h-full w-full border-0"
+                        />
+                      </div>
+                    )}
                   </div>
                 ))
               )}
@@ -1061,23 +1031,22 @@ export function DesignSystemView({ onOpenRelease }: DesignSystemViewProps) {
           {/* SECTION: DDR */}
           {activeSection === "ddr" && (
             <div className="flex flex-col gap-4">
-              <div className="inline-flex w-fit items-center gap-0.5 rounded-lg bg-muted p-0.5">
+              <ToggleGroup
+                type="single"
+                variant="outline"
+                size="sm"
+                spacing={0}
+                value={ddrStatusFilter}
+                onValueChange={(v) => {
+                  if (v) setDdrStatusFilter(v as "ALL" | Ddr["status"]);
+                }}
+              >
                 {(["ALL", "Accepted", "Proposed", "Superseded"] as const).map((status) => (
-                  <button
-                    key={status}
-                    type="button"
-                    onClick={() => setDdrStatusFilter(status)}
-                    className={cn(
-                      "h-7 rounded-md px-2.5 text-xs transition-colors",
-                      ddrStatusFilter === status
-                        ? "bg-card font-medium text-foreground shadow-2xs"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
+                  <ToggleGroupItem key={status} value={status} className="h-7 px-2.5 text-xs">
                     {ddrStatusLabel(status)}
-                  </button>
+                  </ToggleGroupItem>
                 ))}
-              </div>
+              </ToggleGroup>
 
               <div className="flex flex-col divide-y rounded-xl border">
                 {filteredDdrs.length === 0 ? (
@@ -1086,36 +1055,24 @@ export function DesignSystemView({ onOpenRelease }: DesignSystemViewProps) {
                   </div>
                 ) : (
                   filteredDdrs.map((ddr) => (
-                    <div key={ddr.id} className="flex flex-col gap-1.5 p-4 text-xs">
-                      <div className="flex items-center justify-between gap-3">
+                    <div key={`${ddr.sourceId}:${ddr.id}`} className="flex flex-col gap-1.5 p-4">
+                      <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
-                          <span className="font-mono text-[11px] text-muted-foreground">
-                            {ddr.id}
-                          </span>
-                          <span
-                            className={cn(
-                              "font-medium text-foreground",
-                              ddr.status === "Superseded" && "line-through opacity-60",
-                            )}
-                          >
-                            {ddr.title}
-                          </span>
+                          <span className="font-mono text-xs text-muted-foreground">{ddr.id}</span>
+                          <span className="text-sm font-medium text-foreground">{ddr.title}</span>
+                          {renderSourceBadge(ddr)}
                         </div>
-                        <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                          <span
-                            className={cn(
-                              "size-1.5 rounded-full",
-                              ddr.status === "Accepted"
-                                ? "bg-live"
-                                : ddr.status === "Proposed"
-                                  ? "bg-amber-500"
-                                  : "bg-muted-foreground/40",
-                            )}
-                          />
+                        <Badge
+                          variant={ddr.status === "Accepted" ? "secondary" : "outline"}
+                          className="text-[11px]"
+                        >
                           {ddrStatusLabel(ddr.status)}
-                        </span>
+                        </Badge>
                       </div>
-                      <p className="leading-relaxed text-muted-foreground">{ddr.decision}</p>
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        {ddr.decision}
+                      </p>
+                      <p className="text-[11px] text-muted-foreground/80">{ddr.rationale}</p>
                     </div>
                   ))
                 )}
@@ -1127,8 +1084,8 @@ export function DesignSystemView({ onOpenRelease }: DesignSystemViewProps) {
           {activeSection === "exceptions" && (
             <div className="flex flex-col gap-4">
               {exceptionsResult && exceptionsResult.upgradeRecommendations.length > 0 && (
-                <div className="flex items-center gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-xs">
-                  <AlertTriangleIcon className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                <div className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-xs text-amber-700 dark:text-amber-300">
+                  <AlertTriangleIcon className="size-4 shrink-0" />
                   <span>
                     {t("ds.exceptionUpgradeAlert", {
                       count: exceptionsResult.upgradeRecommendations.length,
@@ -1167,79 +1124,14 @@ export function DesignSystemView({ onOpenRelease }: DesignSystemViewProps) {
         </div>
       </ScrollArea>
 
-      {/* Derive New Component Dialog */}
-      <Dialog open={newCompOpen} onOpenChange={setNewCompOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>{t("ds.deriveModalTitle")}</DialogTitle>
-            <DialogDescription>{t("ds.deriveModalDesc")}</DialogDescription>
-          </DialogHeader>
-          <FieldGroup>
-            <Field>
-              <FieldLabel htmlFor="nc-id">{t("ds.compIdLabel")}</FieldLabel>
-              <Input
-                id="nc-id"
-                value={newCompId}
-                onChange={(e) => setNewCompId(e.target.value)}
-                className="font-mono"
-              />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="nc-name">{t("ds.compNameLabel")}</FieldLabel>
-              <Input
-                id="nc-name"
-                value={newCompName}
-                onChange={(e) => setNewCompName(e.target.value)}
-              />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="nc-desc">{t("ds.compDescLabel")}</FieldLabel>
-              <Textarea
-                id="nc-desc"
-                rows={2}
-                value={newCompDesc}
-                onChange={(e) => setNewCompDesc(e.target.value)}
-              />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="nc-when">{t("ds.compWhenLabel")}</FieldLabel>
-              <Input
-                id="nc-when"
-                value={newCompWhen}
-                onChange={(e) => setNewCompWhen(e.target.value)}
-              />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="nc-avoid">{t("ds.compAvoidLabel")}</FieldLabel>
-              <Input
-                id="nc-avoid"
-                value={newCompAvoid}
-                onChange={(e) => setNewCompAvoid(e.target.value)}
-              />
-            </Field>
-          </FieldGroup>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setNewCompOpen(false)}>
-              {t("common.cancel")}
-            </Button>
-            <Button
-              disabled={busy || !newCompId.trim()}
-              onClick={() => void handleDeriveComponent()}
-            >
-              {t("ds.deriveSubmit")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Multi-Platform Token Export Modal */}
+      {/* Multi-Platform Token Export Modal (Fixed Horizontal/Vertical Overflow) */}
       <Dialog open={exportOpen} onOpenChange={setExportOpen}>
-        <DialogContent className="max-w-2xl">
+        <DialogContent className="max-w-2xl overflow-hidden">
           <DialogHeader>
             <DialogTitle>{t("ds.exportModalTitle")}</DialogTitle>
             <DialogDescription>{t("ds.exportModalDesc")}</DialogDescription>
           </DialogHeader>
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
             <ToggleGroup
               type="single"
               variant="outline"
@@ -1266,9 +1158,11 @@ export function DesignSystemView({ onOpenRelease }: DesignSystemViewProps) {
               <CopyIcon data-icon="inline-start" /> {t("common.copy")}
             </Button>
           </div>
-          <ScrollArea className="max-h-[48vh] rounded-lg border bg-muted/40 p-3">
-            <pre className="font-mono text-[11px] leading-relaxed">{exportedCode}</pre>
-          </ScrollArea>
+          <div className="min-w-0 w-full max-h-[48vh] overflow-auto rounded-lg border bg-muted/40 p-3">
+            <pre className="w-max min-w-full font-mono text-[11px] leading-relaxed">
+              {exportedCode}
+            </pre>
+          </div>
         </DialogContent>
       </Dialog>
     </div>

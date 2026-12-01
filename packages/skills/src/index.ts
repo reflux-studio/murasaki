@@ -26,7 +26,7 @@ export const BUNDLED_SKILLS: PalladioSkillEntry[] = [
     title: "Design System Extraction",
     stage: "extract",
     description:
-      "Scan a local Production Repo to extract W3C DTCG Tokens, global CSS overrides, pure-UI Visual Twins, cross-platform targetMapping, and Exemplars into a DesignSystem Sandbox.",
+      "Scan a local Production Repo to extract W3C DTCG Tokens, global CSS overrides, pure-UI Visual Twins, and Exemplars into a DesignSystem Sandbox.",
     skillFilePath: path.join(SKILLS_ROOT, "ds-extract", "SKILL.md"),
   },
   {

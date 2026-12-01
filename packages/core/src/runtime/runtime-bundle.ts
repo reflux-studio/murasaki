@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import * as esbuild from "esbuild";
@@ -8,10 +8,13 @@ import { createPreviewBridgeScript } from "../workbench/source-resolver.js";
 
 const nodeRequire = createRequire(import.meta.url);
 
-export interface PalladioRuntimeBundle {
+export interface PalladioEsmRuntimeBundle {
   versionHash: string;
-  runtimeJs: string;
+  bundleDir: string;
+  files: Map<string, string>;
+  importMap: { imports: Record<string, string> };
   uiSdkWebCss: string;
+  bridgeJs: string;
   externals: string[];
   uiSdkReactSubpaths: string[];
 }
@@ -23,14 +26,18 @@ interface PackageJsonWithExports {
 
 let cachedMeta: {
   corePkgDir: string;
+  runtimeSourcePath: string;
   uiSdkCorePkgDir: string;
-  uiSdkReactPkgDir: string;
   uiSdkReactSubpaths: string[];
   externals: string[];
   versionHash: string;
 } | null = null;
 
-let cachedBundlePromise: Promise<PalladioRuntimeBundle> | null = null;
+let cachedEsmBundlePromise: Promise<PalladioEsmRuntimeBundle> | null = null;
+
+function sanitizeEntryKey(subpath: string): string {
+  return subpath.replace(/[^a-zA-Z0-9_-]+/g, "--");
+}
 
 function resolveRuntimeMeta() {
   if (cachedMeta) {
@@ -39,9 +46,9 @@ function resolveRuntimeMeta() {
 
   const corePkgJsonPath = path.resolve(import.meta.dirname, "../../package.json");
   const corePkgDir = path.dirname(corePkgJsonPath);
+  const runtimeSourcePath = path.join(corePkgDir, "runtime-src", "palladio-runtime.tsx");
 
   const uiSdkReactPkgPath = nodeRequire.resolve("@ui-sdk/react/package.json");
-  const uiSdkReactPkgDir = path.dirname(uiSdkReactPkgPath);
   const uiSdkReactPkg = nodeRequire(uiSdkReactPkgPath) as PackageJsonWithExports;
 
   const uiSdkCorePkgPath = nodeRequire.resolve("@ui-sdk/core/package.json");
@@ -49,6 +56,7 @@ function resolveRuntimeMeta() {
   const uiSdkCorePkg = nodeRequire(uiSdkCorePkgPath) as PackageJsonWithExports;
 
   const reactPkg = nodeRequire("react/package.json") as PackageJsonWithExports;
+  const lucidePkg = nodeRequire("lucide-react/package.json") as PackageJsonWithExports;
 
   const uiSdkReactSubpaths = Object.keys(uiSdkReactPkg.exports ?? {})
     .filter((k) => k.startsWith("./") && k !== "./package.json")
@@ -63,32 +71,35 @@ function resolveRuntimeMeta() {
     "react-dom/client",
     "@ui-sdk/core",
     ...uiSdkReactSubpaths.map((sub) => `@ui-sdk/react/${sub}`),
+    "lucide-react",
+    "@palladio/runtime",
   ];
 
   const bridgeHash = createHash("sha256")
     .update(createPreviewBridgeScript())
     .digest("hex")
     .slice(0, 12);
-  const versionHash = createHash("sha256")
-    .update(
-      JSON.stringify({
-        react: reactPkg.version ?? "19",
-        uiSdkCore: uiSdkCorePkg.version ?? "0.1",
-        uiSdkReact: uiSdkReactPkg.version ?? "0.1",
-        subpaths: uiSdkReactSubpaths.length,
-        bridgeHash,
-      }),
-    )
-    .digest("hex")
-    .slice(0, 16);
 
   cachedMeta = {
     corePkgDir,
+    runtimeSourcePath,
     uiSdkCorePkgDir,
-    uiSdkReactPkgDir,
     uiSdkReactSubpaths,
     externals,
-    versionHash,
+    versionHash: createHash("sha256")
+      .update(
+        JSON.stringify({
+          format: "esm-v4",
+          react: reactPkg.version ?? "19",
+          uiSdkCore: uiSdkCorePkg.version ?? "0.1",
+          uiSdkReact: uiSdkReactPkg.version ?? "0.1",
+          lucide: lucidePkg.version ?? "1",
+          subpaths: uiSdkReactSubpaths.length,
+          bridgeHash,
+        }),
+      )
+      .digest("hex")
+      .slice(0, 16),
   };
   return cachedMeta;
 }
@@ -120,109 +131,208 @@ async function readUiSdkWebCss(uiSdkCorePkgDir: string): Promise<string> {
   return readFile(fullPath, "utf8");
 }
 
-/**
- * Build (or load from disk/memory cache) the single self-contained Palladio browser runtime:
- * React 19 + ReactDOM 19 + @ui-sdk/core + all @ui-sdk/react/* primitives + createAgent() + Palladio Bridge.
- */
-export async function ensurePalladioRuntimeBundle(
-  cacheRootDir?: string,
-): Promise<PalladioRuntimeBundle> {
-  const meta = resolveRuntimeMeta();
+function buildImportMap(uiSdkReactSubpaths: string[]): { imports: Record<string, string> } {
+  const imports: Record<string, string> = {
+    react: "/__palladio/runtime/react.js",
+    "react/jsx-runtime": "/__palladio/runtime/react-jsx-runtime.js",
+    "react/jsx-dev-runtime": "/__palladio/runtime/react-jsx-runtime.js",
+    "react-dom": "/__palladio/runtime/react-dom.js",
+    "react-dom/client": "/__palladio/runtime/react-dom-client.js",
+    "@ui-sdk/core": "/__palladio/runtime/ui-sdk-core.js",
+    "lucide-react": "/__palladio/runtime/lucide-react.js",
+    "@palladio/runtime": "/__palladio/runtime/palladio-runtime.js",
+  };
+  for (const sub of uiSdkReactSubpaths) {
+    imports[`@ui-sdk/react/${sub}`] =
+      `/__palladio/runtime/ui-sdk-react--${sanitizeEntryKey(sub)}.js`;
+  }
+  return { imports };
+}
 
-  if (cachedBundlePromise) {
-    return cachedBundlePromise;
+function createCjsReexportEntry(pkgName: string): string {
+  const loaded = nodeRequire(pkgName) as Record<string, unknown>;
+  const keys = Object.keys(loaded)
+    .filter((k) => k !== "default" && k !== "__esModule" && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(k))
+    .sort();
+  return [
+    `import mod from ${JSON.stringify(pkgName)};`,
+    "export default mod;",
+    ...keys.map((k) => `export const ${k} = mod[${JSON.stringify(k)}];`),
+    "",
+  ].join("\n");
+}
+
+async function readJsTree(dir: string, prefix = ""): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  const items = await readdir(dir, { withFileTypes: true });
+  for (const item of items) {
+    const rel = prefix ? `${prefix}/${item.name}` : item.name;
+    const full = path.join(dir, item.name);
+    if (item.isDirectory()) {
+      for (const [k, v] of await readJsTree(full, rel)) {
+        map.set(k, v);
+      }
+    } else if (item.isFile() && item.name.endsWith(".js")) {
+      map.set(rel, await readFile(full, "utf8"));
+    }
+  }
+  return map;
+}
+
+/**
+ * Build (or load from disk cache) the shared-chunk Native ESM runtime bundle:
+ * React 19 + ReactDOM 19 + @ui-sdk/core + all @ui-sdk/react/* + lucide-react + @palladio/runtime.
+ *
+ * Uses `splitting: true` + `format: "esm"` so React is guaranteed to be a single shared chunk
+ * across every module loaded by the browser via `<script type="importmap">`.
+ */
+export async function ensurePalladioEsmRuntime(
+  cacheRootDir?: string,
+): Promise<PalladioEsmRuntimeBundle> {
+  const meta = resolveRuntimeMeta();
+  const runtimeSource = await readFile(meta.runtimeSourcePath, "utf8");
+  const sourceHash = createHash("sha256").update(runtimeSource).digest("hex").slice(0, 12);
+  const fullVersionHash = `${meta.versionHash}-${sourceHash}`;
+
+  if (cachedEsmBundlePromise) {
+    const existing = await cachedEsmBundlePromise;
+    if (existing.versionHash === fullVersionHash) {
+      return existing;
+    }
+    cachedEsmBundlePromise = null;
   }
 
-  cachedBundlePromise = (async () => {
-    const diskCacheDir = cacheRootDir
-      ? path.join(cacheRootDir, "runtime-bundle", meta.versionHash)
-      : null;
-    const diskJsPath = diskCacheDir ? path.join(diskCacheDir, "runtime.js") : null;
-    const diskCssPath = diskCacheDir ? path.join(diskCacheDir, "ui-sdk-web.css") : null;
+  cachedEsmBundlePromise = (async () => {
+    const baseCacheDir = cacheRootDir ?? path.join(meta.corePkgDir, ".palladio-runtime-cache");
+    const bundleDir = path.join(baseCacheDir, "esm-runtime", fullVersionHash);
+    const readyMarker = path.join(bundleDir, ".ready.json");
+    const uiSdkCssPath = path.join(bundleDir, "ui-sdk-web.css");
+    const bridgeJsPath = path.join(bundleDir, "bridge.js");
+    const importMap = buildImportMap(meta.uiSdkReactSubpaths);
 
-    if (diskJsPath && diskCssPath && existsSync(diskJsPath) && existsSync(diskCssPath)) {
-      const [runtimeJs, uiSdkWebCss] = await Promise.all([
-        readFile(diskJsPath, "utf8"),
-        readFile(diskCssPath, "utf8"),
+    if (existsSync(readyMarker) && existsSync(uiSdkCssPath) && existsSync(bridgeJsPath)) {
+      const [files, uiSdkWebCss, bridgeJs] = await Promise.all([
+        readJsTree(bundleDir),
+        readFile(uiSdkCssPath, "utf8"),
+        readFile(bridgeJsPath, "utf8"),
       ]);
       return {
-        versionHash: meta.versionHash,
-        runtimeJs,
+        versionHash: fullVersionHash,
+        bundleDir,
+        files,
+        importMap,
         uiSdkWebCss,
+        bridgeJs,
         externals: meta.externals,
         uiSdkReactSubpaths: meta.uiSdkReactSubpaths,
       };
     }
 
-    const entryLines = [
-      'import * as React from "react";',
-      'import * as ReactJsxRuntime from "react/jsx-runtime";',
-      'import * as ReactDom from "react-dom";',
-      'import * as ReactDomClient from "react-dom/client";',
-      'import * as UiSdkCore from "@ui-sdk/core";',
-      ...meta.uiSdkReactSubpaths.map(
-        (sub, idx) => `import * as UiSdkReact_${idx} from "@ui-sdk/react/${sub}";`,
-      ),
-      "const modules = {",
-      '  "react": React,',
-      '  "react/jsx-runtime": ReactJsxRuntime,',
-      '  "react/jsx-dev-runtime": ReactJsxRuntime,',
-      '  "react-dom": ReactDom,',
-      '  "react-dom/client": ReactDomClient,',
-      '  "@ui-sdk/core": UiSdkCore,',
-      ...meta.uiSdkReactSubpaths.map((sub, idx) => `  "@ui-sdk/react/${sub}": UiSdkReact_${idx},`),
-      "};",
-      "window.__PALLADIO_RUNTIME__ = modules;",
-      'const agentMod = modules["@ui-sdk/react/agent"];',
-      'if (agentMod && typeof agentMod.createAgent === "function" && !window.__PALLADIO_AGENT__) {',
-      "  window.__PALLADIO_AGENT__ = agentMod.createAgent();",
-      "}",
-    ];
+    const stagingDir = path.join(
+      baseCacheDir,
+      "esm-runtime",
+      `.staging-${fullVersionHash}-${process.pid}`,
+    );
+    const entryDir = path.join(stagingDir, ".entries");
+    const outDir = path.join(stagingDir, "out");
+    await rm(stagingDir, { recursive: true, force: true });
+    await mkdir(entryDir, { recursive: true });
+    await mkdir(outDir, { recursive: true });
 
-    const built = await esbuild.build({
-      stdin: {
-        contents: entryLines.join("\n"),
-        resolveDir: meta.corePkgDir,
-        loader: "js",
-      },
+    const virtualEntries: Record<string, string> = {
+      react: createCjsReexportEntry("react"),
+      "react-jsx-runtime": createCjsReexportEntry("react/jsx-runtime"),
+      "react-dom": createCjsReexportEntry("react-dom"),
+      "react-dom-client": createCjsReexportEntry("react-dom/client"),
+      "ui-sdk-core": 'export * from "@ui-sdk/core";\n',
+      "lucide-react": 'export * from "lucide-react";\n',
+    };
+    for (const sub of meta.uiSdkReactSubpaths) {
+      virtualEntries[`ui-sdk-react--${sanitizeEntryKey(sub)}`] =
+        `export * from "@ui-sdk/react/${sub}";\n`;
+    }
+
+    const entryPoints: Record<string, string> = {
+      "palladio-runtime": meta.runtimeSourcePath,
+    };
+    await Promise.all(
+      Object.entries(virtualEntries).map(async ([key, code]) => {
+        const filePath = path.join(entryDir, `${key}.js`);
+        await writeFile(filePath, code, "utf8");
+        entryPoints[key] = filePath;
+      }),
+    );
+
+    await esbuild.build({
+      entryPoints,
+      outdir: outDir,
       bundle: true,
-      minify: true,
-      format: "iife",
+      splitting: true,
+      format: "esm",
       platform: "browser",
       target: ["es2022"],
+      minify: true,
+      jsx: "automatic",
+      jsxImportSource: "react",
+      absWorkingDir: meta.corePkgDir,
+      nodePaths: [path.join(meta.corePkgDir, "node_modules")],
       define: {
         "process.env.NODE_ENV": '"production"',
       },
-      write: false,
+      chunkNames: "chunks/[name]-[hash]",
       logLevel: "silent",
     });
 
-    const coreBundleCode = built.outputFiles[0]?.text ?? "";
-    const bridgeCode = createPreviewBridgeScript();
-    const runtimeJs = `${coreBundleCode}\n${bridgeCode}\n`;
     const uiSdkWebCss = await readUiSdkWebCss(meta.uiSdkCorePkgDir);
+    const bridgeJs = createPreviewBridgeScript();
 
-    if (diskCacheDir && diskJsPath && diskCssPath) {
-      await mkdir(diskCacheDir, { recursive: true });
-      await Promise.all([
-        writeFile(diskJsPath, runtimeJs, "utf8"),
-        writeFile(diskCssPath, uiSdkWebCss, "utf8"),
-      ]);
+    await mkdir(bundleDir, { recursive: true });
+    const files = new Map<string, string>();
+
+    async function collectOutFiles(dir: string, prefix = ""): Promise<void> {
+      const items = await readdir(dir, { withFileTypes: true });
+      for (const item of items) {
+        const rel = prefix ? `${prefix}/${item.name}` : item.name;
+        const srcFull = path.join(dir, item.name);
+        if (item.isDirectory()) {
+          await mkdir(path.join(bundleDir, rel), { recursive: true });
+          await collectOutFiles(srcFull, rel);
+        } else if (item.name.endsWith(".js")) {
+          const content = await readFile(srcFull, "utf8");
+          await writeFile(path.join(bundleDir, rel), content, "utf8");
+          files.set(rel, content);
+        }
+      }
     }
 
+    await collectOutFiles(outDir);
+    await Promise.all([
+      writeFile(uiSdkCssPath, uiSdkWebCss, "utf8"),
+      writeFile(bridgeJsPath, bridgeJs, "utf8"),
+      writeFile(
+        readyMarker,
+        JSON.stringify({ versionHash: fullVersionHash, builtAt: new Date().toISOString() }),
+        "utf8",
+      ),
+    ]);
+    await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+
     return {
-      versionHash: meta.versionHash,
-      runtimeJs,
+      versionHash: fullVersionHash,
+      bundleDir,
+      files,
+      importMap,
       uiSdkWebCss,
+      bridgeJs,
       externals: meta.externals,
       uiSdkReactSubpaths: meta.uiSdkReactSubpaths,
     };
   })();
 
   try {
-    return await cachedBundlePromise;
+    return await cachedEsmBundlePromise;
   } catch (err) {
-    cachedBundlePromise = null;
+    cachedEsmBundlePromise = null;
     throw err;
   }
 }

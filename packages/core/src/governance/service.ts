@@ -352,7 +352,14 @@ export class GovernanceService {
 
     // Target scope is upstream DesignSystem (atomic write + SemVer release)
     const manifest = await this.projectService.readManifest(resolved.dir);
-    const dsId = manifest.designSystem.id;
+    const primaryDs = manifest.designSystems?.[0] ?? manifest.designSystem;
+    if (!primaryDs) {
+      throw new GovernanceError(
+        "DESIGN_SYSTEM_NOT_FOUND",
+        `Project "${projectId}" does not reference any upstream DesignSystem.`,
+      );
+    }
+    const dsId = primaryDs.id;
     const dsEntry = await this.homeStore.getDesignSystemEntry(dsId);
     if (!dsEntry) {
       throw new GovernanceError("DESIGN_SYSTEM_NOT_FOUND", `DesignSystem "${dsId}" not found.`);

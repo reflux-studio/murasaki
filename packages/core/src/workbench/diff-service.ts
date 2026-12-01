@@ -10,13 +10,18 @@ import {
 } from "../governance/service.js";
 import {
   addDetachedWorktree,
+  getHeadSha,
+  listChangedFilesBetweenRefs,
+  listRecentCommits,
+  listTags,
   listWorktreeDiffFromRef,
   pruneWorktrees,
   removeWorktree,
+  resolveRefSha,
 } from "../infra/git-sandbox.js";
 import { ProjectService } from "../project/service.js";
 import { HomeStore } from "../registry/home-store.js";
-import { DevServerManager } from "../runtime/dev-server-manager.js";
+import { PreviewRuntimeManager } from "../runtime/preview-server.js";
 import type { DomNodeSnapshot } from "./source-resolver.js";
 
 export interface ReviewDiffServiceOptions {
@@ -25,23 +30,36 @@ export interface ReviewDiffServiceOptions {
   draftService?: DraftService;
   auditService?: AuditService;
   governanceService?: GovernanceService;
-  devServerManager?: DevServerManager;
+  previewManager?: PreviewRuntimeManager;
+}
+
+export interface ReviewRefOption {
+  id: string;
+  kind: "draft" | "branch" | "tag" | "commit";
+  ref: string;
+  label: string;
+  description?: string;
 }
 
 export interface StartReviewSessionInput {
   projectId: string;
-  draftId: string;
+  draftId?: string;
+  baseRefId?: string;
+  targetRefId?: string;
   route?: string;
-  viteBinPath?: string;
   runTypecheck?: boolean;
-  startupTimeoutMs?: number;
 }
 
 export interface ReviewSessionInfo {
   sessionId: string;
   projectId: string;
-  draftId: string;
+  draftId: string | null;
   route: string;
+  baseRefId: string;
+  targetRefId: string;
+  baseLabel: string;
+  targetLabel: string;
+  canMergeDraft: boolean;
   v1Key: string;
   v2Key: string;
   v1Url: string;
@@ -183,7 +201,7 @@ export class ReviewDiffService {
   readonly draftService: DraftService;
   readonly auditService: AuditService;
   readonly governanceService: GovernanceService;
-  readonly devServerManager: DevServerManager;
+  readonly previewManager: PreviewRuntimeManager;
 
   constructor(options: ReviewDiffServiceOptions = {}) {
     this.homeStore = new HomeStore(options.homeDir);
@@ -206,83 +224,258 @@ export class ReviewDiffService {
         projectService: this.projectService,
         draftService: this.draftService,
       });
-    this.devServerManager =
-      options.devServerManager ??
-      new DevServerManager({
+    this.previewManager =
+      options.previewManager ??
+      new PreviewRuntimeManager({
         homeDir: options.homeDir,
         projectService: this.projectService,
         draftService: this.draftService,
       });
   }
 
-  async startReviewSession(input: StartReviewSessionInput): Promise<ReviewSessionInfo> {
-    const project = await this.projectService.requireProjectEntry(input.projectId);
-    const draft = await this.draftService.requireActiveDraft(input.projectId, input.draftId);
-    const v1WorktreePath = this.homeStore.getReviewWorktreeDir(input.projectId, input.draftId);
-    const v1Key = makeReviewV1ServerKey(input.projectId, input.draftId);
-    const v2Key = `${input.projectId}::${input.draftId}`;
+  async listReviewRefs(projectId: string): Promise<ReviewRefOption[]> {
+    const project = await this.projectService.requireProjectEntry(projectId);
+    const [draftList, tags, commits] = await Promise.all([
+      this.draftService.list(projectId),
+      listTags(project.sandboxPath).catch(() => [] as string[]),
+      listRecentCommits(project.sandboxPath, 15).catch(() => []),
+    ]);
 
-    // Clean any stale V1 review worktree/server before preparing baseline V1
-    await this.devServerManager.stopByKey(v1Key).catch(() => undefined);
-    if (existsSync(v1WorktreePath)) {
-      await removeNodeModulesSymlink(v1WorktreePath);
-      await removeWorktree(project.sandboxPath, v1WorktreePath).catch(() => undefined);
-      await pruneWorktrees(project.sandboxPath).catch(() => undefined);
-      await rm(v1WorktreePath, { recursive: true, force: true }).catch(() => undefined);
+    const options: ReviewRefOption[] = [];
+    for (const draft of draftList.drafts) {
+      options.push({
+        id: `draft:${draft.id}`,
+        kind: "draft",
+        ref: draft.id,
+        label: draft.id,
+        description: draft.title || draft.branch,
+      });
+    }
+    options.push({
+      id: "branch:main",
+      kind: "branch",
+      ref: "main",
+      label: "main",
+      description: "Project main baseline",
+    });
+    for (const tag of [...tags].reverse()) {
+      options.push({
+        id: `tag:${tag}`,
+        kind: "tag",
+        ref: tag,
+        label: tag,
+        description: "Git tag",
+      });
+    }
+    for (const c of commits) {
+      options.push({
+        id: `commit:${c.sha}`,
+        kind: "commit",
+        ref: c.sha,
+        label: c.shortSha,
+        description: c.subject,
+      });
+    }
+    return options;
+  }
+
+  private async cleanupDetachedReviewPath(repoDir: string, wtPath: string): Promise<boolean> {
+    if (!existsSync(wtPath)) {
+      return false;
+    }
+    await removeNodeModulesSymlink(wtPath);
+    await removeWorktree(repoDir, wtPath).catch(() => undefined);
+    await pruneWorktrees(repoDir).catch(() => undefined);
+    await rm(wtPath, { recursive: true, force: true }).catch(() => undefined);
+    return !existsSync(wtPath);
+  }
+
+  private async prepareComparisonSide(options: {
+    side: "v1" | "v2";
+    refId: string;
+    sessionSlot: string;
+    projectId: string;
+    sandboxPath: string;
+  }): Promise<{
+    key: string;
+    url: string;
+    port: number;
+    pid: number;
+    worktreePath: string;
+    sha: string;
+    label: string;
+    draftId: string | null;
+    isDetached: boolean;
+  }> {
+    const { side, refId, sessionSlot, projectId, sandboxPath } = options;
+
+    if (refId.startsWith("draft:")) {
+      const targetDraftId = refId.slice("draft:".length);
+      const draft = await this.draftService.requireActiveDraft(projectId, targetDraftId);
+      await ensureNodeModulesLink(sandboxPath, draft.worktreePath);
+      const server = await this.previewManager.start({ projectId, draftId: targetDraftId });
+      const sha = await getHeadSha(draft.worktreePath);
+      return {
+        key: `${projectId}::${targetDraftId}`,
+        url: server.url,
+        port: server.port,
+        pid: server.pid,
+        worktreePath: draft.worktreePath,
+        sha,
+        label: targetDraftId,
+        draftId: targetDraftId,
+        isDetached: false,
+      };
     }
 
-    await mkdir(path.dirname(v1WorktreePath), { recursive: true });
-    await addDetachedWorktree(project.sandboxPath, v1WorktreePath, draft.baseCommitSha);
+    if (refId === "branch:main") {
+      const server = await this.previewManager.start({ projectId });
+      const sha = await getHeadSha(sandboxPath);
+      return {
+        key: `${projectId}::main`,
+        url: server.url,
+        port: server.port,
+        pid: server.pid,
+        worktreePath: sandboxPath,
+        sha,
+        label: "main",
+        draftId: null,
+        isDetached: false,
+      };
+    }
+
+    const rawRef = refId.startsWith("tag:")
+      ? refId.slice("tag:".length)
+      : refId.startsWith("commit:")
+        ? refId.slice("commit:".length)
+        : refId;
+    const label = refId.startsWith("tag:")
+      ? rawRef
+      : refId.startsWith("commit:")
+        ? rawRef.slice(0, 7)
+        : rawRef;
+    const sha = await resolveRefSha(sandboxPath, rawRef);
+    const slotName = side === "v1" ? sessionSlot : `${sessionSlot}--v2`;
+    const wtPath = this.homeStore.getReviewWorktreeDir(projectId, slotName);
+    const serverKey =
+      side === "v1"
+        ? makeReviewV1ServerKey(projectId, sessionSlot)
+        : `review-v2::${projectId}::${sessionSlot}`;
+
+    await this.previewManager.stopByKey(serverKey).catch(() => undefined);
+    await this.cleanupDetachedReviewPath(sandboxPath, wtPath);
+
+    await mkdir(path.dirname(wtPath), { recursive: true });
+    await addDetachedWorktree(sandboxPath, wtPath, sha);
+    await ensureNodeModulesLink(sandboxPath, wtPath);
+
+    const server = await this.previewManager.startDirectory({
+      key: serverKey,
+      projectId,
+      draftId: `review-${side}-${sessionSlot}`,
+      dir: wtPath,
+    });
+
+    return {
+      key: serverKey,
+      url: server.url,
+      port: server.port,
+      pid: server.pid,
+      worktreePath: wtPath,
+      sha,
+      label,
+      draftId: null,
+      isDetached: true,
+    };
+  }
+
+  async startReviewSession(input: StartReviewSessionInput): Promise<ReviewSessionInfo> {
+    const project = await this.projectService.requireProjectEntry(input.projectId);
+    const activeDraft = input.draftId
+      ? await this.draftService.requireActiveDraft(input.projectId, input.draftId)
+      : null;
+
+    const sessionSlot = input.draftId ?? "project";
+    const resolvedBaseRefId =
+      input.baseRefId ?? (activeDraft ? `commit:${activeDraft.baseCommitSha}` : "branch:main");
+    const resolvedTargetRefId =
+      input.targetRefId ?? (activeDraft ? `draft:${activeDraft.id}` : "branch:main");
+
+    // Clean any stale review worktrees/servers for this slot first
+    await this.stopReviewSession({
+      projectId: input.projectId,
+      draftId: sessionSlot,
+      stopDraftServer: false,
+    }).catch(() => undefined);
+
+    const v1 = await this.prepareComparisonSide({
+      side: "v1",
+      refId: resolvedBaseRefId,
+      sessionSlot,
+      projectId: input.projectId,
+      sandboxPath: project.sandboxPath,
+    });
 
     try {
-      await ensureNodeModulesLink(project.sandboxPath, v1WorktreePath);
-      await ensureNodeModulesLink(project.sandboxPath, draft.worktreePath);
+      const v2 = await this.prepareComparisonSide({
+        side: "v2",
+        refId: resolvedTargetRefId,
+        sessionSlot,
+        projectId: input.projectId,
+        sandboxPath: project.sandboxPath,
+      });
 
-      const v1Server = await this.devServerManager.startDirectory({
-        key: v1Key,
-        projectId: input.projectId,
-        draftId: `review-v1-${input.draftId}`,
-        dir: v1WorktreePath,
-        viteBinPath: input.viteBinPath,
-        startupTimeoutMs: input.startupTimeoutMs,
-      });
-      const v2Server = await this.devServerManager.start({
-        projectId: input.projectId,
-        draftId: input.draftId,
-        viteBinPath: input.viteBinPath,
-        startupTimeoutMs: input.startupTimeoutMs,
-      });
+      const targetDraft =
+        v2.draftId !== null
+          ? await this.draftService.requireActiveDraft(input.projectId, v2.draftId)
+          : null;
+
       const [changedFiles, auditReport] = await Promise.all([
-        listWorktreeDiffFromRef(draft.worktreePath, draft.baseCommitSha),
+        v2.draftId
+          ? listWorktreeDiffFromRef(v2.worktreePath, v1.sha)
+          : listChangedFilesBetweenRefs(project.sandboxPath, v1.sha, v2.sha),
         this.auditService.runAudit(input.projectId, {
-          draftId: input.draftId,
+          draftId: v2.draftId ?? undefined,
           runTypecheck: input.runTypecheck ?? false,
         }),
       ]);
 
+      const canMergeDraft = Boolean(
+        targetDraft &&
+          (resolvedBaseRefId === "branch:main" || v1.sha === targetDraft.baseCommitSha),
+      );
+
       return {
-        sessionId: `rev::${input.projectId}::${input.draftId}`,
+        sessionId: `rev::${input.projectId}::${sessionSlot}`,
         projectId: input.projectId,
-        draftId: input.draftId,
+        draftId: v2.draftId ?? input.draftId ?? null,
         route: input.route ?? "/",
-        v1Key,
-        v2Key,
-        v1Url: v1Server.url,
-        v2Url: v2Server.url,
-        v1Port: v1Server.port,
-        v2Port: v2Server.port,
-        v1Pid: v1Server.pid,
-        v2Pid: v2Server.pid,
-        v1WorktreePath,
-        v2WorktreePath: draft.worktreePath,
-        baseCommitSha: draft.baseCommitSha,
+        baseRefId: resolvedBaseRefId,
+        targetRefId: resolvedTargetRefId,
+        baseLabel:
+          activeDraft && resolvedBaseRefId === `commit:${activeDraft.baseCommitSha}`
+            ? `main (${activeDraft.baseCommitSha.slice(0, 7)})`
+            : v1.label,
+        targetLabel: v2.label,
+        canMergeDraft,
+        v1Key: v1.key,
+        v2Key: v2.key,
+        v1Url: v1.url,
+        v2Url: v2.url,
+        v1Port: v1.port,
+        v2Port: v2.port,
+        v1Pid: v1.pid,
+        v2Pid: v2.pid,
+        v1WorktreePath: v1.worktreePath,
+        v2WorktreePath: v2.worktreePath,
+        baseCommitSha: v1.sha,
         changedFiles,
         auditReport,
       };
     } catch (error) {
       await this.stopReviewSession({
         projectId: input.projectId,
-        draftId: input.draftId,
+        draftId: sessionSlot,
         stopDraftServer: false,
       }).catch(() => undefined);
       throw error;
@@ -291,34 +484,35 @@ export class ReviewDiffService {
 
   async stopReviewSession(input: {
     projectId: string;
-    draftId: string;
+    draftId?: string | null;
     stopDraftServer?: boolean;
   }): Promise<{ stoppedV1: boolean; stoppedV2: boolean; cleanedWorktree: boolean }> {
     const project = await this.projectService.requireProjectEntry(input.projectId);
-    const v1Key = makeReviewV1ServerKey(input.projectId, input.draftId);
-    const v1WorktreePath = this.homeStore.getReviewWorktreeDir(input.projectId, input.draftId);
+    const sessionSlot = input.draftId ?? "project";
+    const v1Key = makeReviewV1ServerKey(input.projectId, sessionSlot);
+    const v2ReviewKey = `review-v2::${input.projectId}::${sessionSlot}`;
+    const v1WorktreePath = this.homeStore.getReviewWorktreeDir(input.projectId, sessionSlot);
+    const v2WorktreePath = this.homeStore.getReviewWorktreeDir(
+      input.projectId,
+      `${sessionSlot}--v2`,
+    );
 
-    const v1Stop = await this.devServerManager.stopByKey(v1Key).catch(() => ({ stopped: false }));
-    let v2Stop = { stopped: false };
-    if (input.stopDraftServer) {
-      v2Stop = await this.devServerManager
+    const v1Stop = await this.previewManager.stopByKey(v1Key).catch(() => ({ stopped: false }));
+    let v2Stop = await this.previewManager.stopByKey(v2ReviewKey).catch(() => ({ stopped: false }));
+    if (input.stopDraftServer && input.draftId && input.draftId !== "project") {
+      const draftStop = await this.previewManager
         .stop({ projectId: input.projectId, draftId: input.draftId })
         .catch(() => ({ stopped: false }));
+      v2Stop = { stopped: v2Stop.stopped || draftStop.stopped };
     }
 
-    let cleanedWorktree = false;
-    if (existsSync(v1WorktreePath)) {
-      await removeNodeModulesSymlink(v1WorktreePath);
-      await removeWorktree(project.sandboxPath, v1WorktreePath).catch(() => undefined);
-      await pruneWorktrees(project.sandboxPath).catch(() => undefined);
-      await rm(v1WorktreePath, { recursive: true, force: true }).catch(() => undefined);
-      cleanedWorktree = !existsSync(v1WorktreePath);
-    }
+    const cleanedV1 = await this.cleanupDetachedReviewPath(project.sandboxPath, v1WorktreePath);
+    const cleanedV2 = await this.cleanupDetachedReviewPath(project.sandboxPath, v2WorktreePath);
 
     return {
       stoppedV1: v1Stop.stopped,
       stoppedV2: v2Stop.stopped,
-      cleanedWorktree,
+      cleanedWorktree: cleanedV1 || cleanedV2,
     };
   }
 

@@ -68,6 +68,7 @@ export function App() {
     errorMessage,
     statusBanner,
     activeTab,
+    workspaceMode,
     sidebarOpen,
     designSystems,
     selectedDsId,
@@ -77,7 +78,6 @@ export function App() {
     selectedProjectId,
     drafts,
     activeDraftId,
-    servers,
     settings,
     systemInfo,
     clearMessages,
@@ -95,7 +95,6 @@ export function App() {
     switchDraft,
     discardDraft,
     handleAcpEvent,
-    handleBuildEvent,
   } = useWorkbenchStore();
 
   const [newDsOpen, setNewDsOpen] = useState(false);
@@ -123,14 +122,10 @@ export function App() {
     const unsubAcp = window.palladio.acp.onEvent((ev) => {
       handleAcpEvent(ev);
     });
-    const unsubBuild = window.palladio.runtime.onBuildEvent((ev) => {
-      handleBuildEvent(ev);
-    });
     return () => {
       unsubAcp();
-      unsubBuild();
     };
-  }, [bootstrapAll, handleAcpEvent, handleBuildEvent]);
+  }, [bootstrapAll, handleAcpEvent]);
 
   useEffect(() => {
     applyThemePreference(settings.theme);
@@ -172,32 +167,10 @@ export function App() {
         return;
       }
       if (
-        (e.metaKey || e.ctrlKey) &&
-        e.key.toLowerCase() === "z" &&
-        useWorkbenchStore.getState().activeTab === "canvas"
-      ) {
-        e.preventDefault();
-        if (e.shiftKey) {
-          void useWorkbenchStore.getState().redoCanvas();
-        } else {
-          void useWorkbenchStore.getState().undoCanvas();
-        }
-        return;
-      }
-      if (
-        (e.metaKey || e.ctrlKey) &&
-        e.key.toLowerCase() === "y" &&
-        useWorkbenchStore.getState().activeTab === "canvas"
-      ) {
-        e.preventDefault();
-        void useWorkbenchStore.getState().redoCanvas();
-        return;
-      }
-      if (
         !e.metaKey &&
         !e.ctrlKey &&
         !e.altKey &&
-        useWorkbenchStore.getState().activeTab !== "home"
+        useWorkbenchStore.getState().workspaceMode === "project"
       ) {
         if (e.key === "1") setActiveTab("canvas");
         else if (e.key === "2") setActiveTab("design-system");
@@ -258,10 +231,10 @@ export function App() {
 
   const activeProject = projects.find((p) => p.id === selectedProjectId);
   const activeDs = designSystems.find((d) => d.id === selectedDsId);
-  const liveCount = servers.filter((s) => s.alive).length;
   const isMac =
     systemInfo?.platform === "darwin" || navigator.platform.toLowerCase().includes("mac");
-  const isHome = activeTab === "home";
+  const isHome = activeTab === "home" || workspaceMode === "home";
+  const isStandaloneDs = workspaceMode === "design-system";
 
   const viewTitleLabel =
     activeTab === "canvas"
@@ -317,7 +290,7 @@ export function App() {
                   <ArrowLeftIcon className="size-3.5" />
                 </button>
 
-                {activeTab === "design-system" ? (
+                {isStandaloneDs ? (
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <button
@@ -473,8 +446,8 @@ export function App() {
             )}
           </div>
 
-          {/* Center: Minimal Segmented Workspace Switcher */}
-          {!isHome && (
+          {/* Center: Minimal Segmented Workspace Switcher (Projects only; standalone DS has no Canvas/Review) */}
+          {!isHome && !isStandaloneDs && (
             <div className="app-no-drag absolute left-1/2 -translate-x-1/2">
               <div className="inline-flex h-7 items-center gap-0.5 rounded-lg bg-muted p-0.5">
                 {(
@@ -505,14 +478,8 @@ export function App() {
             </div>
           )}
 
-          {/* Right: Quiet Utilities (Live pill on Home, ⌘K, Settings) */}
+          {/* Right: Quiet Utilities (⌘K, Settings — zero server/port noise) */}
           <div className="app-no-drag flex shrink-0 items-center gap-1.5">
-            {isHome && liveCount > 0 && (
-              <span className="inline-flex h-7 items-center gap-1.5 rounded-full border bg-background px-2.5 text-[11px] text-muted-foreground">
-                <span className="size-1.5 rounded-full bg-live" />
-                <span className="tabular-nums">{t("nav.liveCount", { count: liveCount })}</span>
-              </span>
-            )}
             <button
               type="button"
               onClick={() => setCommandPaletteOpen(true)}

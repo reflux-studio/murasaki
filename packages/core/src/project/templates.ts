@@ -1,10 +1,8 @@
 import path from "node:path";
-import { compileDesignSystemLlmsTxt } from "../design-system/llms-compiler.js";
-import { exportDtcgTokens } from "../design-system/token-exporter.js";
 import { writeFileAtomic, writeJsonAtomic } from "../infra/atomic-file.js";
 import type { CanvasDocument } from "../schemas/canvas.js";
-import type { DesignSystemSnapshot } from "../schemas/design-system.js";
 import type {
+  DesignSystemRef,
   ExceptionLedger,
   PresentationFlowsDocument,
   ProjectManifest,
@@ -16,10 +14,7 @@ export interface StarterProjectInput {
   name: string;
   description: string;
   createdAt: string;
-  designSystemId: string;
-  designSystemVersion: string;
-  designSystemTag: string;
-  snapshot: DesignSystemSnapshot;
+  designSystems: DesignSystemRef[];
 }
 
 export function createProjectPackageJson(id: string): unknown {
@@ -97,91 +92,6 @@ export const priorityFilter = definePrimitive({
 `;
 }
 
-function createButtonComponentTsx(): string {
-  return `import { Button as UiButton } from "@ui-sdk/react/button";
-import { ArrowRight, Sparkles } from "lucide-react";
-import type { ButtonHTMLAttributes, ReactNode } from "react";
-
-export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: "primary" | "secondary" | "ghost" | "destructive";
-  size?: "sm" | "md" | "lg";
-  iconPosition?: "none" | "start" | "end";
-  children: ReactNode;
-}
-
-export function Button({
-  variant = "primary",
-  size = "md",
-  iconPosition = "none",
-  className = "",
-  style,
-  children,
-  ...rest
-}: ButtonProps) {
-  const isPrimary = variant === "primary";
-  const isGhost = variant === "ghost";
-  const isDestructive = variant === "destructive";
-  const sizeStyles =
-    size === "sm"
-      ? {
-          padding: "var(--primitive-space-1) var(--primitive-space-2)",
-          fontSize: "12px",
-          height: "30px",
-        }
-      : size === "lg"
-        ? {
-            padding: "10px 20px",
-            fontSize: "15px",
-            height: "44px",
-          }
-        : {
-            padding: "var(--component-button-padding-y) var(--component-button-padding-x)",
-            fontSize: "14px",
-            height: "36px",
-          };
-  const iconSizeClass = size === "sm" ? "w-3.5 h-3.5" : size === "lg" ? "w-4 h-4" : "w-3.5 h-3.5";
-
-  return (
-    <UiButton
-      data-palladio-component="button"
-      data-variant={variant}
-      data-size={size}
-      data-icon-position={iconPosition}
-      className={\`inline-flex items-center justify-center gap-1.5 font-medium transition-opacity hover:opacity-90 cursor-pointer \${className}\`}
-      style={{
-        borderRadius: "var(--component-button-radius)",
-        ...sizeStyles,
-        border: isGhost
-          ? "1px solid transparent"
-          : isDestructive
-            ? "1px solid #dc2626"
-            : isPrimary
-              ? "1px solid var(--semantic-accent-primary)"
-              : "1px solid var(--semantic-border-default)",
-        background: isPrimary
-          ? "var(--semantic-accent-primary)"
-          : isDestructive
-            ? "#dc2626"
-            : isGhost
-              ? "transparent"
-              : "var(--semantic-bg-surface)",
-        color:
-          isPrimary || isDestructive
-            ? "var(--semantic-text-on-accent)"
-            : "var(--semantic-text-primary)",
-        ...style,
-      }}
-      {...rest}
-    >
-      {iconPosition === "start" && <Sparkles className={iconSizeClass} aria-hidden="true" />}
-      <span>{children}</span>
-      {iconPosition === "end" && <ArrowRight className={iconSizeClass} aria-hidden="true" />}
-    </UiButton>
-  );
-}
-`;
-}
-
 function createHomeMockJson(projectName: string): unknown {
   return {
     pageTitle: `${projectName} Overview`,
@@ -199,7 +109,10 @@ function createHomeMockJson(projectName: string): unknown {
   };
 }
 
-function createHomePageTsx(): string {
+function createHomePageTsx(primaryDsId?: string): string {
+  const buttonImport = primaryDsId
+    ? `import { Button } from "@ds/${primaryDsId}/button";`
+    : 'import { Button } from "@ui-sdk/react/button";';
   return `import { useState } from "react";
 import {
   Dialog,
@@ -214,7 +127,7 @@ import { Field, FieldLabel } from "@ui-sdk/react/field";
 import { Input } from "@ui-sdk/react/input";
 import { createParts } from "@ui-sdk/react/primitive";
 import { Plus, Sparkles, X } from "lucide-react";
-import { Button } from "../components/Button";
+${buttonImport}
 import mockData from "../mocks/home.mock.json";
 import { priorityFilter } from "../primitives/priority-filter";
 
@@ -427,23 +340,6 @@ export function HomePage({
 `;
 }
 
-function createHomeScenesTsx(): string {
-  return `import { HomePage } from "../pages/HomePage";
-
-export function OverviewDefault() {
-  return <HomePage />;
-}
-
-export function OverviewEmpty() {
-  return <HomePage empty titleOverride="Overview · Empty State" />;
-}
-
-export function OverviewCreateDialog() {
-  return <HomePage initialDialogOpen titleOverride="Overview · Create Dialog" />;
-}
-`;
-}
-
 function createInitialCanvasJson(projectName: string): CanvasDocument {
   return {
     schemaVersion: "1",
@@ -462,31 +358,37 @@ function createInitialCanvasJson(projectName: string): CanvasDocument {
         page: "overview",
         title: "Overview · Default",
         stateTag: "default",
+        file: "src/pages/HomePage.tsx",
+        export: "HomePage",
+        props: {},
         x: 0,
         y: 0,
         w: 1280,
         h: 820,
-        target: { kind: "scene", scene: "home/OverviewDefault" },
       },
       "overview-empty": {
         page: "overview",
         title: "Overview · Empty State",
         stateTag: "empty",
+        file: "src/pages/HomePage.tsx",
+        export: "HomePage",
+        props: { empty: true, titleOverride: "Overview · Empty State" },
         x: 1380,
         y: 0,
         w: 1280,
         h: 820,
-        target: { kind: "scene", scene: "home/OverviewEmpty" },
       },
       "overview-narrow": {
         page: "overview",
         title: "Overview · Narrow 390",
         stateTag: "mobile",
+        file: "src/pages/HomePage.tsx",
+        export: "HomePage",
+        props: {},
         x: 2760,
         y: 0,
         w: 390,
         h: 820,
-        target: { kind: "scene", scene: "home/OverviewDefault" },
       },
     },
     edges: [
@@ -499,13 +401,13 @@ function createInitialCanvasJson(projectName: string): CanvasDocument {
       },
     ],
     notes: {
-      "note-scenes": {
+      "note-states": {
         page: "overview",
         kind: "sticky",
         x: 0,
         y: 872,
         w: 440,
-        text: "Powered by Palladio in-process compiler & @ui-sdk runtime (zero node_modules). Export scenes in src/scenes/*.scenes.tsx and walkthroughs in palladio.flows.json.",
+        text: "Pages follow UI = f(props). Map states directly in palladio.canvas.json via { file, export, props } and navigate across frames with useRouter() from @palladio/runtime.",
       },
     },
   };
@@ -520,7 +422,7 @@ function createInitialFlowsJson(): PresentationFlowsDocument {
         title: "Create Record Walkthrough",
         description:
           "Opens the Create Record dialog, fills a title via @ui-sdk agent bridge, and saves it live.",
-        target: "/",
+        startFrameId: "overview-default",
         steps: [
           {
             ref: "Create Record",
@@ -559,12 +461,14 @@ export function App() {
 }
 
 /**
- * Write the initial zero-node_modules Palladio workspace powered by the pre-bundled @ui-sdk runtime (ADR-0005).
+ * Write the initial zero-node_modules Palladio workspace powered by the pre-bundled @ui-sdk runtime
+ * and out-of-tree read-only DesignSystem package references (ADR-0005).
  */
 export async function writeStarterProject(
   sandboxDir: string,
   input: StarterProjectInput,
 ): Promise<void> {
+  const primary = input.designSystems[0];
   const manifest: ProjectManifest = {
     schemaVersion: "1",
     id: input.id,
@@ -572,16 +476,11 @@ export async function writeStarterProject(
     description: input.description,
     createdAt: input.createdAt,
     runtime: "palladio-ui-sdk",
-    designSystem: {
-      id: input.designSystemId,
-      version: input.designSystemVersion,
-      tag: input.designSystemTag,
-    },
+    designSystems: input.designSystems,
+    ...(primary ? { designSystem: primary } : {}),
     activeDraft: null,
   };
 
-  const tokensCss = exportDtcgTokens(input.snapshot.tokens, "css");
-  const llmsTxt = compileDesignSystemLlmsTxt(input.snapshot);
   const emptyDdr = { ddrs: [] };
   const emptyExceptions: ExceptionLedger = { exceptions: [] };
   const emptyProposals: ProposalsIndex = { proposals: [] };
@@ -591,21 +490,13 @@ export async function writeStarterProject(
     writeJsonAtomic(path.join(sandboxDir, "package.json"), createProjectPackageJson(input.id)),
     writeFileAtomic(path.join(sandboxDir, ".gitignore"), createProjectGitignore()),
     writeJsonAtomic(path.join(sandboxDir, "tsconfig.json"), createTsConfig()),
-    writeFileAtomic(path.join(sandboxDir, "src", "styles", "tokens.css"), tokensCss),
-    writeJsonAtomic(path.join(sandboxDir, "src", "design-system", "snapshot.json"), input.snapshot),
-    writeFileAtomic(path.join(sandboxDir, "src", "design-system", "llms.txt"), llmsTxt),
     writeFileAtomic(
       path.join(sandboxDir, "src", "primitives", "priority-filter.ts"),
       createPriorityFilterPrimitiveTs(),
     ),
     writeFileAtomic(
-      path.join(sandboxDir, "src", "components", "Button.tsx"),
-      createButtonComponentTsx(),
-    ),
-    writeFileAtomic(path.join(sandboxDir, "src", "pages", "HomePage.tsx"), createHomePageTsx()),
-    writeFileAtomic(
-      path.join(sandboxDir, "src", "scenes", "home.scenes.tsx"),
-      createHomeScenesTsx(),
+      path.join(sandboxDir, "src", "pages", "HomePage.tsx"),
+      createHomePageTsx(primary?.id),
     ),
     writeJsonAtomic(
       path.join(sandboxDir, "palladio.canvas.json"),

@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, rm } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import semver from "semver";
 import {
@@ -20,6 +20,7 @@ import {
   getHeadSha,
   hasWorkingChanges,
   initRepo,
+  listAllFilesAtRef,
   listFilesInDirAtRef,
   listTags,
   resetMixed,
@@ -443,6 +444,7 @@ export class DesignSystemService {
       const commitSha = await commitAll(entry.sandboxPath, `release: ${id} ${tag}`);
       await this.faultInjection?.afterCommitBeforeTag?.();
       await createAnnotatedTag(entry.sandboxPath, tag, `Release ${id} ${tag}`);
+      await this.ensureMaterializedRelease(id, targetVersion);
 
       return {
         id,
@@ -458,6 +460,79 @@ export class DesignSystemService {
       await resetMixed(entry.sandboxPath, preReleaseSha).catch(() => undefined);
       await writeFileAtomic(manifestPath, originalManifestRaw).catch(() => undefined);
       throw error;
+    }
+  }
+
+  /**
+   * Materialize an immutable, read-only DesignSystem release snapshot into the global store
+   * (`~/.palladio/store/ds/<id>@<version>/`) so Projects reference upstream DS packages
+   * out-of-tree like npm packages with zero file duplication and zero Git merge conflicts.
+   */
+  async ensureMaterializedRelease(id: string, version: string): Promise<string> {
+    const entry = await this.requireEntry(id);
+    const normalized = semver.valid(version);
+    if (!normalized) {
+      throw new InvalidVersionError(`Invalid SemVer version "${version}".`, { version });
+    }
+    const tag = `v${normalized}`;
+    const storeDir = this.homeStore.getDesignSystemStoreDir(id, normalized);
+    const markerPath = path.join(storeDir, ".palladio-store-ready");
+    if (existsSync(markerPath)) {
+      return storeDir;
+    }
+
+    const tags = await listTags(entry.sandboxPath);
+    if (!tags.includes(tag)) {
+      throw new VersionNotFoundError(id, normalized);
+    }
+
+    const tmpDir = `${storeDir}.tmp-${process.pid}-${Date.now()}`;
+    await rm(tmpDir, { recursive: true, force: true });
+    await mkdir(tmpDir, { recursive: true });
+
+    try {
+      const files = await listAllFilesAtRef(entry.sandboxPath, tag);
+      for (const rel of files) {
+        const content = await showFileAtRef(entry.sandboxPath, tag, rel);
+        const dest = path.join(tmpDir, rel);
+        await mkdir(path.dirname(dest), { recursive: true });
+        await writeFile(dest, content, "utf8");
+        await chmod(dest, 0o444).catch(() => undefined);
+      }
+      await writeFile(
+        path.join(tmpDir, ".palladio-store-ready"),
+        JSON.stringify({ id, version: normalized, tag, materializedAt: new Date().toISOString() }),
+        "utf8",
+      );
+      await chmod(path.join(tmpDir, ".palladio-store-ready"), 0o444).catch(() => undefined);
+
+      // Make any previous half-written dir removable, then replace atomically
+      if (existsSync(storeDir)) {
+        await this.makeTreeWritable(storeDir);
+        await rm(storeDir, { recursive: true, force: true });
+      }
+      await mkdir(path.dirname(storeDir), { recursive: true });
+      const { rename } = await import("node:fs/promises");
+      await rename(tmpDir, storeDir);
+      return storeDir;
+    } catch (error) {
+      await this.makeTreeWritable(tmpDir).catch(() => undefined);
+      await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  private async makeTreeWritable(dir: string): Promise<void> {
+    if (!existsSync(dir)) return;
+    await chmod(dir, 0o755).catch(() => undefined);
+    const entries = await readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await this.makeTreeWritable(full);
+      } else {
+        await chmod(full, 0o644).catch(() => undefined);
+      }
     }
   }
 

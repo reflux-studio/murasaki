@@ -143,6 +143,9 @@ export function normalizeSourcePath(source: string, projectRoot: string): string
   if (clean.startsWith("/@fs/")) {
     clean = clean.slice("/@fs".length);
   }
+  clean = clean
+    .replace(/^\/s\/[^/]+\/__palladio\/module\//, "/")
+    .replace(/^\/__palladio\/module\//, "/");
 
   const normalizedRoot = path.resolve(projectRoot).replace(/\\/g, "/");
   if (clean.startsWith(normalizedRoot)) {
@@ -237,17 +240,17 @@ export async function resolveElementToWorkspaceSource(
     const frames = parseReactDebugStack(payload.debugStack).filter(
       (f) => !isFrameworkStackFrame(f),
     );
-    const appFrame = frames[0];
-    if (appFrame) {
-      anchor.sourceUrl = appFrame.url;
-      anchor.compiledLine = appFrame.line;
-      anchor.compiledColumn = appFrame.column;
+    const firstFrame = frames[0];
+    if (firstFrame) {
+      anchor.sourceUrl = firstFrame.url;
+      anchor.compiledLine = firstFrame.line;
+      anchor.compiledColumn = firstFrame.column;
 
       if (payload.rawSourceMap) {
         const mapped = resolveSourceMapPosition(
           payload.rawSourceMap,
-          appFrame.line,
-          appFrame.column,
+          firstFrame.line,
+          firstFrame.column,
           projectRoot,
         );
         if (mapped) {
@@ -257,28 +260,65 @@ export async function resolveElementToWorkspaceSource(
           return anchor;
         }
       }
+    }
 
-      const normalized = normalizeSourcePath(appFrame.url, projectRoot);
+    // Walk frames until we hit the nearest file inside the editable workspace (e.g. a Page calling @ds/shadcn-ui/button)
+    for (const frame of frames) {
+      const normalized = normalizeSourcePath(frame.url, projectRoot);
       if (normalized && existsSync(path.join(projectRoot, normalized))) {
+        anchor.sourceUrl = frame.url;
         anchor.sourceFile = normalized;
-        anchor.sourceLine = appFrame.line;
-        anchor.sourceColumn = appFrame.column;
+        anchor.sourceLine = frame.line;
+        anchor.sourceColumn = frame.column;
+        return anchor;
+      }
+    }
+
+    // Fallback: label out-of-tree read-only DS store frames clearly
+    if (firstFrame) {
+      const dsMatch = /\/__palladio\/ds\/([^/]+)\/(.+)$/.exec(stripQueryAndHash(firstFrame.url));
+      if (dsMatch?.[1] && dsMatch[2]) {
+        anchor.sourceFile = `@ds/${decodeURIComponent(dsMatch[1])}/${dsMatch[2]}`;
+        anchor.sourceLine = firstFrame.line;
+        anchor.sourceColumn = firstFrame.column;
         return anchor;
       }
     }
   }
 
-  // Final deterministic fallback: resolve Product Component or page TSX filename if present
+  // Final deterministic fallback: resolve local Product Component, or bound upstream @ds package ref
   if (payload.productComponentId) {
     const pascal = payload.productComponentId
       .split("-")
       .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
       .join("");
-    const compRel = `src/components/${pascal}.tsx`;
-    if (existsSync(path.join(projectRoot, compRel))) {
-      const content = await readFile(path.join(projectRoot, compRel), "utf8").catch(() => "");
-      anchor.sourceFile = compRel;
-      anchor.sourceLine = content ? 1 : undefined;
+    for (const compRel of [
+      `design-system/code/react/${pascal}.tsx`,
+      `src/components/${pascal}.tsx`,
+    ]) {
+      if (existsSync(path.join(projectRoot, compRel))) {
+        const content = await readFile(path.join(projectRoot, compRel), "utf8").catch(() => "");
+        anchor.sourceFile = compRel;
+        anchor.sourceLine = content ? 1 : undefined;
+        return anchor;
+      }
+    }
+
+    const manifestPath = path.join(projectRoot, "palladio.project.json");
+    if (existsSync(manifestPath)) {
+      try {
+        const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as {
+          designSystems?: Array<{ id: string }>;
+          designSystem?: { id: string };
+        };
+        const primaryDs = manifest.designSystems?.[0] ?? manifest.designSystem;
+        if (primaryDs?.id) {
+          anchor.sourceFile = `@ds/${primaryDs.id}/${pascal}.tsx`;
+          anchor.sourceLine = 1;
+        }
+      } catch {
+        // Ignore malformed manifest during fallback lookup
+      }
     }
   }
 

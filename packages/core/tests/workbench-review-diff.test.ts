@@ -10,10 +10,10 @@ import {
   computeDomDiff,
   createInspectorOverlayScript,
   DesignSystemService,
-  DevServerManager,
   type DomNodeSnapshot,
   DraftService,
   GovernanceService,
+  PreviewRuntimeManager,
   ProjectService,
   ReviewDiffService,
   resolveChromiumExecutablePath,
@@ -22,7 +22,7 @@ import {
 const REPO_NODE_MODULES = path.resolve(import.meta.dirname, "../../../node_modules");
 
 const tempHomes: string[] = [];
-const managersToCleanup: DevServerManager[] = [];
+const managersToCleanup: PreviewRuntimeManager[] = [];
 
 async function createTempHome(): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), "palladio-wb-review-"));
@@ -105,8 +105,13 @@ describe("Seam 2: Side-by-Side V1/V2 Concurrent Worktrees, DOM Diff Highlight, E
       },
     });
 
-    const devServerManager = new DevServerManager({ homeDir, projectService, draftService });
-    managersToCleanup.push(devServerManager);
+    const previewManager = new PreviewRuntimeManager({
+      homeDir,
+      designSystemService: dsService,
+      projectService,
+      draftService,
+    });
+    managersToCleanup.push(previewManager);
     const auditService = new AuditService({ homeDir, projectService, draftService });
     const reviewDiffService = new ReviewDiffService({
       homeDir,
@@ -114,7 +119,7 @@ describe("Seam 2: Side-by-Side V1/V2 Concurrent Worktrees, DOM Diff Highlight, E
       draftService,
       auditService,
       governanceService,
-      devServerManager,
+      previewManager,
     });
 
     // Launch concurrent dual-worktree V1 & V2 preview servers
@@ -124,7 +129,10 @@ describe("Seam 2: Side-by-Side V1/V2 Concurrent Worktrees, DOM Diff Highlight, E
       route: "/",
     });
 
-    expect(session.v1Port).not.toBe(session.v2Port);
+    expect(session.v1Port).toBe(session.v2Port);
+    expect(session.v1Url).not.toBe(session.v2Url);
+    expect(session.v1Url).toContain("/s/");
+    expect(session.v2Url).toContain("/s/");
     expect(isPidAlive(session.v1Pid)).toBe(true);
     expect(isPidAlive(session.v2Pid)).toBe(true);
     expect(existsSync(session.v1WorktreePath)).toBe(true);
@@ -233,7 +241,7 @@ describe("Seam 2: Side-by-Side V1/V2 Concurrent Worktrees, DOM Diff Highlight, E
     expect(completeResult.promotionResults[0]?.designSystemRelease?.version).toBe("0.2.0");
 
     // Verify clean V1/V2 server shutdown + zero lingering review worktree on disk or git metadata
-    const remainingServers = await devServerManager.status();
+    const remainingServers = await previewManager.status();
     expect(remainingServers.filter((s) => s.alive)).toEqual([]);
     expect(existsSync(session.v1WorktreePath)).toBe(false);
     expect(existsSync(draft.worktreePath)).toBe(false);
@@ -250,5 +258,27 @@ describe("Seam 2: Side-by-Side V1/V2 Concurrent Worktrees, DOM Diff Highlight, E
       "utf8",
     );
     expect(mergedHome).toContain("V2 Updated Operations Console");
+
+    // Arbitrary git tag / branch compare on main without an active Draft
+    await execa("git", ["tag", "-a", "v1.0.0", "-m", "v1.0.0 milestone"], {
+      cwd: proj.sandboxPath,
+    });
+    const refs = await reviewDiffService.listReviewRefs("rev-app");
+    expect(refs.some((r) => r.id === "branch:main")).toBe(true);
+    expect(refs.some((r) => r.id === "tag:v1.0.0")).toBe(true);
+    expect(refs.some((r) => r.kind === "commit")).toBe(true);
+
+    const tagSession = await reviewDiffService.startReviewSession({
+      projectId: "rev-app",
+      baseRefId: "tag:v1.0.0",
+      targetRefId: "branch:main",
+      route: "/",
+    });
+    expect(tagSession.canMergeDraft).toBe(false);
+    expect(tagSession.baseRefId).toBe("tag:v1.0.0");
+    expect(tagSession.targetRefId).toBe("branch:main");
+    expect(existsSync(tagSession.v1WorktreePath)).toBe(true);
+    await reviewDiffService.stopReviewSession({ projectId: "rev-app", draftId: null });
+    expect(existsSync(tagSession.v1WorktreePath)).toBe(false);
   });
 });

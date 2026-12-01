@@ -8,12 +8,10 @@ import {
   LanguagesIcon,
   LayersIcon,
   MoonIcon,
-  PlayIcon,
   RefreshCwIcon,
   SearchIcon,
   SettingsIcon,
   ShieldCheckIcon,
-  SquareIcon,
   SunIcon,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -40,8 +38,6 @@ export function CommandPalette() {
     designSystems,
     drafts,
     selectedProjectId,
-    activeDraftId,
-    servers,
     canvasDoc,
     sidebarOpen,
     settings,
@@ -52,8 +48,6 @@ export function CommandPalette() {
     openProjectWorkspace,
     openDesignSystemWorkspace,
     switchDraft,
-    startServer,
-    stopServer,
     runBaselineAudit,
     bootstrapAll,
     updateSettings,
@@ -62,10 +56,6 @@ export function CommandPalette() {
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
-
-  const activeServer = servers.find(
-    (s) => s.alive && s.projectId === selectedProjectId && s.draftId === (activeDraftId ?? null),
-  );
 
   const items = useMemo<PaletteItem[]>(() => {
     const groupNavigate = t("palette.groupNavigate");
@@ -111,11 +101,14 @@ export function CommandPalette() {
     ];
 
     for (const project of projects) {
+      const dsSummary =
+        project.designSystems.map((r) => `${r.id}@${r.version}`).join(" + ") ||
+        t("common.standalone");
       list.push({
         id: `project-${project.id}`,
         group: groupProjects,
         title: project.name,
-        subtitle: `${project.designSystem.id}@${project.designSystem.version}`,
+        subtitle: dsSummary,
         icon: <BoxIcon className="size-3.5" />,
         run: () => openProjectWorkspace(project.id),
       });
@@ -161,23 +154,6 @@ export function CommandPalette() {
     }
 
     if (selectedProjectId) {
-      list.push({
-        id: "action-server",
-        group: groupActions,
-        title: activeServer ? t("palette.actionStopServer") : t("palette.actionStartServer"),
-        subtitle: activeServer
-          ? `localhost:${activeServer.port}`
-          : (activeDraftId ?? t("common.main")),
-        icon: activeServer ? (
-          <SquareIcon className="size-3.5" />
-        ) : (
-          <PlayIcon className="size-3.5" />
-        ),
-        run: () =>
-          activeServer
-            ? stopServer(activeDraftId ?? undefined)
-            : startServer(activeDraftId ?? undefined),
-      });
       list.push({
         id: "action-audit",
         group: groupActions,
@@ -246,8 +222,6 @@ export function CommandPalette() {
     canvasDoc,
     designSystems,
     selectedProjectId,
-    activeDraftId,
-    activeServer,
     sidebarOpen,
     settings.theme,
     setActiveTab,
@@ -255,8 +229,6 @@ export function CommandPalette() {
     switchDraft,
     setActiveCanvasPageId,
     openDesignSystemWorkspace,
-    stopServer,
-    startServer,
     runBaselineAudit,
     setSidebarOpen,
     updateSettings,

@@ -7,20 +7,17 @@ import type {
   AcpSessionEvent,
   AgentAdapterSpec,
   AuditReport,
-  BuildRuntimeEvent,
   CanvasDocument,
   CanvasEdge,
   CanvasFrame,
-  CanvasFrameTarget,
   CanvasGroup,
   CanvasGroupKind,
   CanvasNote,
   CanvasPage,
   CaptureRouteResult,
-  CompileDiagnostic,
-  CompiledEntryRecord,
   CompleteReviewAndMergeInput,
   CompleteReviewAndMergeResult,
+  ComponentDemo,
   CreateCommentInput,
   CreateDraftInput,
   CreateVariationSetInput,
@@ -28,11 +25,12 @@ import type {
   DesignComment,
   DesignSystemDiff,
   DesignSystemManifest,
+  DesignSystemRef,
   DesignSystemSnapshot,
+  DesignSystemSourceMeta,
   DesignSystemSummary,
-  DevServerStatusItem,
   DiscoveredAgentAdapter,
-  DiscoveredScene,
+  DiscoveredModule,
   DomDiffResult,
   DomNodeSnapshot,
   DraftRecord,
@@ -49,6 +47,7 @@ import type {
   PresentationFlow,
   PresentationFlowStep,
   PresentationFlowsDocument,
+  PreviewServerStatusItem,
   ProductComponent,
   ProjectInspection,
   ProjectSummary,
@@ -61,6 +60,15 @@ import type {
   ReleaseDesignSystemInput,
   ReleaseDesignSystemResult,
   ReleaseRecord,
+  RenderMode,
+  RenderTarget,
+  ResolvedComponentItem,
+  ResolvedDdrItem,
+  ResolvedExemplarItem,
+  ResolvedPatternItem,
+  ResolvedTokenSourceInfo,
+  ResolvedWorkspaceDesignSystem,
+  ReviewRefOption,
   ReviewSessionInfo,
   SaveComponentAndSyncInput,
   SaveComponentAndSyncResult,
@@ -70,7 +78,6 @@ import type {
   UpdateCommentInput,
   ValidationResult,
   VariationSetRecord,
-  WorkspaceBuildManifest,
 } from "@palladio/core";
 import type { PalladioSkillEntry, PalladioSkillId } from "@palladio/skills";
 
@@ -83,20 +90,17 @@ export type {
   AcpSessionEvent,
   AgentAdapterSpec,
   AuditReport,
-  BuildRuntimeEvent,
   CanvasDocument,
   CanvasEdge,
   CanvasFrame,
-  CanvasFrameTarget,
   CanvasGroup,
   CanvasGroupKind,
   CanvasNote,
   CanvasPage,
   CaptureRouteResult,
-  CompileDiagnostic,
-  CompiledEntryRecord,
   CompleteReviewAndMergeInput,
   CompleteReviewAndMergeResult,
+  ComponentDemo,
   CreateCommentInput,
   CreateDraftInput,
   CreateVariationSetInput,
@@ -104,11 +108,12 @@ export type {
   DesignComment,
   DesignSystemDiff,
   DesignSystemManifest,
+  DesignSystemRef,
   DesignSystemSnapshot,
+  DesignSystemSourceMeta,
   DesignSystemSummary,
-  DevServerStatusItem,
   DiscoveredAgentAdapter,
-  DiscoveredScene,
+  DiscoveredModule,
   DomDiffResult,
   DomNodeSnapshot,
   DraftRecord,
@@ -127,6 +132,7 @@ export type {
   PresentationFlow,
   PresentationFlowStep,
   PresentationFlowsDocument,
+  PreviewServerStatusItem,
   ProductComponent,
   ProjectInspection,
   ProjectSummary,
@@ -139,6 +145,15 @@ export type {
   ReleaseDesignSystemInput,
   ReleaseDesignSystemResult,
   ReleaseRecord,
+  RenderMode,
+  RenderTarget,
+  ResolvedComponentItem,
+  ResolvedDdrItem,
+  ResolvedExemplarItem,
+  ResolvedPatternItem,
+  ResolvedTokenSourceInfo,
+  ResolvedWorkspaceDesignSystem,
+  ReviewRefOption,
   ReviewSessionInfo,
   SaveComponentAndSyncInput,
   SaveComponentAndSyncResult,
@@ -148,7 +163,6 @@ export type {
   UpdateCommentInput,
   ValidationResult,
   VariationSetRecord,
-  WorkspaceBuildManifest,
 };
 
 export type ThemePreference = "system" | "light" | "dark";
@@ -199,6 +213,21 @@ export interface PalladioDesktopApi {
     list: () => Promise<ProjectSummary[]>;
     init: (input: InitProjectInput) => Promise<ProjectSummary>;
     inspect: (id: string, targetDirOverride?: string) => Promise<ProjectInspection>;
+    inspectResolvedDs: (id: string, draftId?: string) => Promise<ResolvedWorkspaceDesignSystem>;
+    exportResolvedTokens: (
+      id: string,
+      format: TokenExportFormat,
+      draftId?: string,
+    ) => Promise<{ format: TokenExportFormat; output: string }>;
+    bindDesignSystem: (
+      id: string,
+      designSystemId: string,
+      version?: string,
+    ) => Promise<{ projectId: string; designSystems: DesignSystemRef[]; commitSha: string }>;
+    unbindDesignSystem: (
+      id: string,
+      designSystemId: string,
+    ) => Promise<{ projectId: string; designSystems: DesignSystemRef[]; commitSha: string }>;
     previewUpgrade: (id: string, targetVersion: string) => Promise<ProjectUpgradePreview>;
     upgradeDesignSystem: (id: string, targetVersion: string) => Promise<ProjectUpgradeResult>;
     exportProject: (id: string, outputDir: string) => Promise<ExportProjectResult>;
@@ -214,21 +243,14 @@ export interface PalladioDesktopApi {
   };
   runtime: {
     start: (projectId: string, draftId?: string) => Promise<ManagedServerRecord>;
+    startDesignSystem: (designSystemId: string) => Promise<ManagedServerRecord>;
     stop: (projectId: string, draftId?: string) => Promise<{ stopped: boolean }>;
-    rebuild: (projectId: string, draftId?: string) => Promise<WorkspaceBuildManifest>;
-    status: () => Promise<DevServerStatusItem[]>;
-    readLogs: (keyOrProject: {
-      key?: string;
-      projectId?: string;
-      draftId?: string;
-      tailLines?: number;
-    }) => Promise<string>;
+    status: () => Promise<PreviewServerStatusItem[]>;
     captureRoute: (input: {
       projectId: string;
       draftId?: string;
       route?: string;
     }) => Promise<CaptureRouteResult>;
-    onBuildEvent: (listener: (event: BuildRuntimeEvent) => void) => () => void;
   };
   canvas: {
     load: (projectId: string, draftId?: string) => Promise<LoadedCanvasResult>;
@@ -237,7 +259,7 @@ export interface PalladioDesktopApi {
       draftId?: string;
       canvas: CanvasDocument;
     }) => Promise<LoadedCanvasResult>;
-    listScenes: (projectId: string, draftId?: string) => Promise<DiscoveredScene[]>;
+    listModules: (projectId: string, draftId?: string) => Promise<DiscoveredModule[]>;
     loadFlows: (projectId: string, draftId?: string) => Promise<PresentationFlowsDocument>;
     getInspectorOverlayScript: (selectionEnabled?: boolean) => Promise<string>;
     resolveElement: (input: {
@@ -310,10 +332,11 @@ export interface PalladioDesktopApi {
     promote: (projectId: string, input: PromoteGovernanceInput) => Promise<PromoteGovernanceResult>;
   };
   review: {
+    listRefs: (projectId: string) => Promise<ReviewRefOption[]>;
     startSession: (input: StartReviewSessionInput) => Promise<ReviewSessionInfo>;
     stopSession: (input: {
       projectId: string;
-      draftId: string;
+      draftId?: string | null;
       stopDraftServer?: boolean;
     }) => Promise<{ stoppedV1: boolean; stoppedV2: boolean; cleanedWorktree: boolean }>;
     computeDomDiff: (
@@ -330,7 +353,14 @@ export interface PalladioDesktopApi {
       projectId: string;
       draftId: string;
       adapterId: string;
+      skillIds?: string[];
     }) => Promise<AcpDraftSessionSnapshot>;
+    syncSkills: (input: {
+      projectId: string;
+      draftId: string;
+      adapterId: string;
+      skillIds: string[];
+    }) => Promise<{ skillsDir: string; count: number }>;
     getSession: (projectId: string, draftId: string) => Promise<AcpDraftSessionSnapshot | null>;
     setConfigOption: (
       projectId: string,
@@ -346,10 +376,10 @@ export interface PalladioDesktopApi {
       projectId: string,
       draftId: string,
       requestId: string,
-      decision: { optionId?: string; cancelled?: boolean },
-    ) => Promise<void>;
+      decision: { optionId?: string; cancel?: boolean },
+    ) => Promise<AcpDraftSessionSnapshot>;
     cancelTurn: (projectId: string, draftId: string) => Promise<{ cancelled: boolean }>;
-    disposeSession: (projectId: string, draftId: string) => Promise<void>;
+    disposeSession: (projectId: string, draftId: string) => Promise<{ disposed: boolean }>;
     onEvent: (listener: (event: AcpSessionEvent) => void) => () => void;
   };
   skills: {
@@ -362,4 +392,10 @@ export interface PalladioDesktopApi {
     saveSettings: (patch: Partial<WorkbenchSettings>) => Promise<WorkbenchSettings>;
     cleanupOrphans: () => Promise<{ cleanedPids: number[] }>;
   };
+}
+
+declare global {
+  interface Window {
+    palladio: PalladioDesktopApi;
+  }
 }

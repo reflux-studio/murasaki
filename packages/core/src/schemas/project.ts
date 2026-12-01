@@ -15,13 +15,13 @@ export const DraftIdSchema = z
     "Draft id must be 2-63 lowercase alphanumeric characters or hyphens, starting with [a-z0-9].",
   );
 
-/**
- * @deprecated Retained only as a tolerant legacy field when reading pre-ADR-0005 manifests on disk.
- * Under ADR-0005, Palladio uses a single unified @ui-sdk runtime and Design System Packs.
- */
-export const UiLibraryPresetSchema = z.enum(["ui-sdk", "base-ui", "shadcn", "antd"]);
+export const DesignSystemRefSchema = z.object({
+  id: z.string().min(1),
+  version: z.string().min(1),
+  tag: z.string().min(1),
+});
 
-export type UiLibraryPreset = z.infer<typeof UiLibraryPresetSchema>;
+export type DesignSystemRef = z.infer<typeof DesignSystemRefSchema>;
 
 export const ProjectManifestSchema = z.object({
   schemaVersion: z.literal("1"),
@@ -30,22 +30,28 @@ export const ProjectManifestSchema = z.object({
   description: z.string(),
   createdAt: z.string().min(1),
   runtime: z.literal("palladio-ui-sdk").optional(),
-  /** @deprecated Legacy pre-ADR-0005 field kept optional for backwards read compatibility. */
-  uiLibrary: UiLibraryPresetSchema.optional(),
-  designSystem: z.object({
-    id: z.string().min(1),
-    version: z.string().min(1),
-    tag: z.string().min(1),
-  }),
+  /** Ordered list of pinned external DesignSystem packages (npm-style read-only refs, last wins). */
+  designSystems: z.array(DesignSystemRefSchema).optional(),
+  /** Primary DesignSystem reference (mirrors `designSystems[0]` for single-DS compatibility). */
+  designSystem: DesignSystemRefSchema.optional(),
   activeDraft: z.string().min(1).nullable(),
 });
 
 export type ProjectManifest = z.infer<typeof ProjectManifestSchema>;
 
+export function getProjectDesignSystemRefs(manifest: ProjectManifest): DesignSystemRef[] {
+  if (Array.isArray(manifest.designSystems)) {
+    return manifest.designSystems;
+  }
+  return manifest.designSystem ? [manifest.designSystem] : [];
+}
+
 export const PresentationFlowStepSchema = z.object({
-  ref: z.string().min(1),
-  action: z.string().min(1),
+  ref: z.string().min(1).optional(),
+  action: z.string().min(1).optional(),
   args: z.array(z.unknown()).optional(),
+  navigate: z.string().min(1).optional(),
+  props: z.record(z.string(), z.unknown()).optional(),
   narrate: z.string().optional(),
   delayMs: z.number().int().nonnegative().optional(),
   assertText: z.string().optional(),
@@ -57,7 +63,10 @@ export const PresentationFlowSchema = z.object({
   id: z.string().min(1),
   title: z.string().min(1),
   description: z.string().optional(),
-  target: z.string().default("/"),
+  startFrameId: z.string().min(1).optional(),
+  file: z.string().min(1).optional(),
+  export: z.string().min(1).optional(),
+  props: z.record(z.string(), z.unknown()).optional(),
   steps: z.array(PresentationFlowStepSchema).min(1),
 });
 

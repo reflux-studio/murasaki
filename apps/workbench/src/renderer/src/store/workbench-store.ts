@@ -6,15 +6,13 @@ import type {
   AcpSessionEvent,
   AgentAdapterSpec,
   AuditReport,
-  BuildRuntimeEvent,
   CanvasDocument,
   CaptureRouteResult,
   CreateDraftInput,
   DesignComment,
   DesignSystemSummary,
-  DevServerStatusItem,
   DiscoveredAgentAdapter,
-  DiscoveredScene,
+  DiscoveredModule,
   DraftRecord,
   ExceptionRecord,
   Foundation,
@@ -25,12 +23,15 @@ import type {
   PalladioSkillEntry,
   PalladioSkillId,
   PresentationFlow,
+  PreviewServerStatusItem,
   ProductComponent,
   ProjectInspection,
   ProjectSummary,
   PromoteGovernanceInput,
   RecordExceptionInput,
   ReleaseRecord,
+  ResolvedWorkspaceDesignSystem,
+  ReviewRefOption,
   ReviewSessionInfo,
   SelectedElementAnchor,
   ThemePreference,
@@ -41,6 +42,7 @@ import type {
 } from "../../../shared/ipc-types.js";
 
 export type WorkbenchTab = "home" | "canvas" | "design-system" | "review";
+export type WorkspaceMode = "home" | "project" | "design-system";
 export type CanvasViewport = "desktop" | "narrow" | "fit";
 export type CanvasTool = "select" | "hand" | "comment";
 export type RightDrawerMode = null | "inspector" | "delta";
@@ -48,8 +50,6 @@ export type RightDrawerMode = null | "inspector" | "delta";
 export interface SelectedCanvasElement extends SelectedElementAnchor {
   frameId?: string;
 }
-
-const MAX_CANVAS_HISTORY = 50;
 
 const initialLocale = getInitialLocale();
 applyLocalePreference(initialLocale);
@@ -67,10 +67,6 @@ const DEFAULT_CLIENT_SETTINGS: WorkbenchSettings = {
 // Module-level deduplication maps to keep background auto-start & auto-connect idempotent
 const inFlightServerStarts = new Map<string, Promise<void>>();
 const inFlightAcpConnects = new Map<string, Promise<boolean>>();
-
-function cloneCanvas(doc: CanvasDocument): CanvasDocument {
-  return structuredClone(doc);
-}
 
 export function applyThemePreference(theme: ThemePreference): void {
   if (typeof document === "undefined") return;
@@ -93,6 +89,7 @@ interface WorkbenchState {
   errorMessage: string | null;
   statusBanner: string | null;
   activeTab: WorkbenchTab;
+  workspaceMode: WorkspaceMode;
   sidebarOpen: boolean;
   rightDrawer: RightDrawerMode;
   settingsOpen: boolean;
@@ -107,6 +104,7 @@ interface WorkbenchState {
   projects: ProjectSummary[];
   selectedProjectId: string | null;
   projectInspection: ProjectInspection | null;
+  projectResolvedDs: ResolvedWorkspaceDesignSystem | null;
   exceptionsResult: ListExceptionsResult | null;
 
   drafts: DraftRecord[];
@@ -115,15 +113,12 @@ interface WorkbenchState {
   canvasDoc: CanvasDocument | null;
   canvasContextKey: string | null;
   canvasPersisted: boolean;
-  canvasHistoryPast: CanvasDocument[];
-  canvasHistoryFuture: CanvasDocument[];
-  discoveredScenes: DiscoveredScene[];
+  discoveredModules: DiscoveredModule[];
   activeCanvasPageId: string | null;
   selectedFrameId: string | null;
   canvasTool: CanvasTool;
 
-  servers: DevServerStatusItem[];
-  buildStatuses: Record<string, BuildRuntimeEvent>;
+  servers: PreviewServerStatusItem[];
   presentationFlows: PresentationFlow[];
   lastCapture: CaptureRouteResult | null;
 
@@ -136,6 +131,7 @@ interface WorkbenchState {
   comments: DesignComment[];
   variations: VariationSetRecord[];
   auditReport: AuditReport | null;
+  reviewRefs: ReviewRefOption[];
   reviewSession: ReviewSessionInfo | null;
 
   adapters: DiscoveredAgentAdapter[];
@@ -170,13 +166,11 @@ interface WorkbenchState {
   openProjectWorkspace: (projectId: string, draftId?: string) => Promise<void>;
   openDesignSystemWorkspace: (dsId: string) => Promise<void>;
   loadCanvas: () => Promise<void>;
-  saveCanvas: (canvas: CanvasDocument, options?: { recordHistory?: boolean }) => Promise<void>;
-  undoCanvas: () => Promise<void>;
-  redoCanvas: () => Promise<void>;
 
   bootstrapAll: () => Promise<void>;
   refreshDesignSystem: (dsId?: string, version?: string) => Promise<void>;
   refreshProjectAndDrafts: (projectId?: string) => Promise<void>;
+  refreshProjectResolvedDs: () => Promise<void>;
   refreshDraftScopedAssets: () => Promise<void>;
   refreshServers: () => Promise<void>;
 
@@ -190,6 +184,7 @@ interface WorkbenchState {
     notes: string,
   ) => Promise<boolean>;
   exportTokens: (format: TokenExportFormat) => Promise<string>;
+  exportProjectTokens: (format: TokenExportFormat) => Promise<string>;
   saveFoundation: (foundation: Foundation, principlesMarkdown?: string) => Promise<void>;
   saveComponentAndSync: (component: ProductComponent, tsxSource?: string) => Promise<void>;
 
@@ -199,10 +194,7 @@ interface WorkbenchState {
   discardDraft: (draftId: string) => Promise<void>;
 
   ensureServerRunning: (draftId?: string, options?: { silent?: boolean }) => Promise<void>;
-  startServer: (draftId?: string) => Promise<void>;
-  stopServer: (draftId?: string) => Promise<void>;
-  rebuildServer: (draftId?: string) => Promise<void>;
-  handleBuildEvent: (event: BuildRuntimeEvent) => void;
+  ensureDesignSystemServerRunning: (dsId?: string) => Promise<void>;
   captureCurrentRoute: () => Promise<void>;
 
   resolveSelectedElement: (payload: {
@@ -231,7 +223,8 @@ interface WorkbenchState {
   discardVariation: (setId: string) => Promise<void>;
 
   runBaselineAudit: () => Promise<void>;
-  startReview: () => Promise<void>;
+  loadReviewRefs: () => Promise<void>;
+  startReview: (options?: { baseRefId?: string; targetRefId?: string }) => Promise<void>;
   stopReview: (stopDraftServer?: boolean) => Promise<void>;
   recordException: (input: RecordExceptionInput) => Promise<ExceptionRecord | undefined>;
   completeReviewAndMerge: (
@@ -277,6 +270,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   errorMessage: null,
   statusBanner: null,
   activeTab: "home",
+  workspaceMode: "home",
   sidebarOpen: true,
   rightDrawer: null,
   settingsOpen: false,
@@ -291,6 +285,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   projects: [],
   selectedProjectId: null,
   projectInspection: null,
+  projectResolvedDs: null,
   exceptionsResult: null,
 
   drafts: [],
@@ -299,15 +294,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   canvasDoc: null,
   canvasContextKey: null,
   canvasPersisted: false,
-  canvasHistoryPast: [],
-  canvasHistoryFuture: [],
-  discoveredScenes: [],
+  discoveredModules: [],
   activeCanvasPageId: null,
   selectedFrameId: null,
   canvasTool: "select",
 
   servers: [],
-  buildStatuses: {},
   presentationFlows: [],
   lastCapture: null,
 
@@ -320,6 +312,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   comments: [],
   variations: [],
   auditReport: null,
+  reviewRefs: [],
   reviewSession: null,
 
   adapters: [],
@@ -332,7 +325,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   settings: DEFAULT_CLIENT_SETTINGS,
 
   clearMessages: () => set({ errorMessage: null, statusBanner: null }),
-  setActiveTab: (activeTab) => set({ activeTab }),
+  setActiveTab: (activeTab) =>
+    set((state) => ({
+      activeTab,
+      workspaceMode: activeTab === "home" ? "home" : state.workspaceMode,
+    })),
   setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
   setRightDrawer: (rightDrawer) => set({ rightDrawer }),
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
@@ -396,30 +393,65 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       await get().ensureAcpSession({ adapterId, silent: true });
     }
   },
-  toggleSkill: (skillId) =>
-    set((state) => ({
-      activeSkillIds: state.activeSkillIds.includes(skillId)
-        ? state.activeSkillIds.filter((s) => s !== skillId)
-        : [...state.activeSkillIds, skillId],
-    })),
+  toggleSkill: (skillId) => {
+    const nextSkillIds = get().activeSkillIds.includes(skillId)
+      ? get().activeSkillIds.filter((s) => s !== skillId)
+      : [...get().activeSkillIds, skillId];
+    set({ activeSkillIds: nextSkillIds });
+    const { selectedProjectId, activeDraftId, selectedAdapterId } = get();
+    if (selectedProjectId && activeDraftId) {
+      void window.palladio.acp
+        .syncSkills({
+          projectId: selectedProjectId,
+          draftId: activeDraftId,
+          adapterId: selectedAdapterId,
+          skillIds: nextSkillIds,
+        })
+        .catch(() => undefined);
+    }
+  },
 
   openProjectWorkspace: async (projectId, draftId) => {
+    // Switch route immediately on click so cold navigation has zero perceived stall
+    set({
+      workspaceMode: "project",
+      activeTab: "canvas",
+      selectedProjectId: projectId,
+      ...(draftId !== undefined ? { activeDraftId: draftId } : {}),
+      canvasDoc: null,
+      canvasContextKey: null,
+      projectInspection: null,
+      projectResolvedDs: null,
+      reviewRefs: [],
+      reviewSession: null,
+      auditReport: null,
+      selectedFrameId: null,
+      selectedElement: null,
+      selectedElements: [],
+      rightDrawer: null,
+      errorMessage: null,
+    });
+
+    if (draftId) {
+      await window.palladio.draft.switchDraft(projectId, draftId).catch(() => undefined);
+    }
     await get().refreshProjectAndDrafts(projectId);
-    if (draftId && draftId !== get().activeDraftId) {
-      await get().switchDraft(draftId);
-    }
-    const project = get().projects.find((p) => p.id === projectId);
-    if (project?.designSystem.id && project.designSystem.id !== get().selectedDsId) {
-      await get().refreshDesignSystem(project.designSystem.id, undefined);
-    }
-    set({ activeTab: "canvas" });
-    // Transparently boot Vite dev server in the background without blocking navigation
     void get().ensureServerRunning(undefined, { silent: true });
   },
 
   openDesignSystemWorkspace: async (dsId) => {
+    set({
+      workspaceMode: "design-system",
+      activeTab: "design-system",
+      selectedDsId: dsId,
+      selectedDsVersion: undefined,
+      dsInspection: null,
+      rightDrawer: null,
+      errorMessage: null,
+    });
+
     await get().refreshDesignSystem(dsId, undefined);
-    set({ activeTab: "design-system" });
+    void get().ensureDesignSystemServerRunning(dsId);
   },
 
   loadCanvas: async () => {
@@ -429,9 +461,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         canvasDoc: null,
         canvasContextKey: null,
         canvasPersisted: false,
-        canvasHistoryPast: [],
-        canvasHistoryFuture: [],
-        discoveredScenes: [],
+        discoveredModules: [],
         activeCanvasPageId: null,
         selectedFrameId: null,
       });
@@ -455,74 +485,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         canvasDoc: loaded.canvas,
         canvasContextKey: nextContextKey,
         canvasPersisted: loaded.persisted,
-        discoveredScenes: loaded.discoveredScenes,
+        discoveredModules: loaded.discoveredModules,
         presentationFlows: flowsDoc.flows,
         activeCanvasPageId: validPage,
-        ...(contextChanged ? { canvasHistoryPast: [], canvasHistoryFuture: [] } : {}),
       });
     } catch (error) {
       set({ errorMessage: toErrMessage(error) });
     }
-  },
-
-  saveCanvas: async (canvas, options = {}) => {
-    const { selectedProjectId, activeDraftId, canvasDoc, canvasHistoryPast } = get();
-    if (!selectedProjectId) return;
-    const recordHistory = options.recordHistory !== false;
-    const nextPast =
-      recordHistory && canvasDoc
-        ? [...canvasHistoryPast.slice(-(MAX_CANVAS_HISTORY - 1)), cloneCanvas(canvasDoc)]
-        : canvasHistoryPast;
-
-    set({
-      canvasDoc: canvas,
-      ...(recordHistory ? { canvasHistoryPast: nextPast, canvasHistoryFuture: [] } : {}),
-    });
-
-    try {
-      const saved = await window.palladio.canvas.save({
-        projectId: selectedProjectId,
-        draftId: activeDraftId ?? undefined,
-        canvas,
-      });
-      set({
-        canvasDoc: saved.canvas,
-        canvasPersisted: saved.persisted,
-        discoveredScenes: saved.discoveredScenes,
-      });
-    } catch (error) {
-      set({ errorMessage: toErrMessage(error) });
-    }
-  },
-
-  undoCanvas: async () => {
-    const { canvasHistoryPast, canvasHistoryFuture, canvasDoc } = get();
-    if (canvasHistoryPast.length === 0 || !canvasDoc) return;
-    const previous = canvasHistoryPast[canvasHistoryPast.length - 1];
-    if (!previous) return;
-    set({
-      canvasHistoryPast: canvasHistoryPast.slice(0, -1),
-      canvasHistoryFuture: [cloneCanvas(canvasDoc), ...canvasHistoryFuture].slice(
-        0,
-        MAX_CANVAS_HISTORY,
-      ),
-    });
-    await get().saveCanvas(previous, { recordHistory: false });
-  },
-
-  redoCanvas: async () => {
-    const { canvasHistoryPast, canvasHistoryFuture, canvasDoc } = get();
-    if (canvasHistoryFuture.length === 0 || !canvasDoc) return;
-    const [nextDoc, ...restFuture] = canvasHistoryFuture;
-    if (!nextDoc) return;
-    set({
-      canvasHistoryPast: [
-        ...canvasHistoryPast.slice(-(MAX_CANVAS_HISTORY - 1)),
-        cloneCanvas(canvasDoc),
-      ],
-      canvasHistoryFuture: restFuture,
-    });
-    await get().saveCanvas(nextDoc, { recordHistory: false });
   },
 
   bootstrapAll: async () => {
@@ -558,8 +527,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             adapters.find((a) => a.id === settings.defaultAdapterId) ??
             adapters[0]);
       const firstAvailable = bestReadyAdapter?.id ?? "claude-code";
-      const nextDsId = get().selectedDsId ?? designSystems[0]?.id ?? null;
-      const nextProjectId = get().selectedProjectId ?? projects[0]?.id ?? null;
 
       set({
         initialized: true,
@@ -573,16 +540,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         settings,
         viewport: wasInitialized ? get().viewport : settings.defaultViewport,
         activeSkillIds: wasInitialized ? get().activeSkillIds : settings.defaultSkillIds,
-        selectedDsId: nextDsId,
-        selectedProjectId: nextProjectId,
       });
-
-      if (nextDsId) {
-        await get().refreshDesignSystem(nextDsId, get().selectedDsVersion);
-      }
-      if (nextProjectId) {
-        await get().refreshProjectAndDrafts(nextProjectId);
-      }
     } catch (error) {
       set({ errorMessage: toErrMessage(error) });
     } finally {
@@ -632,6 +590,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       set({
         selectedProjectId: projectId,
         projectInspection,
+        projectResolvedDs: projectInspection.resolvedDesignSystem,
         drafts: draftList.drafts,
         activeDraftId,
         exceptionsResult,
@@ -647,9 +606,26 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
+  refreshProjectResolvedDs: async () => {
+    const { selectedProjectId, activeDraftId } = get();
+    if (!selectedProjectId) {
+      set({ projectResolvedDs: null });
+      return;
+    }
+    try {
+      const projectResolvedDs = await window.palladio.project.inspectResolvedDs(
+        selectedProjectId,
+        activeDraftId ?? undefined,
+      );
+      set({ projectResolvedDs });
+    } catch {
+      // Keep existing resolved DS on transient error
+    }
+  },
+
   refreshDraftScopedAssets: async () => {
     const { selectedProjectId, activeDraftId } = get();
-    await get().loadCanvas();
+    await Promise.all([get().loadCanvas(), get().refreshProjectResolvedDs()]);
     if (!selectedProjectId || !activeDraftId) {
       set({ comments: [], variations: [] });
       return;
@@ -732,6 +708,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     return res.output;
   },
 
+  exportProjectTokens: async (format) => {
+    const { selectedProjectId, activeDraftId } = get();
+    if (!selectedProjectId) {
+      return "";
+    }
+    const res = await window.palladio.project.exportResolvedTokens(
+      selectedProjectId,
+      format,
+      activeDraftId ?? undefined,
+    );
+    return res.output;
+  },
+
   saveFoundation: async (foundation, principlesMarkdown) => {
     const dsId = get().selectedDsId;
     if (!dsId) return;
@@ -763,18 +752,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         syncToProjects: true,
       });
       await Promise.all([get().refreshDesignSystem(dsId), get().refreshProjectAndDrafts()]);
-      const { selectedProjectId, activeDraftId } = get();
-      if (tsxSource && selectedProjectId) {
-        const running = get().servers.some(
-          (s) =>
-            s.alive && s.projectId === selectedProjectId && s.draftId === (activeDraftId ?? null),
-        );
-        if (running) {
-          await get().rebuildServer(activeDraftId ?? undefined);
-        } else {
-          await get().ensureServerRunning(activeDraftId ?? undefined, { silent: true });
-        }
-      }
       set({
         statusBanner: tCurrent("store.componentSynced", {
           name: component.name,
@@ -809,22 +786,25 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         designSystemVersion: resolvedVersion,
       });
       const projects = await window.palladio.project.list();
+      const primaryRef = created.designSystems[0] ?? created.designSystem;
       set({
         designSystems: currentSystems,
         projects,
-        selectedDsId: created.designSystem.id,
-        selectedDsVersion: created.designSystem.version,
+        selectedDsId: primaryRef?.id ?? get().selectedDsId,
+        selectedDsVersion: primaryRef?.version,
         selectedProjectId: created.id,
       });
       await Promise.all([
-        get().refreshDesignSystem(created.designSystem.id, created.designSystem.version),
+        primaryRef
+          ? get().refreshDesignSystem(primaryRef.id, primaryRef.version)
+          : Promise.resolve(),
         get().refreshProjectAndDrafts(created.id),
       ]);
       set({
         statusBanner: tCurrent("store.projectCreated", {
           id: created.id,
-          dsId: created.designSystem.id,
-          dsVersion: created.designSystem.version,
+          dsId: primaryRef?.id ?? "standalone",
+          dsVersion: primaryRef?.version ?? "0.0.0",
         }),
       });
       return true;
@@ -932,23 +912,35 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     await startTask;
   },
 
-  startServer: async (draftIdArg) => {
-    await get().ensureServerRunning(draftIdArg, { silent: false });
-  },
+  ensureDesignSystemServerRunning: async (dsIdArg) => {
+    const dsId = dsIdArg ?? get().selectedDsId;
+    if (!dsId) return;
+    const key = `ds::${dsId}`;
 
-  stopServer: async (draftIdArg) => {
-    const projectId = get().selectedProjectId;
-    if (!projectId) return;
-    set({ serverBusy: true, serverError: null });
-    try {
-      await window.palladio.runtime.stop(projectId, draftIdArg);
-      await get().refreshServers();
-      set({ statusBanner: tCurrent("store.serverStopped", { target: draftIdArg ?? projectId }) });
-    } catch (error) {
-      set({ errorMessage: toErrMessage(error) });
-    } finally {
-      set({ serverBusy: false });
+    const existing = get().servers.find((s) => s.alive && s.key === key);
+    if (existing) {
+      return;
     }
+
+    const activePromise = inFlightServerStarts.get(key);
+    if (activePromise) {
+      await activePromise;
+      return;
+    }
+
+    const startTask = (async () => {
+      try {
+        await window.palladio.runtime.startDesignSystem(dsId);
+        await get().refreshServers();
+      } catch {
+        // Silent background start
+      } finally {
+        inFlightServerStarts.delete(key);
+      }
+    })();
+
+    inFlightServerStarts.set(key, startTask);
+    await startTask;
   },
 
   captureCurrentRoute: async () => {
@@ -1104,17 +1096,30 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  startReview: async () => {
-    const { selectedProjectId, activeDraftId, activeRoute } = get();
-    if (!selectedProjectId || !activeDraftId) {
-      set({ errorMessage: tCurrent("store.selectDraftForReview") });
+  loadReviewRefs: async () => {
+    const { selectedProjectId } = get();
+    if (!selectedProjectId) {
+      set({ reviewRefs: [] });
       return;
     }
+    try {
+      const refs = await window.palladio.review.listRefs(selectedProjectId);
+      set({ reviewRefs: refs });
+    } catch {
+      // ignore transient errors
+    }
+  },
+
+  startReview: async (options) => {
+    const { selectedProjectId, activeDraftId, activeRoute } = get();
+    if (!selectedProjectId) return;
     set({ busy: true, errorMessage: null });
     try {
       const session = await window.palladio.review.startSession({
         projectId: selectedProjectId,
-        draftId: activeDraftId,
+        draftId: activeDraftId ?? undefined,
+        baseRefId: options?.baseRefId,
+        targetRefId: options?.targetRefId,
         route: activeRoute,
       });
       await get().refreshServers();
@@ -1122,10 +1127,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         reviewSession: session,
         auditReport: session.auditReport,
         activeTab: "review",
-        statusBanner: tCurrent("store.reviewReady", {
-          v1Port: session.v1Port,
-          v2Port: session.v2Port,
-        }),
       });
     } catch (error) {
       set({ errorMessage: toErrMessage(error) });
@@ -1309,6 +1310,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           projectId: selectedProjectId,
           draftId: activeDraftId,
           adapterId: targetAdapterId,
+          skillIds: get().activeSkillIds,
         });
         set((state) => ({
           acpSessions: { ...state.acpSessions, [snapshot.draftKey]: snapshot },
@@ -1426,43 +1428,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const { selectedProjectId, activeDraftId } = get();
     if (!selectedProjectId || !activeDraftId) return;
     await window.palladio.acp.cancelTurn(selectedProjectId, activeDraftId);
-  },
-
-  handleBuildEvent: (event) => {
-    set((state) => ({
-      buildStatuses: {
-        ...state.buildStatuses,
-        [event.key]: event,
-      },
-      servers: state.servers.map((srv) =>
-        srv.key === event.key && event.manifest ? { ...srv, buildStatus: event.manifest } : srv,
-      ),
-    }));
-  },
-
-  rebuildServer: async (draftIdArg) => {
-    const projectId = get().selectedProjectId;
-    if (!projectId) return;
-    const draftId = draftIdArg !== undefined ? draftIdArg : (get().activeDraftId ?? undefined);
-    set({ serverBusy: true, serverError: null });
-    try {
-      const manifest = await window.palladio.runtime.rebuild(projectId, draftId);
-      const key = draftId ? `${projectId}::${draftId}` : projectId;
-      get().handleBuildEvent({
-        key,
-        projectId,
-        draftId: draftId ?? null,
-        status: manifest.status,
-        buildId: manifest.buildId,
-        durationMs: manifest.durationMs,
-        errors: manifest.errors,
-        manifest,
-      });
-    } catch (error) {
-      set({ serverError: toErrMessage(error) });
-    } finally {
-      set({ serverBusy: false });
-    }
   },
 
   handleAcpEvent: (event) => {

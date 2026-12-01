@@ -23,6 +23,14 @@ export {
   buildContextualPrompt,
   type McpLaunchSpec,
 } from "./acp/client.js";
+export {
+  ensureSkillFrontmatter,
+  extractExplicitSlashSkills,
+  type MaterializeSkillsResult,
+  materializeProviderSkills,
+  resolveProviderSkillsDir,
+  type SkillMaterializeItem,
+} from "./acp/skill-injector.js";
 export type {
   AuditIssue,
   AuditIssueCategory,
@@ -42,6 +50,18 @@ export {
   type NamedEntityDiff,
 } from "./design-system/diff.js";
 export { compileDesignSystemLlmsTxt } from "./design-system/llms-compiler.js";
+export {
+  type DesignSystemSourceMeta,
+  type ProvenanceTag,
+  type ResolvedComponentItem,
+  type ResolvedDdrItem,
+  type ResolvedExemplarItem,
+  type ResolvedPatternItem,
+  type ResolvedTokenSourceInfo,
+  type ResolvedWorkspaceDesignSystem,
+  resolveCodeReactFile,
+  resolveWorkspaceDesignSystem,
+} from "./design-system/resolver.js";
 export {
   type DesignSystemFaultInjection,
   DesignSystemService,
@@ -114,21 +134,24 @@ export {
 } from "./project/service.js";
 export { resolvePalladioHome } from "./registry/home-store.js";
 export {
-  type BuildRuntimeEvent,
-  DevServerManager,
-  type DevServerManagerOptions,
-  type DevServerStatusItem,
   type ManagedServerRecord,
   PreviewRuntimeManager,
-  type StartDevServerInput,
-} from "./runtime/dev-server-manager.js";
+  type PreviewRuntimeManagerOptions,
+  type PreviewServerStatusItem,
+  type StartDesignSystemServerInput,
+  type StartPreviewServerInput,
+} from "./runtime/preview-server.js";
 export {
-  ensurePalladioRuntimeBundle,
+  ensurePalladioEsmRuntime,
   getPalladioCorePackageDir,
   getPalladioRuntimeExternals,
   getUiSdkReactSubpaths,
-  type PalladioRuntimeBundle,
+  type PalladioEsmRuntimeBundle,
 } from "./runtime/runtime-bundle.js";
+export {
+  exportStaticHtmlBundle,
+  type StaticExportResult,
+} from "./runtime/static-exporter.js";
 export {
   type CapturedScreenshot,
   type CaptureRouteInput,
@@ -139,22 +162,12 @@ export {
   type ViewportSpec,
 } from "./runtime/viewport-capture.js";
 export {
-  type CompileDiagnostic,
-  type CompiledEntryRecord,
-  sceneIdToFileSlug,
-  type WorkspaceBuildManifest,
-  WorkspaceCompiler,
-  type WorkspaceCompilerOptions,
-} from "./runtime/workspace-compiler.js";
-export {
   type CanvasDocument,
   CanvasDocumentSchema,
   type CanvasEdge,
   CanvasEdgeSchema,
   type CanvasFrame,
   CanvasFrameSchema,
-  type CanvasFrameTarget,
-  CanvasFrameTargetSchema,
   type CanvasGroup,
   type CanvasGroupKind,
   CanvasGroupKindSchema,
@@ -163,7 +176,7 @@ export {
   CanvasNoteSchema,
   type CanvasPage,
   CanvasPageSchema,
-  type DiscoveredScene,
+  type DiscoveredModule,
 } from "./schemas/canvas.js";
 export {
   type Ddr,
@@ -195,6 +208,8 @@ export {
   validateDtcgAliases,
 } from "./schemas/design-system.js";
 export {
+  type DesignSystemRef,
+  DesignSystemRefSchema,
   DraftIdSchema,
   type DraftRecord,
   DraftRecordSchema,
@@ -207,6 +222,7 @@ export {
   GovernanceProposalSchema,
   GovernanceProposalScopeSchema,
   GovernanceProposalStatusSchema,
+  getProjectDesignSystemRefs,
   type PresentationFlow,
   PresentationFlowSchema,
   type PresentationFlowStep,
@@ -221,14 +237,19 @@ export {
   ProjectManifestSchema,
   type ProposalsIndex,
   ProposalsIndexSchema,
-  type UiLibraryPreset,
-  UiLibraryPresetSchema,
 } from "./schemas/project.js";
+export {
+  type ComponentDemo,
+  ComponentDemoSchema,
+  type RenderMode,
+  RenderModeSchema,
+  type RenderTarget,
+  RenderTargetSchema,
+} from "./schemas/render-target.js";
 export {
   CanvasService,
   type CanvasServiceOptions,
   type LoadedCanvasResult,
-  normalizeSceneSlug,
 } from "./workbench/canvas-service.js";
 export {
   type CommentAttachment,
@@ -255,6 +276,7 @@ export {
   makeReviewV1ServerKey,
   ReviewDiffService,
   type ReviewDiffServiceOptions,
+  type ReviewRefOption,
   type ReviewSessionInfo,
   type StartReviewSessionInput,
 } from "./workbench/diff-service.js";

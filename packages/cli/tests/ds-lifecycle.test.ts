@@ -147,7 +147,6 @@ describe("Seam 1: Palladio CLI DesignSystem lifecycle (real fs + real git)", () 
           id: string;
           variants: Record<string, { values: string[]; default: string }>;
           usage: { whenToUse: string[]; avoid: string[]; instead: Array<{ scenario: string }> };
-          targetMapping: Record<string, { component: string }>;
         }>;
         patterns: unknown[];
         exemplars: unknown[];
@@ -167,7 +166,6 @@ describe("Seam 1: Palladio CLI DesignSystem lifecycle (real fs + real git)", () 
     expect(button?.variants.variant?.default).toBe("primary");
     expect(button?.usage.whenToUse.length).toBeGreaterThan(0);
     expect(button?.usage.instead.length).toBeGreaterThan(0);
-    expect(button?.targetMapping["ui-sdk"]?.component).toBe("Button");
     expect(inspectPayload.snapshot.patterns).toEqual([]);
     expect(inspectPayload.snapshot.exemplars).toEqual([]);
     expect(inspectPayload.snapshot.ddrs).toEqual([]);
@@ -352,9 +350,6 @@ describe("Seam 1: Palladio CLI DesignSystem lifecycle (real fs + real git)", () 
             whenToUse: ["Editing entities with more than 5 fields."],
             avoid: ["Simple destructive confirmation."],
             instead: [{ scenario: "Destructive confirm", use: "Modal confirm dialog" }],
-          },
-          targetMapping: {
-            "react-base-ui": { component: "Drawer" },
           },
         },
         null,

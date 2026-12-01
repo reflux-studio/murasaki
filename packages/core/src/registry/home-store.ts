@@ -67,6 +67,10 @@ export class HomeStore {
     return path.join(this.homeDir, "design-systems", id);
   }
 
+  getDesignSystemStoreDir(id: string, version: string): string {
+    return path.join(this.homeDir, "store", "ds", `${id}@${version}`);
+  }
+
   getProjectSandboxDir(id: string): string {
     return path.join(this.homeDir, "projects", id);
   }

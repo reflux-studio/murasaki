@@ -1,7 +1,7 @@
 ---
 
 name: ds-extract
-description: "Extract W3C DTCG Tokens, global style overrides, pure-UI Visual Twins, targetMapping, Patterns, and Exemplar pages from an existing Production Repo into a Palladio DesignSystem Sandbox."
+description: "Extract W3C DTCG Tokens, global style overrides, pure-UI Visual Twins, Patterns, and Exemplar pages from an existing Production Repo into a Palladio DesignSystem Sandbox."
 ---
 
 # ds-extract: Production Repo Cold-Start Extraction
@@ -24,7 +24,7 @@ Use this skill when onboarding an existing product ("10+ pages already exist in 
 3. **Extract `Visual Twin` `Product Component`s**:
    - Identify high-frequency UI components (`Button`, `Input`, `Table`, `Drawer`, `Modal`, etc.).
    - Strip `fetch`, Redux/Zustand store hooks, and router side-effects to produce clean mock-prop React `Visual Twin` components.
-   - Author strict component metadata: legal `variants` matrix + defaults, explicit `usage.whenToUse` / `avoid` / `instead` boundaries, and accurate `targetMapping` pointing back to the `Production Repo` component names and prop mappings.
+   - Author strict component metadata: legal `variants` matrix + defaults and explicit `usage.whenToUse` / `avoid` / `instead` boundaries.
 4. **Capture `Pattern`s, `Exemplar`s & Initial `DDR`s**:
    - Document recurring multi-component B-end flows as `Pattern`s with explicit slots and triggers.
    - Select 2–3 representative production screens as pure-UI `Exemplar` pages backed by mock JSON fixtures.

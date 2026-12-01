@@ -13,20 +13,21 @@ import {
   createInspectorOverlayScript,
   DesignSystemEditorService,
   DesignSystemService,
-  DevServerManager,
   DraftService,
   exportDtcgTokens,
   GovernanceService,
+  PreviewRuntimeManager,
   ProjectService,
   ReviewDiffService,
   readJsonFile,
   resolveChromiumExecutablePath,
   resolveElementToWorkspaceSource,
   resolvePalladioHome,
+  type SkillMaterializeItem,
   VariationService,
   writeJsonAtomic,
 } from "@palladio/core";
-import { listBundledSkills, readBundledSkill } from "@palladio/skills";
+import { listBundledSkills, type PalladioSkillId, readBundledSkill } from "@palladio/skills";
 import { type BrowserWindow, ipcMain } from "electron";
 import type { WorkbenchSettings } from "../shared/ipc-types.js";
 
@@ -36,7 +37,7 @@ const DEFAULT_SETTINGS: WorkbenchSettings = {
   defaultViewport: "desktop",
   autoReleaseInitialDs: true,
   defaultAdapterId: "claude-code",
-  defaultSkillIds: ["design-page"],
+  defaultSkillIds: ["design-page", "ds-author", "design-audit"],
   customAdapters: [],
 };
 
@@ -91,9 +92,29 @@ function resolveMcpServerBin(): string | undefined {
   }
 }
 
+async function resolveBundledSkillItems(skillIds?: string[]): Promise<SkillMaterializeItem[]> {
+  const all = listBundledSkills();
+  const wanted = skillIds ? new Set(skillIds) : null;
+  const selected = wanted ? all.filter((s) => wanted.has(s.id)) : all;
+  const items: SkillMaterializeItem[] = [];
+  for (const entry of selected) {
+    try {
+      const content = await readBundledSkill(entry.id as PalladioSkillId);
+      items.push({
+        id: entry.id,
+        description: entry.description,
+        content,
+      });
+    } catch {
+      // Skip missing skill file
+    }
+  }
+  return items;
+}
+
 export interface WorkbenchCoreRuntime {
   homeDir: string;
-  devServerManager: DevServerManager;
+  previewManager: PreviewRuntimeManager;
   reviewDiffService: ReviewDiffService;
   acpSessionManager: AcpSessionManager;
   cleanup: () => Promise<void>;
@@ -124,7 +145,12 @@ export function registerWorkbenchIpc(
     projectService,
     draftService,
   });
-  const devServerManager = new DevServerManager({ homeDir, projectService, draftService });
+  const previewManager = new PreviewRuntimeManager({
+    homeDir,
+    designSystemService,
+    projectService,
+    draftService,
+  });
   const canvasService = new CanvasService({ homeDir, projectService, draftService });
   const commentService = new CommentService({ homeDir, draftService });
   const variationService = new VariationService({ homeDir, draftService });
@@ -134,7 +160,7 @@ export function registerWorkbenchIpc(
     draftService,
     auditService,
     governanceService,
-    devServerManager,
+    previewManager,
   });
 
   const settingsPath = path.join(homeDir, "state", "workbench-settings.json");
@@ -148,6 +174,7 @@ export function registerWorkbenchIpc(
     homeDir,
     draftService,
     adapterRegistry,
+    resolveSkills: resolveBundledSkillItems,
     defaultMcpServer: mcpBin
       ? {
           name: "palladio",
@@ -188,19 +215,12 @@ export function registerWorkbenchIpc(
     return next;
   };
 
-  const activeReviewSessions = new Map<string, { projectId: string; draftId: string }>();
+  const activeReviewSessions = new Map<string, { projectId: string; draftId?: string | null }>();
 
   acpSessionManager.onEvent((event) => {
     const win = getWindow();
     if (win && !win.isDestroyed()) {
       win.webContents.send("palladio:acp-event", event);
-    }
-  });
-
-  devServerManager.onBuildEvent((event) => {
-    const win = getWindow();
-    if (win && !win.isDestroyed()) {
-      win.webContents.send("palladio:runtime-build-event", event);
     }
   });
 
@@ -236,6 +256,24 @@ export function registerWorkbenchIpc(
   ipcMain.handle("palladio:project:inspect", (_e, id, override) =>
     projectService.inspect(id, override),
   );
+  ipcMain.handle("palladio:project:inspectResolvedDs", async (_e, id, draftId) => {
+    const resolved = await draftService.resolveTargetDir(id, draftId);
+    return projectService.inspectResolvedDesignSystem(id, resolved.dir);
+  });
+  ipcMain.handle("palladio:project:exportResolvedTokens", async (_e, id, format, draftId) => {
+    const resolved = await draftService.resolveTargetDir(id, draftId);
+    const ds = await projectService.inspectResolvedDesignSystem(id, resolved.dir);
+    return {
+      format,
+      output: exportDtcgTokens(ds.snapshot.tokens as never, format),
+    };
+  });
+  ipcMain.handle("palladio:project:bindDesignSystem", (_e, id, dsId, version) =>
+    projectService.bindDesignSystem(id, dsId, version),
+  );
+  ipcMain.handle("palladio:project:unbindDesignSystem", (_e, id, dsId) =>
+    projectService.unbindDesignSystem(id, dsId),
+  );
   ipcMain.handle("palladio:project:previewUpgrade", (_e, id, targetVersion) =>
     projectService.previewUpgrade(id, targetVersion),
   );
@@ -257,30 +295,29 @@ export function registerWorkbenchIpc(
     draftService.switch(projectId, draftId),
   );
   ipcMain.handle("palladio:draft:discard", async (_e, projectId, draftId) => {
-    await devServerManager.stop({ projectId, draftId }).catch(() => undefined);
+    await previewManager.stop({ projectId, draftId }).catch(() => undefined);
     await acpSessionManager.disposeSession(projectId, draftId).catch(() => undefined);
     return draftService.discard(projectId, draftId);
   });
 
-  // Runtime Compiler & Static Preview channels
+  // Invisible Native ESM Preview Server channels
   ipcMain.handle("palladio:runtime:start", (_e, projectId, draftId) =>
-    devServerManager.start({ projectId, draftId }),
+    previewManager.start({ projectId, draftId }),
+  );
+  ipcMain.handle("palladio:runtime:startDesignSystem", (_e, designSystemId) =>
+    previewManager.startDesignSystem({ designSystemId }),
   );
   ipcMain.handle("palladio:runtime:stop", (_e, projectId, draftId) =>
-    devServerManager.stop({ projectId, draftId }),
+    previewManager.stop({ projectId, draftId }),
   );
-  ipcMain.handle("palladio:runtime:rebuild", (_e, projectId, draftId) =>
-    devServerManager.rebuild({ projectId, draftId }),
-  );
-  ipcMain.handle("palladio:runtime:status", () => devServerManager.status());
-  ipcMain.handle("palladio:runtime:readLogs", (_e, input) => devServerManager.readLogs(input));
+  ipcMain.handle("palladio:runtime:status", () => previewManager.status());
   ipcMain.handle("palladio:runtime:captureRoute", async (_e, input) => {
-    const running = (await devServerManager.status()).find(
+    const running = (await previewManager.status()).find(
       (s) => s.projectId === input.projectId && s.draftId === (input.draftId ?? null) && s.alive,
     );
     const server =
       running ??
-      (await devServerManager.start({ projectId: input.projectId, draftId: input.draftId }));
+      (await previewManager.start({ projectId: input.projectId, draftId: input.draftId }));
     const outDir = path.join(
       homeDir,
       "runtime",
@@ -295,13 +332,13 @@ export function registerWorkbenchIpc(
     });
   });
 
-  // Canvas manifest, scenes, flows, inspection & source-map resolution channels
+  // Canvas manifest, modules, flows, inspection & source-map resolution channels
   ipcMain.handle("palladio:canvas:load", (_e, projectId, draftId) =>
     canvasService.load({ projectId, draftId }),
   );
   ipcMain.handle("palladio:canvas:save", (_e, input) => canvasService.save(input));
-  ipcMain.handle("palladio:canvas:listScenes", (_e, projectId, draftId) =>
-    canvasService.listScenes({ projectId, draftId }),
+  ipcMain.handle("palladio:canvas:listModules", (_e, projectId, draftId) =>
+    canvasService.listModules({ projectId, draftId }),
   );
   ipcMain.handle("palladio:canvas:loadFlows", (_e, projectId, draftId) =>
     canvasService.loadFlows({ projectId, draftId }),
@@ -369,16 +406,20 @@ export function registerWorkbenchIpc(
   );
 
   // Side-by-side Review & Diff channels
+  ipcMain.handle("palladio:review:listRefs", (_e, projectId) =>
+    reviewDiffService.listReviewRefs(projectId),
+  );
   ipcMain.handle("palladio:review:startSession", async (_e, input) => {
     const info = await reviewDiffService.startReviewSession(input);
-    activeReviewSessions.set(`${input.projectId}::${input.draftId}`, {
+    const slotKey = `${input.projectId}::${input.draftId ?? "project"}`;
+    activeReviewSessions.set(slotKey, {
       projectId: input.projectId,
-      draftId: input.draftId,
+      draftId: input.draftId ?? null,
     });
     return info;
   });
   ipcMain.handle("palladio:review:stopSession", async (_e, input) => {
-    activeReviewSessions.delete(`${input.projectId}::${input.draftId}`);
+    activeReviewSessions.delete(`${input.projectId}::${input.draftId ?? "project"}`);
     return reviewDiffService.stopReviewSession(input);
   });
   ipcMain.handle("palladio:review:computeDomDiff", (_e, v1Nodes, v2Nodes) =>
@@ -412,6 +453,7 @@ export function registerWorkbenchIpc(
   ipcMain.handle("palladio:acp:ensureSession", (_e, input) =>
     acpSessionManager.ensureSession(input),
   );
+  ipcMain.handle("palladio:acp:syncSkills", (_e, input) => acpSessionManager.syncSkills(input));
   ipcMain.handle("palladio:acp:getSession", (_e, projectId, draftId) =>
     acpSessionManager.getSessionSnapshot(projectId, draftId),
   );
@@ -456,11 +498,11 @@ export function registerWorkbenchIpc(
   ipcMain.handle("palladio:system:saveSettings", (_e, patch: Partial<WorkbenchSettings>) =>
     saveSettings(patch),
   );
-  ipcMain.handle("palladio:system:cleanupOrphans", () => devServerManager.cleanupOrphans());
+  ipcMain.handle("palladio:system:cleanupOrphans", () => previewManager.cleanupOrphans());
 
   return {
     homeDir,
-    devServerManager,
+    previewManager,
     reviewDiffService,
     acpSessionManager,
     cleanup: async () => {
@@ -474,7 +516,7 @@ export function registerWorkbenchIpc(
           .catch(() => undefined);
       }
       activeReviewSessions.clear();
-      await devServerManager.stopAll().catch(() => undefined);
+      await previewManager.stopAll().catch(() => undefined);
       await acpSessionManager.disposeAll().catch(() => undefined);
     },
   };

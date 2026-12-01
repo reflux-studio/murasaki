@@ -7,28 +7,21 @@ export const CanvasPageSchema = z.object({
 
 export type CanvasPage = z.infer<typeof CanvasPageSchema>;
 
-export const CanvasFrameTargetSchema = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("route"),
-    route: z.string().min(1),
-  }),
-  z.object({
-    kind: z.literal("scene"),
-    scene: z.string().min(1),
-  }),
-]);
-
-export type CanvasFrameTarget = z.infer<typeof CanvasFrameTargetSchema>;
-
+/**
+ * A Canvas frame directly maps a workspace React module (`file` + optional `export`)
+ * and its input `props` (UI = f(props)) to a spatial artboard on the infinite canvas.
+ */
 export const CanvasFrameSchema = z.object({
   page: z.string().min(1),
   title: z.string().min(1),
   stateTag: z.string().min(1).optional(),
+  file: z.string().min(1),
+  export: z.string().min(1).optional(),
+  props: z.record(z.string(), z.unknown()).optional(),
   x: z.number(),
   y: z.number(),
   w: z.number().positive(),
   h: z.number().positive(),
-  target: CanvasFrameTargetSchema,
 });
 
 export type CanvasFrame = z.infer<typeof CanvasFrameSchema>;
@@ -81,10 +74,9 @@ export const CanvasDocumentSchema = z.object({
 
 export type CanvasDocument = z.infer<typeof CanvasDocumentSchema>;
 
-export interface DiscoveredScene {
-  id: string;
-  slug: string;
-  exportName: string;
-  filePath: string;
+export interface DiscoveredModule {
+  file: string;
   label: string;
+  exports: string[];
+  hasDefault: boolean;
 }

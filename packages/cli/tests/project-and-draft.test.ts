@@ -112,7 +112,6 @@ describe("Seam 1: Project Sandbox, DesignSystem pinning, upgrade diff & Draft wo
             avoid: ["Destructive confirm"],
             instead: [],
           },
-          targetMapping: { antd: { component: "Drawer" } },
         },
         null,
         2,
@@ -156,9 +155,10 @@ describe("Seam 1: Project Sandbox, DesignSystem pinning, upgrade diff & Draft wo
     expect(legacyProj.designSystem.version).toBe("0.1.0");
     expect(legacyProj.runtime).toBe("palladio-ui-sdk");
     expect(existsSync(path.join(legacyProj.sandboxPath, ".git"))).toBe(true);
-    expect(existsSync(path.join(legacyProj.sandboxPath, "src", "design-system", "llms.txt"))).toBe(
-      true,
-    );
+    expect(existsSync(path.join(legacyProj.sandboxPath, "src", "components"))).toBe(false);
+    expect(
+      existsSync(path.join(homeDir, "store", "ds", "acme-ds@0.1.0", ".palladio-store-ready")),
+    ).toBe(true);
 
     const initModern = await runCliCommand(homeDir, [
       "project",
@@ -238,7 +238,7 @@ describe("Seam 1: Project Sandbox, DesignSystem pinning, upgrade diff & Draft wo
       manifestBefore,
     );
 
-    // Clean upgrade succeeds and updates tokens + snapshot while app-modern remains unaffected
+    // Clean upgrade succeeds and switches pinned store ref while app-modern remains unaffected
     const upgradeRes = await runCliCommand(homeDir, [
       "project",
       "upgrade",
@@ -247,11 +247,14 @@ describe("Seam 1: Project Sandbox, DesignSystem pinning, upgrade diff & Draft wo
       "--json",
     ]);
     expect(upgradeRes.exitCode).toBe(0);
-    const updatedTokensCss = await readFile(
-      path.join(legacyProj.sandboxPath, "src", "styles", "tokens.css"),
+    expect(
+      existsSync(path.join(homeDir, "store", "ds", "acme-ds@0.2.0", ".palladio-store-ready")),
+    ).toBe(true);
+    const upgradedStoreTokens = await readFile(
+      path.join(homeDir, "store", "ds", "acme-ds@0.2.0", "tokens", "tokens.dtcg.json"),
       "utf8",
     );
-    expect(updatedTokensCss).toContain("--semantic-accent-primary: #1d4ed8;");
+    expect(upgradedStoreTokens).toContain("#1d4ed8");
   });
 
   it("manages concurrent Draft worktrees, switch, discard, merge, and clean conflict rollback", async () => {

@@ -95,6 +95,38 @@ export async function getHeadSha(dir: string): Promise<string> {
 }
 
 /**
+ * Resolve a git ref (branch, tag, or commit) to its full SHA.
+ */
+export async function resolveRefSha(dir: string, ref: string): Promise<string> {
+  const stdout = await runGit(dir, ["rev-parse", "--verify", ref]);
+  return stdout.trim();
+}
+
+/**
+ * List recent commits in chronological order (newest first).
+ */
+export async function listRecentCommits(
+  dir: string,
+  limit = 15,
+): Promise<Array<{ sha: string; shortSha: string; subject: string; committedAt: string }>> {
+  const stdout = await runGit(dir, [
+    "log",
+    `-n`,
+    String(limit),
+    "--format=%H%x1f%h%x1f%s%x1f%cI",
+  ]).catch(() => "");
+  return stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .map((line) => {
+      const [sha = "", shortSha = "", subject = "", committedAt = ""] = line.split("\x1f");
+      return { sha, shortSha, subject, committedAt };
+    })
+    .filter((c) => c.sha.length > 0);
+}
+
+/**
  * Reset index and working tree to a target commit SHA.
  */
 export async function resetHard(dir: string, sha: string): Promise<void> {
@@ -114,6 +146,17 @@ export async function resetMixed(dir: string, sha: string): Promise<void> {
 export async function showFileAtRef(dir: string, ref: string, relPath: string): Promise<string> {
   const normalized = relPath.split("\\").join("/");
   return runGit(dir, ["show", `${ref}:${normalized}`]);
+}
+
+/**
+ * List every tracked file in the repository at a specific git ref.
+ */
+export async function listAllFilesAtRef(dir: string, ref: string): Promise<string[]> {
+  const stdout = await runGit(dir, ["ls-tree", "-r", "--name-only", ref]);
+  return stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
 }
 
 /**

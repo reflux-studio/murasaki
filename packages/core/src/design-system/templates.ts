@@ -113,6 +113,10 @@ export function createStarterButtonComponent(): ProductComponent {
     id: "button",
     name: "Button",
     description: "Primary interactive trigger for mutations, confirmations, and dialog actions.",
+    entry: {
+      file: "code/react/Button.tsx",
+      export: "Button",
+    },
     variants: {
       variant: {
         values: ["primary", "secondary", "ghost", "destructive"],
@@ -147,20 +151,92 @@ export function createStarterButtonComponent(): ProductComponent {
         },
       ],
     },
-    targetMapping: {
-      "ui-sdk": {
-        component: "Button",
-        propMap: { variant: "data-variant", size: "size", iconPosition: "iconPosition" },
-      },
-      antd: {
-        component: "Button",
-        propMap: { variant: "type", size: "size" },
-      },
-      swiftui: {
-        component: "Button",
-      },
-    },
   };
+}
+
+export function createStarterButtonTsx(): string {
+  return `import { Button as UiButton } from "@ui-sdk/react/button";
+import { ArrowRight, Sparkles } from "lucide-react";
+import type { ButtonHTMLAttributes, ReactNode } from "react";
+
+export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+  variant?: "primary" | "secondary" | "ghost" | "destructive";
+  size?: "sm" | "md" | "lg";
+  iconPosition?: "none" | "start" | "end";
+  children?: ReactNode;
+}
+
+export function Button({
+  variant = "primary",
+  size = "md",
+  iconPosition = "none",
+  className = "",
+  style,
+  children = "Button",
+  ...rest
+}: ButtonProps) {
+  const isPrimary = variant === "primary";
+  const isGhost = variant === "ghost";
+  const isDestructive = variant === "destructive";
+  const sizeStyles =
+    size === "sm"
+      ? {
+          padding: "var(--primitive-space-1) var(--primitive-space-2)",
+          fontSize: "12px",
+          height: "30px",
+        }
+      : size === "lg"
+        ? {
+            padding: "10px 20px",
+            fontSize: "15px",
+            height: "44px",
+          }
+        : {
+            padding: "var(--component-button-padding-y) var(--component-button-padding-x)",
+            fontSize: "14px",
+            height: "36px",
+          };
+  const iconSizeClass = size === "sm" ? "w-3.5 h-3.5" : size === "lg" ? "w-4 h-4" : "w-3.5 h-3.5";
+
+  return (
+    <UiButton
+      data-palladio-component="button"
+      data-variant={variant}
+      data-size={size}
+      data-icon-position={iconPosition}
+      className={\`inline-flex items-center justify-center gap-1.5 font-medium transition-opacity hover:opacity-90 cursor-pointer \${className}\`}
+      style={{
+        borderRadius: "var(--component-button-radius)",
+        ...sizeStyles,
+        border: isGhost
+          ? "1px solid transparent"
+          : isDestructive
+            ? "1px solid #dc2626"
+            : isPrimary
+              ? "1px solid var(--semantic-accent-primary)"
+              : "1px solid var(--semantic-border-default)",
+        background: isPrimary
+          ? "var(--semantic-accent-primary)"
+          : isDestructive
+            ? "#dc2626"
+            : isGhost
+              ? "transparent"
+              : "var(--semantic-bg-surface)",
+        color:
+          isPrimary || isDestructive
+            ? "var(--semantic-text-on-accent)"
+            : "var(--semantic-text-primary)",
+        ...style,
+      }}
+      {...rest}
+    >
+      {iconPosition === "start" && <Sparkles className={iconSizeClass} aria-hidden="true" />}
+      <span>{children}</span>
+      {iconPosition === "end" && <ArrowRight className={iconSizeClass} aria-hidden="true" />}
+    </UiButton>
+  );
+}
+`;
 }
 
 /**
@@ -185,6 +261,7 @@ export async function writeStarterDesignSystem(
     writeFileAtomic(path.join(sandboxDir, "foundation", "principles.md"), principlesMd),
     writeJsonAtomic(path.join(sandboxDir, "tokens", "tokens.dtcg.json"), tokens),
     writeJsonAtomic(path.join(sandboxDir, "components", "button.component.json"), starterButton),
+    writeFileAtomic(path.join(sandboxDir, "code", "react", "Button.tsx"), createStarterButtonTsx()),
     writeJsonAtomic(path.join(sandboxDir, "patterns", "index.json"), emptyPatterns),
     writeJsonAtomic(path.join(sandboxDir, "exemplars", "index.json"), emptyExemplars),
     writeJsonAtomic(path.join(sandboxDir, "ddr", "index.json"), emptyDdrs),

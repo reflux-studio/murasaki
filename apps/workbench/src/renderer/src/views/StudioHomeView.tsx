@@ -35,7 +35,6 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
   const {
     designSystems,
     projects,
-    servers,
     openProjectWorkspace,
     openDesignSystemWorkspace,
     setCommandPaletteOpen,
@@ -45,14 +44,13 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
   const [scope, setScope] = useState<HomeScope>("all");
   const [query, setQuery] = useState("");
 
-  const liveServerCount = servers.filter((s) => s.alive).length;
   const totalCount = projects.length + designSystems.length;
 
   const filteredProjects = useMemo(() => {
     const q = query.trim().toLowerCase();
     return projects.filter((project) => {
       if (selection.startsWith("ds:")) {
-        return project.designSystem.id === selection.slice(3);
+        return project.designSystems.some((ref) => ref.id === selection.slice(3));
       }
       if (selection.startsWith("project:")) {
         return project.id === selection.slice(8);
@@ -62,7 +60,7 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
       return (
         project.name.toLowerCase().includes(q) ||
         project.id.toLowerCase().includes(q) ||
-        project.designSystem.id.toLowerCase().includes(q)
+        project.designSystems.some((ref) => ref.id.toLowerCase().includes(q))
       );
     });
   }, [projects, selection, scope, query]);
@@ -137,7 +135,6 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
             ) : (
               projects.map((project) => {
                 const key: HomeSidebarSelection = `project:${project.id}`;
-                const hasLiveServer = servers.some((s) => s.alive && s.projectId === project.id);
                 return (
                   <button
                     key={project.id}
@@ -153,12 +150,6 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
                   >
                     <BoxIcon className="size-3.5 shrink-0 text-muted-foreground" />
                     <span className="min-w-0 flex-1 truncate">{project.name}</span>
-                    {hasLiveServer && (
-                      <span
-                        className="size-1.5 shrink-0 rounded-full bg-live"
-                        title={t("home.devServerRunning")}
-                      />
-                    )}
                   </button>
                 );
               })
@@ -210,21 +201,9 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
           </nav>
         </ScrollArea>
 
-        {/* Quiet status footer */}
+        {/* Quiet command palette footer */}
         <div className="mt-3 flex items-center justify-between border-t pt-3 px-1 text-[11px] text-muted-foreground">
-          <span className="flex items-center gap-1.5">
-            <span
-              className={cn(
-                "size-1.5 rounded-full",
-                liveServerCount > 0 ? "bg-live" : "bg-muted-foreground/40",
-              )}
-            />
-            <span className="tabular-nums">
-              {liveServerCount > 0
-                ? t("home.livePreviewCount", { count: liveServerCount })
-                : t("home.noLivePreviews")}
-            </span>
-          </span>
+          <span className="truncate">{t("nav.commandPalette")}</span>
           <button
             type="button"
             onClick={() => setCommandPaletteOpen(true)}
@@ -386,11 +365,9 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {/* Project Cards */}
               {filteredProjects.map((project) => {
-                const running = servers.find(
-                  (s) => s.alive && s.projectId === project.id && s.draftId === project.activeDraft,
-                );
-                const anyRunning =
-                  running ?? servers.find((s) => s.alive && s.projectId === project.id);
+                const dsSummary =
+                  project.designSystems.map((r) => `${r.id}@${r.version}`).join(" + ") ||
+                  (project.hasLocalDesignSystem ? t("ds.sourceLocal") : t("common.standalone"));
                 return (
                   <button
                     key={project.id}
@@ -418,18 +395,6 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
                           <div className="mt-1 flex-1 rounded-xs border border-dashed bg-muted/40" />
                         </div>
                       </div>
-
-                      <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5 rounded-md border bg-card/95 px-2 py-0.5 text-[11px] text-muted-foreground backdrop-blur-xs">
-                        <span
-                          className={cn(
-                            "size-1.5 rounded-full",
-                            anyRunning ? "bg-live" : "bg-muted-foreground/40",
-                          )}
-                        />
-                        <span className="font-mono tabular-nums">
-                          {anyRunning ? `:${anyRunning.port}` : t("common.idle")}
-                        </span>
-                      </div>
                     </div>
 
                     {/* Metadata */}
@@ -443,9 +408,7 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
                       <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
                         <span className="flex min-w-0 items-center gap-1.5 truncate font-mono">
                           <LayersIcon className="size-3 shrink-0" />
-                          <span className="truncate">
-                            {project.designSystem.id}@{project.designSystem.version}
-                          </span>
+                          <span className="truncate">{dsSummary}</span>
                         </span>
                         {project.activeDraft ? (
                           <span className="inline-flex shrink-0 items-center gap-1 font-mono text-foreground/80">

@@ -1,63 +1,67 @@
-# ADR-0005: In-Process Compiler, Pre-Bundled `@ui-sdk` Runtime & Distributable Static HTML Artifacts
+# ADR-0005: Native ESM Single-File Transform, Unified RenderTarget, Built-in `@ui-sdk` + Router Runtime, and Provider-Native Skill Injection
 
-- **Status:** Accepted
-- **Date:** 2026-11-25
-- **Supersedes:** [ADR-0001](./0001-decoupled-pure-ui-preview-with-framework-agnostic-protocol.md) (preview runtime & UI library preset strategy)
-- **Related:** [ADR-0002](./0002-encapsulate-stateful-infra-behind-safe-agent-primitives.md), [ADR-0003](./0003-independent-versioned-design-systems-with-explicit-promote.md), [ADR-0004](./0004-canvas-manifest-and-scenes-harness.md)
+- **Status**: Accepted
+- **Date**: 2026-11-25
+- **Supersedes**: ADR-0001 (Vite child-process preview runtime & framework-preset matrix)
 
 ## Context
 
-Under ADR-0001 and ADR-0004, each Palladio Project/Draft sandbox spawned an external Vite dev server (`pnpm` + `node_modules` + injected Vite virtual plugin) and required selecting a `UiLibraryPreset` (`"base-ui" | "shadcn" | "antd"`). Real-world operation exposed four structural flaws:
+Palladio's earlier preview stack spawned per-workspace Vite dev servers or ran monolithic `esbuild.build()` workspace compilations, maintained duplicate `.scenes.tsx` wrapper layers, exposed build/compile controls to designers in the Workbench UI, hardcoded component preview stubs in the Design System view, and appended one-line skill hints to prompts without materializing `SKILL.md` files into agent-native discovery paths.
 
-1. **Opaque external bundler lifecycle:** Spawning external Vite child processes introduced cold-start latency, lazy-compile `504 (Outdated Optimize Dep)` races across multi-frame canvases, orphan PID management, and zero structured compile-state visibility (`compiling` vs. `ready` vs. exact file/line syntax errors).
-2. **Non-distributable workspaces:** Coupling previews to `node_modules` and external npm registries prevents sharing live design canvases with designers, PMs, or colleagues who lack Node.js or private registry credentials.
-3. **Artificial library preset coupling:** Hardcoding `UiLibraryPreset` into core manifests tied Palladio's schema to third-party component libraries instead of treating aesthetic systems (Palladio Native, Ant Design, shadcn/ui, Material, or bespoke brand systems) uniformly as versioned **Design System Packs** on one unified behavioral foundation.
-4. **Missing semantic runtime & automated interaction verification:** Traditional headless libraries stop at pre-defined components and offer no semantic runtime API for AI Agents to drive or verify multi-step user flows without brittle DOM scraping.
+This created four fundamental architectural defects:
 
-Meanwhile, our technical spike (verified 2026-11-25 against `@ui-sdk/core@0.1.0-beta.16`, `@ui-sdk/react@0.1.0-beta.16`, `esbuild@0.25.12`, and `@tailwindcss/node@4.3.5`) demonstrated:
-
-- Pre-bundling React 19 + ReactDOM 19 + `@ui-sdk/core` + all 68 `@ui-sdk/react/*` subpaths + `@ui-sdk/react/agent` (`createAgent`) into a single version-locked `runtime.js` takes **~127 ms** and produces **1.16 MB raw / 399 KB gzip** (+ 84.6 KB `@ui-sdk/core/web.css`).
-- Compiling a **zero-`node_modules`** TSX + Tailwind v4 + custom `@ui-sdk/core` primitive workspace in-process produces **9.9 KB** scene bundles, completes warm incremental rebuilds in **< 100 ms**, captures exact `{ file, line, column, text }` syntax errors in **~2.9 ms**, and renders directly over **`file://`** with zero HTTP server and zero console errors.
-- `window.__PALLADIO_AGENT__` (`createAgent()`) automatically discovers both built-in `@ui-sdk/react` widgets and custom `@ui-sdk/core` `definePrimitive` controls, executing multi-step flows (`setOpen` → `setValue` → `press`) deterministically.
+1. **False build coupling**: A syntax or export error in one page broke compilation for the entire workspace.
+2. **Conceptual duplication**: Canvas frames, Design System components, patterns, exemplars, and Present Mode used separate mount wrappers and separate iframe hosts instead of one isomorphic `UI = f(props)` primitive.
+3. **Leaked engineering chrome**: Designers were forced to see internal runtime status popovers, recompile buttons, and server logs.
+4. **Non-functional skill injection**: Coding agents (Claude Code, Codex, OpenCode, Gemini CLI) could not discover bundled `SKILL.md` files because they were never materialized into provider-native workspace skill directories.
 
 ## Decision
 
-1. **Unify on a Palladio-Owned Pre-Bundled Runtime (`runtime.js` + `styles.css`):**
-   - Palladio itself pins, verifies, and bundles the canonical browser runtime: `react`, `react-dom`, `@ui-sdk/core`, all `@ui-sdk/react/*` subpaths, `@ui-sdk/react/agent` (auto-initialized as `window.__PALLADIO_AGENT__` before mount), and Palladio's canvas bridge (`/__palladio/bridge.js`).
-   - Tree-shaken icons (`lucide-react`) are resolved directly from Palladio's bundled dependencies at compile time.
-   - Project/Draft sandboxes require **zero `node_modules`**, **zero `vite.config.ts`**, and **zero external dev servers**. Upgrading `@ui-sdk` or React simply ships a new Palladio `runtime.js` with matching versioned docs.
+### 1. Single Universal Primitive: `RenderTarget`
 
-2. **Replace External Vite Spawning with an In-Process Compiler & Lightweight Static/SSE Server:**
-   - `WorkspaceCompiler` runs in-process using `esbuild` (with a `palladio-runtime-shim` plugin redirecting runtime bare imports to `window.__PALLADIO_RUNTIME__`) plus `@tailwindcss/node` for Tailwind v4 + W3C DTCG CSS compilation.
-   - Compilation emits pure static artifacts under `.palladio/dist/`:
-     - `runtime.js` & `styles.css`
-     - `scenes/<slug>--<ExportName>.html` (direct static targets for `palladio.canvas.json` frames)
-     - `components/<id>.html` & `patterns/<id>.html` (live interactive Design System gallery frames using the exact same rendering shell)
-     - `app.html` (full interactive prototype for Present Mode and scripted AI Presentations)
-     - `build-manifest.json` (deterministic compile status `compiling | ready | error`, build duration, exact structured diagnostics `{ file, line, column, text }`, and entry index)
-   - `PreviewRuntimeManager` (replacing Vite child-process spawning in `DevServerManager`) serves `.palladio/dist/` via a lightweight in-process Node HTTP static server with an SSE `/__palladio/events` stream for instant live reload and real-time compile-status streaming—while preserving backwards-compatible `/__palladio/scene?scene=...` URL resolution alongside direct `.html` frame targets.
+Every visual entity in Palladio—Canvas frames, Design System components, compound component demos, Patterns, Exemplars, and Present Mode targets—collapses into one schema:
 
-3. **Keep Source Code Standard TSX + Framework-Free `@ui-sdk/core` Primitives (No Proprietary Template DSL):**
-   - Unlike template DSLs (`<sc-if>` / `<sc-for>`), all workspace source remains standard TypeScript/TSX with full LSP support.
-   - Reusable custom interaction logic lives in framework-free `@ui-sdk/core` `definePrimitive(...)` modules (`src/primitives/*.ts`), which can be delivered verbatim to React, Vue, Svelte, Solid, or Web Component production codebases via `@ui-sdk/*` adapters.
+```ts
+export interface RenderTarget {
+  file: string;                     // Workspace-relative path (e.g. "src/pages/ListPage.tsx")
+  export?: string;                  // Optional named export; defaults to default export or first PascalCase export
+  props?: Record<string, unknown>;  // Passed directly as <Target {...props} />
+}
+```
 
-4. **Remove `UiLibraryPreset` from Core Schemas in Favor of Versioned Design System Packs & Auto-Compiled `llms.txt`:**
-   - Remove `UiLibraryPreset` (`"base-ui" | "shadcn" | "antd"`) as a required runtime concept in `ProjectManifest`, CLI flags, and Workbench dialogs (retaining tolerant deserialization for legacy manifests on disk).
-   - Mainstream aesthetics (Palladio Native, shadcn/ui, Ant Design, Material, or team-authored systems) are packaged uniformly as versioned **Design System Packs** built on DTCG tokens + `@ui-sdk` primitives.
-   - Every Design System snapshot automatically compiles a concise, version-exact **`llms.txt`** (`design-system/llms.txt`) summarizing tokens, components, patterns, active DDRs, and `@ui-sdk` usage so ACP Agents stay zero-drift.
+- `palladio.canvas.json` frames directly declare `{ page, title, file, export?, props?, x, y, w, h }`. The legacy `target: { kind: "scene" | "route" }` union and `.scenes.tsx` glue files are removed.
+- Design System `*.component.json`, `patterns/index.json`, and `exemplars/index.json` declare `entry?: RenderTarget` and `demos?: ComponentDemo[]`. The Workbench Design System view is 100% configuration-driven with zero hardcoded component templates.
 
-5. **Enable Zero-Setup Distribution & Scripted `createAgent` Presentations (`palladio.flows.json`):**
-   - Because `.palladio/dist/` is pure static HTML/JS/CSS with `window.__PALLADIO_RUNTIME__` (no `importmap` CORS issues), exported artifacts run identically over `http://` or local `file://` with zero Node/npm setup.
-   - `palladio.flows.json` declares replayable interaction walkthroughs (`act` / `assert` / `narrate` steps against `window.__PALLADIO_AGENT__`) that drive both **Present Mode Auto-Presentations** and automated pre-review E2E verification.
+### 2. Zero-Bundler Preview: Native ESM + `importmap` + Single-File Transform + `mount()`
+
+- **Pre-bundled ESM Runtime (`runtime-bundle.ts`)**: Built once with `esbuild.build({ splitting: true, format: "esm" })` and disk-cached. Exposes shared-chunk ESM modules (guaranteeing a single React 19 instance) for `react`, `react/jsx-runtime`, `react-dom`, `react-dom/client`, `@ui-sdk/core`, all 68 `@ui-sdk/react/*` subpaths, `lucide-react`, and `@palladio/runtime`, mapped via `<script type="importmap">`.
+- **`@palladio/runtime` (`browser-runtime.ts`)**: Real TypeScript module owning:
+  - `mount({ file, exportName, mode, props })`: Dynamically imports `file` via browser native `import()`, resolves export, wraps in `<PalladioRouterProvider>` + `<ErrorBoundary>`, handles live `set-props` / `set-mode` postMessage updates without reloading the iframe, and renders an isolated inline error card with a one-click `"Let Agent Fix"` trigger on any compile/export/runtime failure.
+  - `useRouter()` & `<Link />`: Multi-mode client router operating identically across four environments without rebuilding JS:
+    - `mode="canvas"`: Blocks cross-file navigation (in-page UI interactions remain live) and emits `navigate-intent` to the host.
+    - `mode="component"`: Intercepts navigation and echoes the intent inside the sandbox.
+    - `mode="present"`: Emits `navigate` so the Workbench Present stage resolves target frames and manages Back/Forward history.
+    - `mode="standalone"`: Resolves `window.__PALLADIO_ROUTES__` injected by `exportStaticBundle()` for offline `file://` handoff.
+  - `window.__PALLADIO_AGENT__ = createAgent()` + unified Preview Bridge (`select-element`, `collect-dom-snapshot`, `agent-snapshot`, `agent-act`, `highlight-diff`, host key/wheel forwarding).
+- **Minimal Preview HTTP Provider (`preview-server.ts`)**: Serves `/__palladio/render`, `/__palladio/runtime/*`, `/__palladio/module/*`, `/__palladio/styles.css`, and `/__palladio/events`.
+  - Transforms each requested `.tsx/.ts/.jsx/.js` independently via `esbuild.transform()` (~0.5ms, mtime-cached).
+  - Canonicalizes directory `index.*` imports via `302` redirect so browser `import.meta.url` resolution stays exact.
+  - Serves `.json` as `export default ...` and `.css` module imports as `<style>` injectors.
+  - Compiles `/__palladio/styles.css` incrementally via `@tailwindcss/node` + `@ui-sdk/core/web.css` + workspace CSS/DTCG tokens.
+  - Serves both Project/Draft workspaces and standalone Design System sandboxes identically, and keeps the protocol identical for future Web/CDN preview providers.
+- **Offline Static Export (`exportStaticBundle`)**: Bundling is strictly isolated to the export command, producing offline-playable static HTML folders with `window.__PALLADIO_ROUTES__`.
+
+### 3. Invisible Compilation & Unified `<SandboxRenderer />`
+
+- The Workbench exposes one `<SandboxRenderer />` component shared by Canvas frames, Present Mode, and Design System component/pattern/exemplar previews.
+- All build-server chrome ("Built-in Runtime", "Recompile", "Stop", "Logs") is removed from the primary Canvas toolbar. Errors are isolated per frame with inline Agent repair.
+
+### 4. Provider-Native Skill Injection (`acp/skill-injector.ts`)
+
+- Enabled Palladio Skills are materialized with valid YAML frontmatter directly into each coding agent's native workspace discovery directory (`.claude/skills/`, `.opencode/skills/`, `.agents/skills/`, plus isolated `CODEX_HOME/skills/` for Codex) and excluded via worktree-local `.git/info/exclude` so Git status and Review Diff remain clean.
+- Supports explicit `/skill-id` invocation in chat prompts alongside live toggle synchronization.
 
 ## Consequences
 
-- **Positive:**
-  - Eliminates Vite child processes, `504` optimize-dep races, port/PID flakiness, and user-side `node_modules` installation.
-  - Gives the Workbench and ACP Agents exact millisecond compile diagnostics (`compiling` / `ready` / `{ file, line, column, text }`).
-  - Makes every Draft and Design System immediately distributable as a self-contained static web bundle.
-  - Unifies Canvas Scenes, Design System Component/Pattern Galleries, Present Mode, and AI-driven Presentations under one identical `.html` + `runtime.js` shell.
-  - Shields user workspaces from `@ui-sdk` beta churn because Palladio pins and validates the bundled runtime version centrally.
-- **Trade-offs:**
-  - Workspaces cannot directly execute arbitrary private npm packages inside the Palladio canvas unless bundled or mapped into a Design System Pack; teams with legacy internal UI libraries map them via Design System Packs and `targetMapping` (with AI-assisted bootstrapping).
-  - Palladio's binary/package includes `esbuild`, `@tailwindcss/node`, `@ui-sdk/core`, `@ui-sdk/react`, and `lucide-react` as bundled host dependencies.
+- **Positive**: Complete per-frame fault isolation, ~0.5ms single-file refresh, zero `node_modules` workspaces, identical protocol for Desktop and future Web Preview, 100% config-driven Design System rendering, and real agent-discoverable Skills.
+- **Trade-off**: Offline `file://` preview still requires a dedicated export bundling step because Chromium blocks cross-file ESM imports over `file://`.

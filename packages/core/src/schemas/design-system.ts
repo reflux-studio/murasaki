@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ComponentDemoSchema, RenderTargetSchema } from "./render-target.js";
 
 export const DesignSystemIdSchema = z
   .string()
@@ -274,22 +275,18 @@ export const ProductComponentInsteadSchema = z.object({
   use: z.string().min(1),
 });
 
-export const ProductComponentTargetMappingSchema = z.object({
-  component: z.string().min(1),
-  propMap: z.record(z.string(), z.string()).optional(),
-});
-
 export const ProductComponentSchema = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "Component id must be kebab-case."),
   name: z.string().min(1),
   description: z.string().min(1),
+  entry: RenderTargetSchema.optional(),
+  demos: z.array(ComponentDemoSchema).optional(),
   variants: z.record(z.string(), ProductComponentVariantSchema),
   usage: z.object({
     whenToUse: z.array(z.string().min(1)).min(1),
     avoid: z.array(z.string().min(1)),
     instead: z.array(ProductComponentInsteadSchema),
   }),
-  targetMapping: z.record(z.string(), ProductComponentTargetMappingSchema),
 });
 
 export type ProductComponent = z.infer<typeof ProductComponentSchema>;
@@ -304,6 +301,8 @@ export const PatternSchema = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "Pattern id must be kebab-case."),
   name: z.string().min(1),
   description: z.string().min(1),
+  entry: RenderTargetSchema.optional(),
+  demos: z.array(ComponentDemoSchema).optional(),
   slots: z.array(PatternSlotSchema).min(1),
   triggers: z.array(z.string().min(1)).min(1),
   components: z.array(z.string().min(1)),
@@ -318,7 +317,8 @@ export const PatternsIndexSchema = z.object({
 export const ExemplarSchema = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "Exemplar id must be kebab-case."),
   name: z.string().min(1),
-  route: z.string().min(1),
+  route: z.string().min(1).optional(),
+  entry: RenderTargetSchema.optional(),
   description: z.string().min(1),
   patterns: z.array(z.string().min(1)),
   components: z.array(z.string().min(1)),

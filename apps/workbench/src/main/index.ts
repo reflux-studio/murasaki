@@ -55,7 +55,7 @@ async function performCleanShutdown(): Promise<void> {
 
 app.whenReady().then(async () => {
   runtime = registerWorkbenchIpc(() => mainWindow);
-  await runtime.devServerManager.cleanupOrphans().catch(() => undefined);
+  await runtime.previewManager.cleanupOrphans().catch(() => undefined);
 
   mainWindow = createWindow();
 

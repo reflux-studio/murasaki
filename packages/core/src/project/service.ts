@@ -3,9 +3,11 @@ import { cp, mkdir, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import semver from "semver";
 import type { DesignSystemDiff } from "../design-system/diff.js";
-import { compileDesignSystemLlmsTxt } from "../design-system/llms-compiler.js";
+import {
+  type ResolvedWorkspaceDesignSystem,
+  resolveWorkspaceDesignSystem,
+} from "../design-system/resolver.js";
 import { DesignSystemService } from "../design-system/service.js";
-import { exportDtcgTokens } from "../design-system/token-exporter.js";
 import {
   InvalidProjectIdError,
   InvalidVersionError,
@@ -16,12 +18,14 @@ import {
 import { readJsonFile, writeFileAtomic, writeJsonAtomic } from "../infra/atomic-file.js";
 import { commitAll, getHeadSha, initRepo, resetMixed } from "../infra/git-sandbox.js";
 import { HomeStore } from "../registry/home-store.js";
-import { WorkspaceCompiler } from "../runtime/workspace-compiler.js";
+import { exportStaticHtmlBundle } from "../runtime/static-exporter.js";
 import { type Ddr, DdrIndexSchema, type DesignSystemSnapshot } from "../schemas/design-system.js";
 import {
+  type DesignSystemRef,
   type ExceptionLedger,
   ExceptionLedgerSchema,
   type GovernanceProposal,
+  getProjectDesignSystemRefs,
   ProjectIdSchema,
   type ProjectManifest,
   ProjectManifestSchema,
@@ -44,8 +48,11 @@ export interface InitProjectInput {
   id: string;
   name: string;
   description?: string;
-  designSystemId: string;
+  /** Optional single primary DesignSystem id (can be omitted for standalone 0-1 projects). */
+  designSystemId?: string;
   designSystemVersion?: string;
+  /** Optional list of external DesignSystem packages to reference (multi-DS fusion). */
+  designSystems?: Array<{ id: string; version?: string }>;
 }
 
 export interface ProjectSummary {
@@ -54,11 +61,9 @@ export interface ProjectSummary {
   description: string;
   sandboxPath: string;
   runtime: "palladio-ui-sdk";
-  designSystem: {
-    id: string;
-    version: string;
-    tag: string;
-  };
+  designSystems: DesignSystemRef[];
+  designSystem?: DesignSystemRef;
+  hasLocalDesignSystem: boolean;
   activeDraft: string | null;
   createdAt: string;
 }
@@ -68,6 +73,7 @@ export interface ProjectInspection {
   sandboxPath: string;
   pages: string[];
   designSystemSnapshot: DesignSystemSnapshot;
+  resolvedDesignSystem: ResolvedWorkspaceDesignSystem;
   localDdrs: Ddr[];
   exceptions: ExceptionLedger["exceptions"];
   proposals: GovernanceProposal[];
@@ -110,8 +116,8 @@ async function listPageFiles(sandboxPath: string): Promise<string[]> {
 }
 
 /**
- * Core service owning isolated pure-UI Project sandboxes, DesignSystem version pinning,
- * upgrade impact preview, atomic version upgrades, and clean pure-UI workspace export.
+ * Core service owning isolated pure-UI Project sandboxes, npm-style out-of-tree DesignSystem
+ * package references (`designSystems`), zero-conflict upgrades, and static HTML export.
  */
 export class ProjectService {
   readonly homeStore: HomeStore;
@@ -138,6 +144,26 @@ export class ProjectService {
     return ProjectManifestSchema.parse(raw);
   }
 
+  private async resolveAndMaterializeRef(
+    dsId: string,
+    explicitVersion?: string,
+  ): Promise<DesignSystemRef> {
+    const dsInspectCurrent = await this.designSystemService.inspect(dsId);
+    const targetVersion = explicitVersion ?? dsInspectCurrent.snapshot.manifest.currentVersion;
+    if (!targetVersion) {
+      throw new UnreleasedDesignSystemError(dsId);
+    }
+    const pinned = await this.designSystemService.inspect(dsId, { version: targetVersion });
+    const resolvedVersion = pinned.version ?? targetVersion;
+    const resolvedTag = pinned.tag ?? `v${resolvedVersion}`;
+    await this.designSystemService.ensureMaterializedRelease(dsId, resolvedVersion);
+    return {
+      id: dsId,
+      version: resolvedVersion,
+      tag: resolvedTag,
+    };
+  }
+
   async init(input: InitProjectInput): Promise<ProjectSummary> {
     const idCheck = ProjectIdSchema.safeParse(input.id);
     if (!idCheck.success) {
@@ -151,21 +177,22 @@ export class ProjectService {
       throw new ProjectAlreadyExistsError(id);
     }
 
-    // Resolve and pin an immutable released DesignSystem version
-    const dsInspectCurrent = await this.designSystemService.inspect(input.designSystemId);
-    const targetVersion =
-      input.designSystemVersion ?? dsInspectCurrent.snapshot.manifest.currentVersion;
-    if (!targetVersion) {
-      throw new UnreleasedDesignSystemError(input.designSystemId);
+    const requestedList: Array<{ id: string; version?: string }> =
+      input.designSystems && input.designSystems.length > 0
+        ? input.designSystems
+        : input.designSystemId
+          ? [{ id: input.designSystemId, version: input.designSystemVersion }]
+          : [];
+
+    const refs: DesignSystemRef[] = [];
+    for (const req of requestedList) {
+      if (refs.some((r) => r.id === req.id)) continue;
+      refs.push(await this.resolveAndMaterializeRef(req.id, req.version));
     }
 
-    const pinned = await this.designSystemService.inspect(input.designSystemId, {
-      version: targetVersion,
-    });
-    const resolvedVersion = pinned.version ?? targetVersion;
-    const resolvedTag = pinned.tag ?? `v${resolvedVersion}`;
     const createdAt = new Date().toISOString();
     const description = input.description?.trim() ?? "";
+    const primary = refs[0];
 
     try {
       await mkdir(sandboxPath, { recursive: true });
@@ -174,25 +201,21 @@ export class ProjectService {
         name: input.name,
         description,
         createdAt,
-        designSystemId: input.designSystemId,
-        designSystemVersion: resolvedVersion,
-        designSystemTag: resolvedTag,
-        snapshot: pinned.snapshot,
+        designSystems: refs,
       });
 
       await initRepo(sandboxPath);
-      await commitAll(
-        sandboxPath,
-        `chore: initialize project ${id} pinned to ${input.designSystemId}@${resolvedVersion}`,
-      );
+      const refSummary =
+        refs.length > 0 ? refs.map((r) => `${r.id}@${r.version}`).join(", ") : "standalone";
+      await commitAll(sandboxPath, `chore: initialize project ${id} (${refSummary})`);
       await this.faultInjection?.afterInitBeforeRegister?.();
 
       await this.homeStore.registerProject({
         id,
         name: input.name,
         sandboxPath,
-        designSystemId: input.designSystemId,
-        designSystemVersion: resolvedVersion,
+        designSystemId: primary?.id ?? "none",
+        designSystemVersion: primary?.version ?? "0.0.0",
         createdAt,
       });
 
@@ -202,11 +225,9 @@ export class ProjectService {
         description,
         sandboxPath,
         runtime: "palladio-ui-sdk",
-        designSystem: {
-          id: input.designSystemId,
-          version: resolvedVersion,
-          tag: resolvedTag,
-        },
+        designSystems: refs,
+        ...(primary ? { designSystem: primary } : {}),
+        hasLocalDesignSystem: false,
         activeDraft: null,
         createdAt,
       };
@@ -223,13 +244,17 @@ export class ProjectService {
 
     for (const entry of entries) {
       const manifest = await this.readManifest(entry.sandboxPath);
+      const refs = getProjectDesignSystemRefs(manifest);
+      const primary = refs[0];
       results.push({
         id: manifest.id,
         name: manifest.name,
         description: manifest.description,
         sandboxPath: entry.sandboxPath,
         runtime: manifest.runtime ?? "palladio-ui-sdk",
-        designSystem: manifest.designSystem,
+        designSystems: refs,
+        ...(primary ? { designSystem: primary } : {}),
+        hasLocalDesignSystem: existsSync(path.join(entry.sandboxPath, "design-system")),
         activeDraft: manifest.activeDraft,
         createdAt: manifest.createdAt,
       });
@@ -243,33 +268,129 @@ export class ProjectService {
     const rootDir = targetDirOverride ?? entry.sandboxPath;
     const manifest = await this.readManifest(rootDir);
     const pages = await listPageFiles(rootDir);
-    const designSystemSnapshot = await readJsonFile<DesignSystemSnapshot>(
-      path.join(rootDir, "src", "design-system", "snapshot.json"),
-    );
-    const localDdrs = DdrIndexSchema.parse(
-      await readJsonFile(path.join(rootDir, ".palladio", "ddr.json")),
-    ).ddrs;
-    const exceptions = ExceptionLedgerSchema.parse(
-      await readJsonFile(path.join(rootDir, ".palladio", "exceptions.json")),
-    ).exceptions;
-    const proposals = ProposalsIndexSchema.parse(
-      await readJsonFile(path.join(rootDir, ".palladio", "proposals.json")),
-    ).proposals;
+    const resolvedDesignSystem = await resolveWorkspaceDesignSystem({
+      workspaceDir: rootDir,
+      homeDir: this.homeStore.homeDir,
+      designSystemService: this.designSystemService,
+    });
+    const ddrPath = path.join(rootDir, ".palladio", "ddr.json");
+    const localDdrs = existsSync(ddrPath)
+      ? DdrIndexSchema.parse(await readJsonFile(ddrPath)).ddrs
+      : [];
+    const exceptionsPath = path.join(rootDir, ".palladio", "exceptions.json");
+    const exceptions = existsSync(exceptionsPath)
+      ? ExceptionLedgerSchema.parse(await readJsonFile(exceptionsPath)).exceptions
+      : [];
+    const proposalsPath = path.join(rootDir, ".palladio", "proposals.json");
+    const proposals = existsSync(proposalsPath)
+      ? ProposalsIndexSchema.parse(await readJsonFile(proposalsPath)).proposals
+      : [];
 
     return {
       manifest,
       sandboxPath: rootDir,
       pages,
-      designSystemSnapshot,
+      designSystemSnapshot: resolvedDesignSystem.snapshot,
+      resolvedDesignSystem,
       localDdrs,
       exceptions,
       proposals,
     };
   }
 
-  async previewUpgrade(id: string, targetVersion: string): Promise<ProjectUpgradePreview> {
+  async inspectResolvedDesignSystem(
+    id: string,
+    targetDirOverride?: string,
+  ): Promise<ResolvedWorkspaceDesignSystem> {
+    const entry = await this.requireProjectEntry(id);
+    const rootDir = targetDirOverride ?? entry.sandboxPath;
+    return resolveWorkspaceDesignSystem({
+      workspaceDir: rootDir,
+      homeDir: this.homeStore.homeDir,
+      designSystemService: this.designSystemService,
+    });
+  }
+
+  /**
+   * Bind or update an external DesignSystem reference in `palladio.project.json` (zero file copy).
+   */
+  async bindDesignSystem(
+    id: string,
+    designSystemId: string,
+    version?: string,
+  ): Promise<{ projectId: string; designSystems: DesignSystemRef[]; commitSha: string }> {
+    const entry = await this.requireProjectEntry(id);
+    const manifestPath = path.join(entry.sandboxPath, "palladio.project.json");
+    const manifest = await this.readManifest(entry.sandboxPath);
+    const ref = await this.resolveAndMaterializeRef(designSystemId, version);
+    const existingRefs = getProjectDesignSystemRefs(manifest);
+    const nextRefs = [...existingRefs.filter((r) => r.id !== designSystemId), ref];
+    const nextManifest: ProjectManifest = {
+      ...manifest,
+      designSystems: nextRefs,
+      ...(nextRefs[0] ? { designSystem: nextRefs[0] } : {}),
+    };
+
+    await writeJsonAtomic(manifestPath, nextManifest);
+    const commitSha = await commitAll(
+      entry.sandboxPath,
+      `chore: bind design system ${ref.id}@${ref.version}`,
+    );
+    if (nextRefs[0]) {
+      await this.homeStore.registerProject({
+        ...entry,
+        designSystemId: nextRefs[0].id,
+        designSystemVersion: nextRefs[0].version,
+      });
+    }
+    return { projectId: id, designSystems: nextRefs, commitSha };
+  }
+
+  /**
+   * Unbind an external DesignSystem reference from `palladio.project.json`.
+   */
+  async unbindDesignSystem(
+    id: string,
+    designSystemId: string,
+  ): Promise<{ projectId: string; designSystems: DesignSystemRef[]; commitSha: string }> {
+    const entry = await this.requireProjectEntry(id);
+    const manifestPath = path.join(entry.sandboxPath, "palladio.project.json");
+    const manifest = await this.readManifest(entry.sandboxPath);
+    const nextRefs = getProjectDesignSystemRefs(manifest).filter((r) => r.id !== designSystemId);
+    const nextManifest: ProjectManifest = {
+      ...manifest,
+      designSystems: nextRefs,
+      designSystem: nextRefs[0],
+    };
+
+    await writeJsonAtomic(manifestPath, nextManifest);
+    const commitSha = await commitAll(
+      entry.sandboxPath,
+      `chore: unbind design system ${designSystemId}`,
+    );
+    await this.homeStore.registerProject({
+      ...entry,
+      designSystemId: nextRefs[0]?.id ?? "none",
+      designSystemVersion: nextRefs[0]?.version ?? "0.0.0",
+    });
+    return { projectId: id, designSystems: nextRefs, commitSha };
+  }
+
+  async previewUpgrade(
+    id: string,
+    targetVersion: string,
+    designSystemId?: string,
+  ): Promise<ProjectUpgradePreview> {
     const entry = await this.requireProjectEntry(id);
     const manifest = await this.readManifest(entry.sandboxPath);
+    const refs = getProjectDesignSystemRefs(manifest);
+    const currentRef = designSystemId ? refs.find((r) => r.id === designSystemId) : refs[0];
+    if (!currentRef) {
+      throw new InvalidVersionError(
+        `Project "${id}" does not reference DesignSystem "${designSystemId ?? "default"}".`,
+      );
+    }
+
     const normalizedTarget = semver.valid(targetVersion);
     if (!normalizedTarget) {
       throw new InvalidVersionError(`Invalid SemVer version "${targetVersion}".`, {
@@ -278,8 +399,8 @@ export class ProjectService {
     }
 
     const diff = await this.designSystemService.diffVersions(
-      manifest.designSystem.id,
-      manifest.designSystem.version,
+      currentRef.id,
+      currentRef.version,
       normalizedTarget,
     );
 
@@ -318,7 +439,11 @@ export class ProjectService {
           .split("-")
           .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
           .join("");
-        if (content.includes(`<${pascal}`) || content.includes(`/${pascal}`)) {
+        if (
+          content.includes(`<${pascal}`) ||
+          content.includes(`/${pascal}`) ||
+          content.includes(`@ds/${currentRef.id}/${compId}`)
+        ) {
           reasons.push(`Uses updated/removed component "${compId}"`);
         }
       }
@@ -336,84 +461,83 @@ export class ProjectService {
 
     return {
       projectId: id,
-      designSystemId: manifest.designSystem.id,
-      currentVersion: manifest.designSystem.version,
+      designSystemId: currentRef.id,
+      currentVersion: currentRef.version,
       targetVersion: normalizedTarget,
       diff,
       affectedPages,
     };
   }
 
-  async upgradeDesignSystem(id: string, targetVersion: string): Promise<ProjectUpgradeResult> {
+  async upgradeDesignSystem(
+    id: string,
+    targetVersion: string,
+    designSystemId?: string,
+  ): Promise<ProjectUpgradeResult> {
     const entry = await this.requireProjectEntry(id);
     const manifestPath = path.join(entry.sandboxPath, "palladio.project.json");
-    const snapshotPath = path.join(entry.sandboxPath, "src", "design-system", "snapshot.json");
-    const tokensCssPath = path.join(entry.sandboxPath, "src", "styles", "tokens.css");
-
     const originalManifestRaw = await readFile(manifestPath, "utf8");
-    const originalSnapshotRaw = await readFile(snapshotPath, "utf8");
-    const originalTokensCssRaw = await readFile(tokensCssPath, "utf8");
-
     const manifest = ProjectManifestSchema.parse(JSON.parse(originalManifestRaw));
-    const pinnedTarget = await this.designSystemService.inspect(manifest.designSystem.id, {
+    const refs = getProjectDesignSystemRefs(manifest);
+    const targetRef = designSystemId ? refs.find((r) => r.id === designSystemId) : refs[0];
+
+    if (!targetRef) {
+      throw new InvalidVersionError(
+        `Project "${id}" does not reference DesignSystem "${designSystemId ?? "default"}".`,
+      );
+    }
+
+    const pinnedTarget = await this.designSystemService.inspect(targetRef.id, {
       version: targetVersion,
     });
     const resolvedVersion = pinnedTarget.version ?? targetVersion;
     const resolvedTag = pinnedTarget.tag ?? `v${resolvedVersion}`;
 
-    if (resolvedVersion === manifest.designSystem.version) {
+    if (resolvedVersion === targetRef.version) {
       throw new InvalidVersionError(
-        `Project "${id}" is already pinned to ${manifest.designSystem.id}@${resolvedVersion}.`,
+        `Project "${id}" is already pinned to ${targetRef.id}@${resolvedVersion}.`,
       );
     }
 
+    await this.designSystemService.ensureMaterializedRelease(targetRef.id, resolvedVersion);
+
     const preUpgradeSha = await getHeadSha(entry.sandboxPath);
+    const nextRefs = refs.map((r) =>
+      r.id === targetRef.id ? { id: r.id, version: resolvedVersion, tag: resolvedTag } : r,
+    );
     const nextManifest: ProjectManifest = {
       ...manifest,
-      designSystem: {
-        id: manifest.designSystem.id,
-        version: resolvedVersion,
-        tag: resolvedTag,
-      },
+      designSystems: nextRefs,
+      ...(nextRefs[0] ? { designSystem: nextRefs[0] } : {}),
     };
-    const nextTokensCss = exportDtcgTokens(pinnedTarget.snapshot.tokens, "css");
-    const nextLlmsTxt = compileDesignSystemLlmsTxt(pinnedTarget.snapshot);
-    const llmsPath = path.join(entry.sandboxPath, "src", "design-system", "llms.txt");
-    const originalLlmsRaw = existsSync(llmsPath) ? await readFile(llmsPath, "utf8") : null;
 
     try {
       await writeJsonAtomic(manifestPath, nextManifest);
-      await writeJsonAtomic(snapshotPath, pinnedTarget.snapshot);
-      await writeFileAtomic(tokensCssPath, nextTokensCss);
-      await writeFileAtomic(llmsPath, nextLlmsTxt);
-
       await this.faultInjection?.afterManifestBeforeCommit?.();
 
       const commitSha = await commitAll(
         entry.sandboxPath,
-        `chore: upgrade design system ${manifest.designSystem.id} from v${manifest.designSystem.version} to v${resolvedVersion}`,
+        `chore: upgrade design system ${targetRef.id} from v${targetRef.version} to v${resolvedVersion}`,
       );
 
-      await this.homeStore.registerProject({
-        ...entry,
-        designSystemVersion: resolvedVersion,
-      });
+      if (nextRefs[0]) {
+        await this.homeStore.registerProject({
+          ...entry,
+          designSystemId: nextRefs[0].id,
+          designSystemVersion: nextRefs[0].version,
+        });
+      }
 
       return {
         projectId: id,
-        designSystemId: manifest.designSystem.id,
-        fromVersion: manifest.designSystem.version,
+        designSystemId: targetRef.id,
+        fromVersion: targetRef.version,
         toVersion: resolvedVersion,
         commitSha,
       };
     } catch (error) {
       await resetMixed(entry.sandboxPath, preUpgradeSha).catch(() => undefined);
       await writeFileAtomic(manifestPath, originalManifestRaw).catch(() => undefined);
-      await writeFileAtomic(snapshotPath, originalSnapshotRaw).catch(() => undefined);
-      await writeFileAtomic(tokensCssPath, originalTokensCssRaw).catch(() => undefined);
-      if (originalLlmsRaw !== null) {
-        await writeFileAtomic(llmsPath, originalLlmsRaw).catch(() => undefined);
-      }
       await this.homeStore.registerProject(entry).catch(() => undefined);
       throw error;
     }
@@ -443,20 +567,19 @@ export class ProjectService {
       });
     }
 
-    // Compile fresh zero-setup static HTML artifacts into <outputDir>/dist/
-    const compiler = new WorkspaceCompiler({
+    // Build offline file:// static HTML bundle into <outputDir>/dist/
+    await exportStaticHtmlBundle({
       workspaceDir: inspection.sandboxPath,
-      cacheRootDir: path.join(this.homeStore.homeDir, "runtime"),
+      outDir: path.join(resolvedOut, "dist"),
+      homeDir: this.homeStore.homeDir,
     });
-    const buildManifest = await compiler.compile();
-    if (buildManifest.status === "ready" && existsSync(buildManifest.distDir)) {
-      await cp(buildManifest.distDir, path.join(resolvedOut, "dist"), { recursive: true });
-    }
 
     const acceptedGlobalDdrs = inspection.designSystemSnapshot.ddrs.filter(
       (d) => d.status === "Accepted",
     );
     const acceptedLocalDdrs = inspection.localDdrs.filter((d) => d.status === "Accepted");
+    const refs = getProjectDesignSystemRefs(inspection.manifest);
+    const primary = refs[0];
 
     const handoff = {
       schemaVersion: "1",
@@ -467,16 +590,16 @@ export class ProjectService {
         runtime: inspection.manifest.runtime ?? "palladio-ui-sdk",
         pages: inspection.pages,
       },
+      designSystems: refs,
       designSystem: {
-        id: inspection.manifest.designSystem.id,
-        version: inspection.manifest.designSystem.version,
+        id: primary?.id ?? "local",
+        version: primary?.version ?? "0.0.0",
         foundation: inspection.designSystemSnapshot.foundation,
         components: inspection.designSystemSnapshot.components.map((c) => ({
           id: c.id,
           name: c.name,
           variants: c.variants,
           usage: c.usage,
-          targetMapping: c.targetMapping,
         })),
         patterns: inspection.designSystemSnapshot.patterns,
         exemplars: inspection.designSystemSnapshot.exemplars,
