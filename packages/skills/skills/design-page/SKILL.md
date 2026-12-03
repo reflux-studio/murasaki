@@ -11,13 +11,13 @@ Use this skill whenever building a new page or iterating on an existing page ins
 ## Core Rules
 
 - **Reuse first, extend second, never freestyle**: Every page must look like it was built by the same product designer and engineering team as Pages 1–10.
-- **Draft isolation**: Perform all file reads/edits strictly inside the assigned active `Draft` via `palladio_inspect` and `palladio_edit_draft`. Never touch `.palladio/` ledgers directly or run raw `git` commands.
+- **Draft isolation**: Perform all file reads and edits strictly inside the assigned active `Draft` worktree using your native file tools (`Read`, `Edit`, `Write`, `Glob`, `Grep`), and read DesignSystem/Project/Exception metadata via `palladio_inspect`. Never touch `.palladio/` ledgers directly or run raw `git` commands.
 - **Zero raw styles**: Reference CSS token variables (`--semantic-*`, `--component-*`, `--primitive-*`) and registered `@ds/<source>/<component>` components rather than raw hex colors, inline pixel dimensions, or raw HTML `<button>` controls.
 
 ## Workflow
 
 1. **Load Product Context First**:
-   - Call `palladio_inspect` on `project` (and `design-system` / `exceptions`) to read the workspace's resolved DesignSystem components, tokens, Patterns, Exemplars, and Accepted DDRs.
+   - Call `palladio_inspect` on `project` (and `design-system` / `exceptions`) to read the workspace's resolved DesignSystem components, tokens, Patterns, Exemplars, and Accepted DDRs, and use native `Read`/`Glob` to inspect existing pages and mocks in the Draft worktree.
 2. **Use the Unified Native ESM `@ui-sdk` + `@ds/*` + `@palladio/runtime` Stack (Zero `node_modules`)**:
    - Palladio serves Native ESM modules on demand with pre-bundled React 19, `@ui-sdk/core`, all `@ui-sdk/react/*` subpaths, `lucide-react`, `@palladio/runtime`, and Tailwind v4. Never run `npm install` or add `vite.config.ts`.
    - External DesignSystems referenced in `palladio.project.json` live out-of-tree in the immutable read-only global store. Always import components with their explicit namespace: `@ds/<dsId>/<component>` for bound upstream libraries (e.g. `@ds/shadcn-ui/button`, `@ds/kibo-ui/kpi-card`) or `@ds/local/<component>` for project-specific components in `design-system/code/react/`. When a project provides a local wrapper/variant of a component, prefer `@ds/local/<component>` over the upstream counterpart according to the project's local conventions.
@@ -30,5 +30,7 @@ Use this skill whenever building a new page or iterating on an existing page ins
    - Assemble each page under `src/pages/<PageName>.tsx` as a clean `UI = f(props)` component where key visual states are controlled via props (e.g., `empty`, `auth`, `drawerOpen`, `activeTab`). Never create redundant `.scenes.tsx` wrapper files.
    - Map every meaningful UI state directly in `palladio.canvas.json` via `{ page, title, file, export?, props?, x, y, w, h }`, along with groups, flow connector `edges`, and brief `notes`.
    - Author replayable AI walkthroughs in `palladio.flows.json` using `startFrameId` + `@ui-sdk` `createAgent` actions (`setOpen`, `setValue`, `press`) and `navigate` steps so Present Mode can auto-demonstrate end-to-end journeys.
-4. **Run Deterministic Gate**:
+4. **Verify Live Preview, Reply to Comments & Run Deterministic Gate**:
+   - After editing pages or `palladio.canvas.json`, run `preview_console` (and `preview_interact` / `preview_screenshot` when testing drawers, modals, or visual hierarchy) to ensure zero runtime/console errors.
+   - If the user attached checked review comments, reply to each addressed thread via `comment_reply` (`nextStatus: "waiting_review"`). Never edit human comment text and never call `comment_close` unless explicitly instructed by the user.
    - Call `palladio_run_audit` on the active `Draft`. Fix every `blockingIssues` item before handing over to `design-audit`.

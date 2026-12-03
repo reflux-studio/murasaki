@@ -4,8 +4,12 @@ import type {
   AcpConfigOptionView,
   AcpContextPayload,
   AcpDraftSessionSnapshot,
+  AcpQueuedPromptView,
   AcpSessionEvent,
+  AcpThreadSummary,
   AgentAdapterSpec,
+  AgentProtocol,
+  AgentProviderOverride,
   AuditReport,
   CanvasDocument,
   CanvasEdge,
@@ -15,6 +19,8 @@ import type {
   CanvasNote,
   CanvasPage,
   CaptureRouteResult,
+  CommentAnchor,
+  CommentMessage,
   CompleteReviewAndMergeInput,
   CompleteReviewAndMergeResult,
   ComponentDemo,
@@ -23,6 +29,7 @@ import type {
   CreateVariationSetInput,
   Ddr,
   DesignComment,
+  DesignCommentStatus,
   DesignSystemDiff,
   DesignSystemManifest,
   DesignSystemRef,
@@ -56,12 +63,16 @@ import type {
   PromoteGovernanceInput,
   PromoteGovernanceResult,
   ProposeGovernanceInput,
+  ProviderEffortChoice,
+  ProviderModelChoice,
+  ProviderProbeSnapshot,
   RecordExceptionInput,
   ReleaseDesignSystemInput,
   ReleaseDesignSystemResult,
   ReleaseRecord,
   RenderMode,
   RenderTarget,
+  ReplyCommentInput,
   ResolvedComponentItem,
   ResolvedDdrItem,
   ResolvedExemplarItem,
@@ -87,8 +98,12 @@ export type {
   AcpConfigOptionView,
   AcpContextPayload,
   AcpDraftSessionSnapshot,
+  AcpQueuedPromptView,
   AcpSessionEvent,
+  AcpThreadSummary,
   AgentAdapterSpec,
+  AgentProtocol,
+  AgentProviderOverride,
   AuditReport,
   CanvasDocument,
   CanvasEdge,
@@ -98,6 +113,8 @@ export type {
   CanvasNote,
   CanvasPage,
   CaptureRouteResult,
+  CommentAnchor,
+  CommentMessage,
   CompleteReviewAndMergeInput,
   CompleteReviewAndMergeResult,
   ComponentDemo,
@@ -106,6 +123,7 @@ export type {
   CreateVariationSetInput,
   Ddr,
   DesignComment,
+  DesignCommentStatus,
   DesignSystemDiff,
   DesignSystemManifest,
   DesignSystemRef,
@@ -141,12 +159,16 @@ export type {
   PromoteGovernanceInput,
   PromoteGovernanceResult,
   ProposeGovernanceInput,
+  ProviderEffortChoice,
+  ProviderModelChoice,
+  ProviderProbeSnapshot,
   RecordExceptionInput,
   ReleaseDesignSystemInput,
   ReleaseDesignSystemResult,
   ReleaseRecord,
   RenderMode,
   RenderTarget,
+  ReplyCommentInput,
   ResolvedComponentItem,
   ResolvedDdrItem,
   ResolvedExemplarItem,
@@ -174,18 +196,28 @@ export interface WorkbenchSettings {
   theme: ThemePreference;
   defaultViewport: CanvasViewportPreference;
   autoReleaseInitialDs: boolean;
+  defaultExpandWorkSteps: boolean;
+  sendShortcut: "enter" | "cmd-enter";
   defaultAdapterId: string;
   defaultSkillIds: PalladioSkillId[];
   customAdapters: AgentAdapterSpec[];
+  providerOverrides: Record<string, AgentProviderOverride>;
 }
 
 export interface WorkbenchSystemInfo {
   homeDir: string;
   mcpBinPath: string | null;
+  loopbackMcpUrl?: string;
   chromiumPath: string | null;
   nodeVersion: string;
   electronVersion: string;
   platform: string;
+}
+
+export interface CommentsChangedEvent {
+  projectId: string;
+  draftId: string;
+  commentId?: string;
 }
 
 export interface PalladioDesktopApi {
@@ -273,7 +305,16 @@ export interface PalladioDesktopApi {
       bounds?: { x: number; y: number; width: number; height: number };
       dataSource?: string;
       debugStack?: string;
+      computedStyles?: Record<string, string>;
+      domSnippet?: string;
+      cropImagePath?: string;
     }) => Promise<SelectedElementAnchor>;
+    captureCrop: (input: {
+      projectId: string;
+      draftId: string;
+      label?: string;
+      rect: { x: number; y: number; width: number; height: number };
+    }) => Promise<{ path: string; mimeType: string; bytes: number }>;
   };
   comments: {
     list: (projectId: string, draftId: string) => Promise<DesignComment[]>;
@@ -282,11 +323,23 @@ export interface PalladioDesktopApi {
       draftId: string,
       input: CreateCommentInput,
     ) => Promise<DesignComment>;
+    reply: (
+      projectId: string,
+      draftId: string,
+      commentId: string,
+      input: ReplyCommentInput,
+    ) => Promise<DesignComment>;
     update: (
       projectId: string,
       draftId: string,
       commentId: string,
       input: UpdateCommentInput,
+    ) => Promise<DesignComment>;
+    updateStatus: (
+      projectId: string,
+      draftId: string,
+      commentId: string,
+      status: DesignCommentStatus,
     ) => Promise<DesignComment>;
     resolve: (projectId: string, draftId: string, commentId: string) => Promise<DesignComment>;
     reopen: (projectId: string, draftId: string, commentId: string) => Promise<DesignComment>;
@@ -295,6 +348,7 @@ export interface PalladioDesktopApi {
       draftId: string,
       commentId: string,
     ) => Promise<{ removed: boolean }>;
+    onChanged: (listener: (event: CommentsChangedEvent) => void) => () => void;
   };
   variations: {
     list: (projectId: string, draftId: string) => Promise<VariationSetRecord[]>;
@@ -347,12 +401,49 @@ export interface PalladioDesktopApi {
   };
   acp: {
     discoverAdapters: () => Promise<DiscoveredAgentAdapter[]>;
+    probeAdapters: (options?: {
+      force?: boolean;
+      adapterIds?: string[];
+    }) => Promise<DiscoveredAgentAdapter[]>;
+    updateProviderOverride: (
+      adapterId: string,
+      patch: Partial<AgentProviderOverride>,
+    ) => Promise<DiscoveredAgentAdapter[]>;
     registerAdapter: (spec: AgentAdapterSpec) => Promise<DiscoveredAgentAdapter[]>;
     removeAdapter: (id: string) => Promise<DiscoveredAgentAdapter[]>;
+    loadSession: (projectId: string, draftId: string) => Promise<AcpDraftSessionSnapshot | null>;
+    listThreads: (projectId: string, draftId: string) => Promise<AcpThreadSummary[]>;
+    createThread: (input: {
+      projectId: string;
+      draftId: string;
+      title?: string;
+      adapterId?: string;
+      model?: string;
+      effort?: string;
+    }) => Promise<{ snapshot: AcpDraftSessionSnapshot | null; threads: AcpThreadSummary[] }>;
+    switchThread: (input: {
+      projectId: string;
+      draftId: string;
+      threadId: string;
+    }) => Promise<{ snapshot: AcpDraftSessionSnapshot | null; threads: AcpThreadSummary[] }>;
+    deleteThread: (input: {
+      projectId: string;
+      draftId: string;
+      threadId: string;
+    }) => Promise<{ snapshot: AcpDraftSessionSnapshot | null; threads: AcpThreadSummary[] }>;
+    selectPreference: (input: {
+      projectId: string;
+      draftId: string;
+      adapterId: string;
+      model?: string;
+      effort?: string;
+    }) => Promise<AcpDraftSessionSnapshot | null>;
     ensureSession: (input: {
       projectId: string;
       draftId: string;
       adapterId: string;
+      model?: string;
+      effort?: string;
       skillIds?: string[];
     }) => Promise<AcpDraftSessionSnapshot>;
     syncSkills: (input: {
@@ -371,7 +462,22 @@ export interface PalladioDesktopApi {
     sendPrompt: (
       userText: string,
       context: AcpContextPayload,
-    ) => Promise<{ queued: boolean; stopReason?: string; message?: AcpChatMessage }>;
+    ) => Promise<{
+      queued: boolean;
+      queueId?: string;
+      stopReason?: string;
+      message?: AcpChatMessage;
+    }>;
+    removeQueuedPrompt: (
+      projectId: string,
+      draftId: string,
+      queueId: string,
+    ) => Promise<AcpDraftSessionSnapshot | null>;
+    promoteQueuedPrompt: (
+      projectId: string,
+      draftId: string,
+      queueId: string,
+    ) => Promise<AcpDraftSessionSnapshot | null>;
     resolvePermission: (
       projectId: string,
       draftId: string,
@@ -379,6 +485,11 @@ export interface PalladioDesktopApi {
       decision: { optionId?: string; cancel?: boolean },
     ) => Promise<AcpDraftSessionSnapshot>;
     cancelTurn: (projectId: string, draftId: string) => Promise<{ cancelled: boolean }>;
+    rollbackToMessage: (
+      projectId: string,
+      draftId: string,
+      messageId: string,
+    ) => Promise<{ snapshot: AcpDraftSessionSnapshot | null; restoredText: string }>;
     disposeSession: (projectId: string, draftId: string) => Promise<{ disposed: boolean }>;
     onEvent: (listener: (event: AcpSessionEvent) => void) => () => void;
   };

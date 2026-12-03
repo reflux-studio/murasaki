@@ -17,6 +17,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { Kbd } from "@/components/ui/kbd";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
@@ -207,9 +208,9 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
           <button
             type="button"
             onClick={() => setCommandPaletteOpen(true)}
-            className="rounded border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            className="transition-opacity hover:opacity-85"
           >
-            ⌘K
+            <Kbd>⌘K</Kbd>
           </button>
         </div>
       </aside>
@@ -243,14 +244,14 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
                     {t("home.newBtn")}
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem onClick={onNewProject}>
-                    <BoxIcon className="size-3.5" />
-                    {t("home.newPureUiProject")}
+                <DropdownMenuContent align="end" className="min-w-48">
+                  <DropdownMenuItem onClick={onNewProject} className="whitespace-nowrap">
+                    <BoxIcon className="size-3.5 shrink-0" />
+                    <span>{t("home.newPureUiProject")}</span>
                   </DropdownMenuItem>
-                  <DropdownMenuItem onClick={onNewDesignSystem}>
-                    <BookOpenIcon className="size-3.5" />
-                    {t("home.newDesignSystem")}
+                  <DropdownMenuItem onClick={onNewDesignSystem} className="whitespace-nowrap">
+                    <BookOpenIcon className="size-3.5 shrink-0" />
+                    <span>{t("home.newDesignSystem")}</span>
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>

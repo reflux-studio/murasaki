@@ -1,24 +1,34 @@
-import { realpathSync } from "node:fs";
-import { readFile, rm } from "node:fs/promises";
-import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
   AuditService,
+  CommentService,
+  DesignCommentStatusSchema,
   DesignSystemService,
   DraftService,
   GovernanceProposalKindSchema,
   GovernanceProposalScopeSchema,
   GovernanceService,
+  LivePreviewDiagnostics,
   PalladioError,
+  PreviewRuntimeManager,
   ProjectService,
-  SandboxBoundaryError,
-  writeFileAtomic,
+  resolvePalladioHome,
 } from "@palladio/core";
 import { z } from "zod";
 
+export interface McpCommentsChangedEvent {
+  projectId: string;
+  draftId: string;
+  commentId?: string;
+}
+
 export interface CreatePalladioMcpServerOptions {
   homeDir?: string;
+  previewManager?: PreviewRuntimeManager;
+  commentService?: CommentService;
+  diagnostics?: LivePreviewDiagnostics;
+  onCommentsChanged?: (event: McpCommentsChangedEvent) => void;
 }
 
 function okResult(data: unknown) {
@@ -53,93 +63,68 @@ function errorResult(error: unknown) {
 }
 
 /**
- * Resolve a relative path strictly within a sandbox root directory, blocking traversal,
- * absolute paths, .git internals, and protected governance ledgers.
- */
-function resolveSafeSandboxPath(
-  sandboxRoot: string,
-  relativePath: string,
-  options: { allowProtectedRead?: boolean } = {},
-): { absPath: string; normalizedRelative: string } {
-  if (!relativePath || relativePath.trim().length === 0) {
-    throw new SandboxBoundaryError("Relative path must not be empty.");
-  }
-  if (path.isAbsolute(relativePath)) {
-    throw new SandboxBoundaryError(
-      `Absolute paths are not permitted inside sandbox primitives: "${relativePath}".`,
-      { relativePath },
-    );
-  }
-
-  const realRoot = realpathSync(sandboxRoot);
-  const candidate = path.resolve(realRoot, relativePath);
-  const rel = path.relative(realRoot, candidate);
-
-  if (rel.startsWith("..") || path.isAbsolute(rel) || rel === "") {
-    throw new SandboxBoundaryError(`Path escapes authorized sandbox boundary: "${relativePath}".`, {
-      relativePath,
-      sandboxRoot: realRoot,
-    });
-  }
-
-  const posixRel = rel.split(path.sep).join("/");
-  if (posixRel === ".git" || posixRel.startsWith(".git/")) {
-    throw new SandboxBoundaryError(
-      `Direct access to ".git" internals is prohibited: "${relativePath}".`,
-      { relativePath },
-    );
-  }
-
-  if (
-    !options.allowProtectedRead &&
-    (posixRel === ".palladio" || posixRel.startsWith(".palladio/"))
-  ) {
-    throw new SandboxBoundaryError(
-      `Direct writes to protected governance ledger ".palladio" are prohibited; use palladio_propose_governance.`,
-      { relativePath },
-    );
-  }
-
-  return { absPath: candidate, normalizedRelative: posixRel };
-}
-
-/**
- * Build an MCP server backed directly by Palladio Core, exposing strictly
- * four high-semantic safe primitives to Coding Agents.
+ * Build an MCP server backed by Palladio Core, exposing read-only asset inspection,
+ * live preview diagnostics, design comment collaboration, baseline audit, and governance proposals.
+ *
+ * File reading/writing in the draft worktree is deliberately NOT exposed here — agents use
+ * their native file tools directly inside the authorized draft worktree.
  */
 export function createPalladioMcpServer(options: CreatePalladioMcpServerOptions = {}): McpServer {
-  const dsService = new DesignSystemService({ homeDir: options.homeDir });
+  const homeDir = resolvePalladioHome(options.homeDir);
+  const dsService = new DesignSystemService({ homeDir });
   const projectService = new ProjectService({
-    homeDir: options.homeDir,
+    homeDir,
     designSystemService: dsService,
   });
   const draftService = new DraftService({
-    homeDir: options.homeDir,
+    homeDir,
     projectService,
   });
   const auditService = new AuditService({
-    homeDir: options.homeDir,
+    homeDir,
     projectService,
     draftService,
   });
   const governanceService = new GovernanceService({
-    homeDir: options.homeDir,
+    homeDir,
     designSystemService: dsService,
     projectService,
     draftService,
   });
+  const previewManager =
+    options.previewManager ??
+    new PreviewRuntimeManager({
+      homeDir,
+      designSystemService: dsService,
+      projectService,
+      draftService,
+    });
+  const commentService = options.commentService ?? new CommentService({ homeDir });
+  const ownsDiagnostics = !options.diagnostics;
+  const diagnostics =
+    options.diagnostics ??
+    new LivePreviewDiagnostics({
+      previewManager,
+      homeDir,
+    });
 
   const server = new McpServer({
     name: "palladio-mcp",
     version: "0.1.0",
   });
 
-  // 1. Read / Inspect primitive
+  if (ownsDiagnostics) {
+    server.server.onclose = () => {
+      void diagnostics.dispose();
+    };
+  }
+
+  // 1. Read-only governance & asset inspection (worktree source files use Agent native Read)
   server.registerTool(
     "palladio_inspect",
     {
       description:
-        "Read-only inspection of DesignSystem assets (Foundation, Tokens, Components, Patterns, Exemplars, DDR), Projects, Drafts, Exception Ledger, Proposals, or files strictly inside an authorized sandbox.",
+        "Read-only inspection of DesignSystem assets (Foundation, Tokens, Components, Patterns, Exemplars, DDR), Projects, Drafts, Exception Ledger, and Governance Proposals. For source files in your working tree, use your native Read/Glob tools directly.",
       inputSchema: {
         kind: z.enum([
           "design-systems",
@@ -149,13 +134,11 @@ export function createPalladioMcpServer(options: CreatePalladioMcpServerOptions 
           "drafts",
           "exceptions",
           "proposals",
-          "file",
         ]),
         designSystemId: z.string().optional(),
         version: z.string().optional(),
         projectId: z.string().optional(),
         draftId: z.string().optional(),
-        relativePath: z.string().optional(),
       },
     },
     async (args) => {
@@ -204,27 +187,6 @@ export function createPalladioMcpServer(options: CreatePalladioMcpServerOptions 
               }),
             });
           }
-          case "file": {
-            if (!args.projectId || !args.relativePath) {
-              throw new PalladioError(
-                "INVALID_INPUT",
-                "projectId and relativePath are required to inspect a file.",
-              );
-            }
-            const target = await draftService.resolveTargetDir(args.projectId, args.draftId);
-            const { absPath, normalizedRelative } = resolveSafeSandboxPath(
-              target.dir,
-              args.relativePath,
-              { allowProtectedRead: true },
-            );
-            const content = await readFile(absPath, "utf8");
-            return okResult({
-              projectId: args.projectId,
-              draftId: target.draft?.id ?? null,
-              relativePath: normalizedRelative,
-              content,
-            });
-          }
         }
       } catch (error) {
         return errorResult(error);
@@ -232,59 +194,217 @@ export function createPalladioMcpServer(options: CreatePalladioMcpServerOptions 
     },
   );
 
-  // 2. Edit Workspace Content primitive (strictly scoped to active Draft worktree)
+  // 2. Live Preview Console & Runtime Error Diagnostics
   server.registerTool(
-    "palladio_edit_draft",
+    "preview_console",
     {
       description:
-        "Write or delete UI source/mock files strictly inside an active isolated Draft worktree. Direct edits to main Project trees, .git, .palladio governance files, or outside sandbox boundaries are rejected.",
+        "Inspect live rendered preview runtime errors, console warnings/errors, uncaught page exceptions, and failed HTTP requests in Chromium for a project/draft route.",
       inputSchema: {
         projectId: z.string().min(1),
-        draftId: z.string().min(1),
-        operation: z.enum(["write", "delete"]).default("write"),
-        relativePath: z.string().min(1),
-        content: z.string().optional(),
+        draftId: z.string().optional(),
+        route: z.string().optional(),
+        waitMs: z.number().int().min(0).max(5000).optional(),
       },
     },
     async (args) => {
       try {
-        const draft = await draftService.requireActiveDraft(args.projectId, args.draftId);
-        const { absPath, normalizedRelative } = resolveSafeSandboxPath(
-          draft.worktreePath,
-          args.relativePath,
-          { allowProtectedRead: false },
-        );
-
-        if (args.operation === "delete") {
-          await rm(absPath, { force: true });
-          return okResult({
-            ok: true,
-            projectId: args.projectId,
-            draftId: args.draftId,
-            operation: "delete",
-            relativePath: normalizedRelative,
-          });
-        }
-
-        if (args.content === undefined) {
-          throw new PalladioError("INVALID_INPUT", "content is required when operation is write.");
-        }
-
-        await writeFileAtomic(absPath, args.content);
-        return okResult({
-          ok: true,
-          projectId: args.projectId,
-          draftId: args.draftId,
-          operation: "write",
-          relativePath: normalizedRelative,
-        });
+        const result = await diagnostics.inspectConsole(args);
+        return okResult(result);
       } catch (error) {
         return errorResult(error);
       }
     },
   );
 
-  // 3. Run Baseline Audit primitive
+  // 3. Live Preview Screenshot Capture (< 3.5MB persisted in attachments)
+  server.registerTool(
+    "preview_screenshot",
+    {
+      description:
+        "Capture a real Chromium screenshot of a project/draft route (or a +24px padded crop around a specific CSS selector) and return its local PNG/JPEG path under state/attachments.",
+      inputSchema: {
+        projectId: z.string().min(1),
+        draftId: z.string().optional(),
+        route: z.string().optional(),
+        selector: z.string().optional(),
+        paddingPx: z.number().int().min(0).max(96).optional(),
+        fullPage: z.boolean().optional(),
+        viewport: z
+          .object({
+            width: z.number().int().min(320).max(2560),
+            height: z.number().int().min(320).max(2560),
+          })
+          .optional(),
+      },
+    },
+    async (args) => {
+      try {
+        const result = await diagnostics.captureScreenshot(args);
+        return okResult(result);
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+
+  // 4. Live Preview DOM + Computed Style Inspector
+  server.registerTool(
+    "preview_inspect",
+    {
+      description:
+        "Inspect the live rendered bounding box, denoised computed CSS styles, accessibility role/name, source hint, and sanitized DOM snippet (<= 2000 chars) of an element matching a CSS selector.",
+      inputSchema: {
+        projectId: z.string().min(1),
+        draftId: z.string().optional(),
+        route: z.string().optional(),
+        selector: z.string().min(1),
+      },
+    },
+    async (args) => {
+      try {
+        const result = await diagnostics.inspectElement(args);
+        return okResult(result);
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+
+  // 5. Live Preview Real UI Interaction
+  server.registerTool(
+    "preview_interact",
+    {
+      description:
+        "Interact with the live rendered preview page in Chromium (click, fill, select, hover, wait) and capture resulting URL, title, and any runtime console/page errors.",
+      inputSchema: {
+        projectId: z.string().min(1),
+        draftId: z.string().optional(),
+        route: z.string().optional(),
+        action: z.enum(["click", "fill", "select", "hover", "wait"]),
+        selector: z.string().optional(),
+        value: z.string().optional(),
+        waitMs: z.number().int().min(0).max(5000).optional(),
+      },
+    },
+    async (args) => {
+      try {
+        const result = await diagnostics.interact(args);
+        return okResult(result);
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+
+  // 6. List Design Comments
+  server.registerTool(
+    "comment_list",
+    {
+      description:
+        "List persisted design comment threads (element/point/region/general anchors, status, and multi-turn messages) for a project draft.",
+      inputSchema: {
+        projectId: z.string().min(1),
+        draftId: z.string().optional(),
+        includeClosed: z.boolean().optional(),
+        status: DesignCommentStatusSchema.optional(),
+      },
+    },
+    async (args) => {
+      try {
+        const draftId = args.draftId ?? "main";
+        const comments = await commentService.list(args.projectId, draftId, {
+          includeClosed: args.includeClosed,
+          status: args.status,
+        });
+        return okResult({ projectId: args.projectId, draftId, comments });
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+
+  // 7. Reply to Design Comment Thread (agent role enforced; sets waiting_review by default)
+  server.registerTool(
+    "comment_reply",
+    {
+      description:
+        "Append an agent reply message to a design comment thread (never modifies human messages) and transition its status to waiting_review by default.",
+      inputSchema: {
+        projectId: z.string().min(1),
+        draftId: z.string().optional(),
+        commentId: z.string().min(1),
+        body: z.string().min(1),
+        authorName: z.string().optional(),
+        nextStatus: z.enum(["open", "in_progress", "waiting_review"]).optional(),
+        attachments: z
+          .array(
+            z.object({
+              label: z.string().min(1),
+              path: z.string().optional(),
+              dataUrl: z.string().optional(),
+              mimeType: z.string().optional(),
+            }),
+          )
+          .optional(),
+      },
+    },
+    async (args) => {
+      try {
+        const draftId = args.draftId ?? "main";
+        const comment = await commentService.reply(args.projectId, draftId, args.commentId, {
+          authorRole: "agent",
+          authorName: args.authorName,
+          body: args.body,
+          nextStatus: args.nextStatus ?? "waiting_review",
+          attachments: args.attachments,
+        });
+        options.onCommentsChanged?.({
+          projectId: args.projectId,
+          draftId,
+          commentId: comment.id,
+        });
+        return okResult({ ok: true, comment });
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+
+  // 8. Close Design Comment Thread (strictly only on explicit user instruction)
+  server.registerTool(
+    "comment_close",
+    {
+      description:
+        "Close a comment thread ONLY when the user explicitly requests closing/archiving it (for example, 'close the previous round comments'). NEVER auto-close after fixing; use comment_reply with nextStatus='waiting_review' instead so the user can review first.",
+      inputSchema: {
+        projectId: z.string().min(1),
+        draftId: z.string().optional(),
+        commentId: z.string().min(1),
+      },
+    },
+    async (args) => {
+      try {
+        const draftId = args.draftId ?? "main";
+        const comment = await commentService.updateStatus(
+          args.projectId,
+          draftId,
+          args.commentId,
+          "closed",
+        );
+        options.onCommentsChanged?.({
+          projectId: args.projectId,
+          draftId,
+          commentId: comment.id,
+        });
+        return okResult({ ok: true, comment });
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+
+  // 9. Run Baseline Audit primitive
   server.registerTool(
     "palladio_run_audit",
     {
@@ -305,7 +425,7 @@ export function createPalladioMcpServer(options: CreatePalladioMcpServerOptions 
     },
   );
 
-  // 4. Propose Governance Change primitive (always Proposed, never auto-promotes)
+  // 10. Propose Governance Change primitive (always Proposed, never auto-promotes)
   server.registerTool(
     "palladio_propose_governance",
     {

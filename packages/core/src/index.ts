@@ -4,9 +4,15 @@ export {
   type AgentAdapterNpxFallback,
   AgentAdapterRegistry,
   type AgentAdapterSpec,
+  type AgentProtocol,
+  type AgentProviderOverride,
   buildAugmentedChildEnv,
+  CLAUDE_CURATED_MODELS,
   type DiscoveredAgentAdapter,
   getDefaultExtraBinDirs,
+  type ProviderEffortChoice,
+  type ProviderModelChoice,
+  type ProviderProbeSnapshot,
   resolveExecutableInPath,
 } from "./acp/adapters.js";
 export {
@@ -16,13 +22,24 @@ export {
   type AcpContextPayload,
   type AcpDraftSessionSnapshot,
   type AcpPermissionRequestView,
+  type AcpQueuedPromptView,
   type AcpSessionEvent,
   AcpSessionManager,
   type AcpSessionManagerOptions,
+  type AcpThreadSummary,
   type AcpToolCallRecord,
   buildContextualPrompt,
   type McpLaunchSpec,
 } from "./acp/client.js";
+export {
+  CodexAppServerPool,
+  parseCodexModelList,
+  probeCodexAdapter,
+} from "./acp/drivers/codex-app-server.js";
+export {
+  buildModelAndEffortConfigOptions,
+  createJsonLineParser,
+} from "./acp/drivers/types.js";
 export {
   ensureSkillFrontmatter,
   extractExplicitSlashSkills,
@@ -122,6 +139,25 @@ export {
 } from "./governance/service.js";
 export { readJsonFile, writeFileAtomic, writeJsonAtomic } from "./infra/atomic-file.js";
 export {
+  getAttachmentsDir,
+  inferImageMimeType,
+  isSafeImageFile,
+  MAX_ATTACHMENT_IMAGE_BYTES,
+  type PersistAttachmentImageInput,
+  type PersistedAttachmentImage,
+  persistAttachmentImage,
+} from "./infra/image-utils.js";
+export {
+  PalladioStateDb,
+  type PersistedAgentThread,
+  type PersistedChatMessage,
+  type PersistedCommentMessageRow,
+  type PersistedCommentThreadRow,
+  type PersistedProviderCacheRow,
+  type PersistedProviderThread,
+  type PersistedSessionMeta,
+} from "./infra/state-db.js";
+export {
   type ExportProjectResult,
   type InitProjectInput,
   type ProjectFaultInjection,
@@ -133,6 +169,16 @@ export {
   type ProjectUpgradeResult,
 } from "./project/service.js";
 export { resolvePalladioHome } from "./registry/home-store.js";
+export {
+  LivePreviewDiagnostics,
+  type LivePreviewDiagnosticsOptions,
+  type PreviewConsoleResult,
+  type PreviewInspectElementResult,
+  type PreviewInteractInput,
+  type PreviewInteractResult,
+  type PreviewScreenshotInput,
+  type PreviewScreenshotResult,
+} from "./runtime/live-preview-diagnostics.js";
 export {
   type ManagedServerRecord,
   PreviewRuntimeManager,
@@ -252,8 +298,14 @@ export {
   type LoadedCanvasResult,
 } from "./workbench/canvas-service.js";
 export {
+  type CommentAnchor,
+  type CommentAnchorKind,
+  CommentAnchorSchema,
   type CommentAttachment,
+  type CommentAttachmentInput,
   CommentAttachmentSchema,
+  type CommentMessage,
+  CommentMessageSchema,
   CommentService,
   type CommentServiceOptions,
   type CommentsLedger,
@@ -261,10 +313,18 @@ export {
   type CreateCommentInput,
   type DesignComment,
   DesignCommentSchema,
+  type DesignCommentStatus,
   DesignCommentStatusSchema,
   type ElementAnchor,
   ElementAnchorSchema,
   ElementBoundsSchema,
+  type GeneralAnchor,
+  GeneralAnchorSchema,
+  type PointAnchor,
+  PointAnchorSchema,
+  type RegionAnchor,
+  RegionAnchorSchema,
+  type ReplyCommentInput,
   type UpdateCommentInput,
 } from "./workbench/comments-service.js";
 export {

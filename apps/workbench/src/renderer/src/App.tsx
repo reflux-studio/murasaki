@@ -17,9 +17,9 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AcpSidebar } from "@/components/AcpSidebar";
+import { PalladioLogo } from "@/components/BrandIcons";
 import { CommandPalette } from "@/components/CommandPalette";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
-import { SettingsModal } from "@/components/SettingsModal";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -40,6 +40,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Kbd } from "@/components/ui/kbd";
 import {
   Select,
   SelectContent,
@@ -59,6 +60,7 @@ import {
 import { CanvasPreviewView } from "@/views/CanvasPreviewView";
 import { DesignSystemView } from "@/views/DesignSystemView";
 import { ReviewDiffView } from "@/views/ReviewDiffView";
+import { SettingsView } from "@/views/SettingsView";
 import { StudioHomeView } from "@/views/StudioHomeView";
 
 export function App() {
@@ -70,6 +72,7 @@ export function App() {
     activeTab,
     workspaceMode,
     sidebarOpen,
+    settingsOpen,
     designSystems,
     selectedDsId,
     selectedDsVersion,
@@ -117,13 +120,68 @@ export function App() {
   const [newDraftId, setNewDraftId] = useState("req-11");
   const [newDraftTitle, setNewDraftTitle] = useState("Requirement 11 Drawer Flow");
 
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage?.getItem("palladio.sidebarWidth"));
+      if (Number.isFinite(saved) && saved >= 300 && saved <= 680) return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 380;
+  });
+  const [resizingSidebar, setResizingSidebar] = useState(false);
+
+  const startSidebarResize = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.button !== 0 || e.detail >= 2) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = sidebarWidth;
+    let moved = false;
+
+    const onMove = (moveEv: PointerEvent) => {
+      if (!moved && Math.abs(moveEv.clientX - startX) < 3) return;
+      if (!moved) {
+        moved = true;
+        setResizingSidebar(true);
+      }
+      const next = Math.max(300, Math.min(680, Math.round(startWidth + (moveEv.clientX - startX))));
+      setSidebarWidth(next);
+    };
+    const onUp = (upEv: PointerEvent) => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      if (moved) {
+        setResizingSidebar(false);
+        const finalWidth = Math.max(
+          300,
+          Math.min(680, Math.round(startWidth + (upEv.clientX - startX))),
+        );
+        setSidebarWidth(finalWidth);
+        try {
+          window.localStorage?.setItem("palladio.sidebarWidth", String(finalWidth));
+        } catch {
+          // ignore storage errors
+        }
+      }
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
   useEffect(() => {
     void bootstrapAll();
     const unsubAcp = window.palladio.acp.onEvent((ev) => {
       handleAcpEvent(ev);
     });
+    const unsubComments =
+      typeof window.palladio.comments.onChanged === "function"
+        ? window.palladio.comments.onChanged((ev) => {
+            void useWorkbenchStore.getState().refreshComments(ev.projectId, ev.draftId);
+          })
+        : () => undefined;
     return () => {
       unsubAcp();
+      unsubComments();
     };
   }, [bootstrapAll, handleAcpEvent]);
 
@@ -143,6 +201,13 @@ export function App() {
   // Global Studio Keyboard Shortcuts (⌘K, ⌘,, ⌘\, ⌘J, 1/2/3)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && useWorkbenchStore.getState().settingsOpen) {
+        if (!document.querySelector("[role='dialog']")) {
+          e.preventDefault();
+          setSettingsOpen(false);
+          return;
+        }
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setCommandPaletteOpen(!useWorkbenchStore.getState().commandPaletteOpen);
@@ -253,13 +318,25 @@ export function App() {
             isMac ? "pl-[92px]" : "pl-3",
           )}
         >
-          {/* Left: Home / Workspace Breadcrumb */}
+          {/* Left: Home / Workspace / Settings Breadcrumb */}
           <div className="app-no-drag flex min-w-0 items-center gap-1.5">
-            {isHome ? (
+            {settingsOpen ? (
               <div className="flex items-center gap-2 text-[13px]">
-                <span className="flex size-5 items-center justify-center rounded-[5px] bg-foreground font-mono text-[11px] font-semibold text-background">
-                  P
-                </span>
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen(false)}
+                  title={t("settings.backToWorkbench")}
+                  className="flex h-7 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                >
+                  <ArrowLeftIcon className="size-3.5" />
+                  <span>{t("settings.backToWorkbench")}</span>
+                </button>
+                <span className="text-muted-foreground/45">/</span>
+                <span className="font-medium text-foreground">{t("settings.title")}</span>
+              </div>
+            ) : isHome ? (
+              <div className="flex items-center gap-2 text-[13px]">
+                <PalladioLogo data-palladio-logo className="size-5 shrink-0" />
                 <span className="font-semibold tracking-tight text-foreground">Palladio</span>
                 <span className="text-muted-foreground/45">/</span>
                 <span className="text-muted-foreground">{t("nav.workspace")}</span>
@@ -446,8 +523,8 @@ export function App() {
             )}
           </div>
 
-          {/* Center: Minimal Segmented Workspace Switcher (Projects only; standalone DS has no Canvas/Review) */}
-          {!isHome && !isStandaloneDs && (
+          {/* Center: Minimal Segmented Workspace Switcher (Projects only; hidden in Settings/Home/Standalone DS) */}
+          {!settingsOpen && !isHome && !isStandaloneDs && (
             <div className="app-no-drag absolute left-1/2 -translate-x-1/2">
               <div className="inline-flex h-7 items-center gap-0.5 rounded-lg bg-muted p-0.5">
                 {(
@@ -487,14 +564,20 @@ export function App() {
               className="flex h-7 items-center gap-1.5 rounded-md border bg-background/70 px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             >
               <SearchIcon className="size-3" />
-              <span className="font-mono text-[10.5px]">⌘K</span>
+              <Kbd className="min-h-[18px] border-0 bg-transparent px-0 shadow-none">⌘K</Kbd>
             </button>
             <button
               type="button"
-              onClick={() => setSettingsOpen(true)}
+              onClick={() => setSettingsOpen(!settingsOpen)}
               aria-label={t("nav.openSettings")}
+              aria-pressed={settingsOpen}
               title={t("nav.settingsShortcut")}
-              className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              className={cn(
+                "flex size-7 items-center justify-center rounded-md transition-colors",
+                settingsOpen
+                  ? "bg-accent text-foreground"
+                  : "text-muted-foreground hover:bg-accent hover:text-foreground",
+              )}
             >
               <SettingsIcon className="size-3.5" />
             </button>
@@ -528,9 +611,13 @@ export function App() {
           </div>
         )}
 
-        {/* Main Body: Studio Home OR Two-Pane Workspace (Left ACP + Right Stage) */}
+        {/* Main Body: Dedicated Settings Page OR Studio Home OR Two-Pane Workspace */}
         <div className="flex min-h-0 flex-1 overflow-hidden">
-          {isHome ? (
+          {settingsOpen ? (
+            <ErrorBoundary title={t("settings.title")}>
+              <SettingsView />
+            </ErrorBoundary>
+          ) : isHome ? (
             <ErrorBoundary title={t("nav.studioHome")}>
               <StudioHomeView
                 onNewDesignSystem={() => setNewDsOpen(true)}
@@ -539,7 +626,43 @@ export function App() {
             </ErrorBoundary>
           ) : (
             <>
-              {sidebarOpen && <AcpSidebar onCreateDraft={() => setNewDraftOpen(true)} />}
+              {sidebarOpen && (
+                <>
+                  <AcpSidebar width={sidebarWidth} onCreateDraft={() => setNewDraftOpen(true)} />
+                  <hr
+                    aria-orientation="vertical"
+                    aria-valuenow={sidebarWidth}
+                    aria-valuemin={300}
+                    aria-valuemax={680}
+                    tabIndex={0}
+                    data-sidebar-resize-handle
+                    title={t("acp.resizeSidebarTooltip")}
+                    onPointerDown={startSidebarResize}
+                    onDoubleClick={() => {
+                      setSidebarWidth(380);
+                      try {
+                        window.localStorage?.setItem("palladio.sidebarWidth", "380");
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "ArrowLeft") {
+                        setSidebarWidth((w) => Math.max(300, w - 20));
+                      } else if (e.key === "ArrowRight") {
+                        setSidebarWidth((w) => Math.min(680, w + 20));
+                      }
+                    }}
+                    className={cn(
+                      "group relative z-20 m-0 h-full w-1.5 shrink-0 cursor-col-resize border-0 bg-border/60 transition-colors hover:bg-primary/50 focus-visible:outline-none focus-visible:bg-primary/60",
+                      resizingSidebar && "bg-primary/70",
+                    )}
+                  />
+                </>
+              )}
+              {resizingSidebar && (
+                <div className="fixed inset-0 z-50 cursor-col-resize select-none" />
+              )}
               <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
                 <ErrorBoundary
                   key={activeTab}
@@ -559,7 +682,6 @@ export function App() {
 
         {/* Global Overlays */}
         <CommandPalette />
-        <SettingsModal />
 
         {/* Initialize DesignSystem Modal */}
         <Dialog open={newDsOpen} onOpenChange={setNewDsOpen}>

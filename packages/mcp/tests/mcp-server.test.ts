@@ -1,12 +1,13 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { DesignSystemService, DraftService, ProjectService } from "@palladio/core";
+import { CommentService, DesignSystemService, DraftService, ProjectService } from "@palladio/core";
 import { afterEach, describe, expect, it } from "vitest";
-import { createPalladioMcpServer } from "../src/index.js";
+import { createPalladioMcpServer, startPalladioLoopbackMcpServer } from "../src/index.js";
 
 const tempHomes: string[] = [];
 
@@ -25,7 +26,7 @@ afterEach(async () => {
   }
 });
 
-describe("Seam 1: Unified Palladio MCP Server & 4 Safe Primitives (Ticket 04)", () => {
+describe("Unified Palladio MCP Server (Governance + Live Preview + Comments)", () => {
   async function setupConnectedMcp() {
     const homeDir = await createTempHome();
     const dsService = new DesignSystemService({ homeDir });
@@ -63,23 +64,30 @@ describe("Seam 1: Unified Palladio MCP Server & 4 Safe Primitives (Ticket 04)", 
     };
   }
 
-  it("exposes strictly the 4 safe high-semantic primitives and zero raw Git/release/promote tools", async () => {
+  it("exposes live preview, comments, inspect, audit, and propose tools without palladio_edit_draft or raw Git", async () => {
     const ctx = await setupConnectedMcp();
     try {
       const { tools } = await ctx.client.listTools();
       const names = tools.map((t) => t.name).sort();
       expect(names).toEqual([
-        "palladio_edit_draft",
+        "comment_close",
+        "comment_list",
+        "comment_reply",
         "palladio_inspect",
         "palladio_propose_governance",
         "palladio_run_audit",
+        "preview_console",
+        "preview_inspect",
+        "preview_interact",
+        "preview_screenshot",
       ]);
+      expect(names).not.toContain("palladio_edit_draft");
     } finally {
       await ctx.close();
     }
   });
 
-  it("executes all 4 primitives end-to-end and blocks sandbox traversal, .git, main tree, and .palladio writes", async () => {
+  it("inspects DS assets, audits native worktree edits, and submits Proposed governance records", async () => {
     const ctx = await setupConnectedMcp();
     try {
       // 1. Inspect DesignSystem
@@ -91,77 +99,29 @@ describe("Seam 1: Unified Palladio MCP Server & 4 Safe Primitives (Ticket 04)", 
       const dsText = (dsRes.content as Array<{ text: string }>)[0]?.text ?? "";
       expect(JSON.parse(dsText).version).toBe("0.1.0");
 
-      // 2. Reject out-of-sandbox writes and protected ledger writes
-      const traversalRes = await ctx.client.callTool({
-        name: "palladio_edit_draft",
+      // 2. Worktree file reading uses Agent native Read; "file" kind is rejected
+      const fileInspectRes = await ctx.client.callTool({
+        name: "palladio_inspect",
         arguments: {
+          kind: "file" as never,
           projectId: "admin-app",
           draftId: "req-11",
-          operation: "write",
-          relativePath: "../../projects/admin-app/src/App.tsx",
-          content: "// evil",
         },
       });
-      expect(traversalRes.isError).toBe(true);
-      expect((traversalRes.content as Array<{ text: string }>)[0]?.text).toContain(
-        "SANDBOX_BOUNDARY_VIOLATION",
-      );
+      expect(fileInspectRes.isError).toBe(true);
 
-      const absPathRes = await ctx.client.callTool({
-        name: "palladio_edit_draft",
-        arguments: {
-          projectId: "admin-app",
-          draftId: "req-11",
-          operation: "write",
-          relativePath: "/tmp/outside.txt",
-          content: "// evil",
-        },
-      });
-      expect(absPathRes.isError).toBe(true);
-
-      const protectedLedgerRes = await ctx.client.callTool({
-        name: "palladio_edit_draft",
-        arguments: {
-          projectId: "admin-app",
-          draftId: "req-11",
-          operation: "write",
-          relativePath: ".palladio/ddr.json",
-          content: '{"ddrs":[]}',
-        },
-      });
-      expect(protectedLedgerRes.isError).toBe(true);
-
-      const gitInternalRes = await ctx.client.callTool({
-        name: "palladio_edit_draft",
-        arguments: {
-          projectId: "admin-app",
-          draftId: "req-11",
-          operation: "write",
-          relativePath: ".git/HEAD",
-          content: "broken",
-        },
-      });
-      expect(gitInternalRes.isError).toBe(true);
-
-      // 3. Valid edit inside active Draft worktree
-      const validEdit = await ctx.client.callTool({
-        name: "palladio_edit_draft",
-        arguments: {
-          projectId: "admin-app",
-          draftId: "req-11",
-          operation: "write",
-          relativePath: "src/pages/McpCreatedPage.tsx",
-          content: [
-            'import { Button } from "../components/Button";',
-            "export function McpCreatedPage() {",
-            '  return <main style={{ padding: "var(--primitive-space-4)" }}><Button variant="primary">Save</Button></main>;',
-            "}",
-          ].join("\n"),
-        },
-      });
-      expect(validEdit.isError).not.toBe(true);
-      expect(existsSync(path.join(ctx.draft.worktreePath, "src/pages/McpCreatedPage.tsx"))).toBe(
-        true,
+      // 3. Agent edits file natively inside active Draft worktree, then audits via MCP
+      const pagePath = path.join(ctx.draft.worktreePath, "src/pages/McpCreatedPage.tsx");
+      await mkdir(path.dirname(pagePath), { recursive: true });
+      await writeFile(
+        pagePath,
+        [
+          'import { Button } from "../components/Button";',
+          "export function McpCreatedPage() {",
+          '  return <main style={{ padding: "var(--primitive-space-4)" }}><Button variant="primary">Save</Button></main>;',
+          "}",
+        ].join("\n"),
+        "utf8",
       );
       expect(existsSync(path.join(ctx.proj.sandboxPath, "src/pages/McpCreatedPage.tsx"))).toBe(
         false,
@@ -212,6 +172,118 @@ describe("Seam 1: Unified Palladio MCP Server & 4 Safe Primitives (Ticket 04)", 
       expect(JSON.parse(ddrRaw).ddrs).toEqual([]);
     } finally {
       await ctx.close();
+    }
+  });
+
+  it("enforces Bearer auth on Loopback HTTP MCP and round-trips comment_list / comment_reply / comment_close", async () => {
+    const homeDir = await createTempHome();
+    const dsService = new DesignSystemService({ homeDir });
+    await dsService.init({ id: "acme-ds", name: "Acme DS" });
+    await dsService.release("acme-ds", { version: "0.1.0" });
+
+    const projectService = new ProjectService({ homeDir, designSystemService: dsService });
+    await projectService.init({
+      id: "admin-app",
+      name: "Admin App",
+      designSystemId: "acme-ds",
+    });
+
+    const draftService = new DraftService({ homeDir, projectService });
+    await draftService.create("admin-app", {
+      id: "req-11",
+      title: "Requirement 11",
+    });
+
+    const commentService = new CommentService({ homeDir, draftService });
+    const created = await commentService.create("admin-app", "req-11", {
+      anchor: { kind: "point", frameId: "home", xPercent: 50, yPercent: 25 },
+      body: "Tighten card spacing here",
+    });
+
+    const events: Array<{ projectId: string; draftId: string; commentId?: string }> = [];
+    const loopback = await startPalladioLoopbackMcpServer({
+      homeDir,
+      commentService,
+      onCommentsChanged: (ev) => events.push(ev),
+    });
+
+    try {
+      // Unauthenticated & bad token requests MUST fail with 401
+      const unauth = await fetch(loopback.url, { method: "POST", body: "{}" });
+      expect(unauth.status).toBe(401);
+
+      const wrongToken = await fetch(loopback.url, {
+        method: "POST",
+        headers: { Authorization: "Bearer wrong-secret", "Content-Type": "application/json" },
+        body: "{}",
+      });
+      expect(wrongToken.status).toBe(401);
+
+      // Connect MCP client with valid Bearer token
+      const transport = new StreamableHTTPClientTransport(new URL(loopback.url), {
+        requestInit: {
+          headers: {
+            Authorization: `Bearer ${loopback.bearerToken}`,
+          },
+        },
+      });
+      const client = new Client({ name: "loopback-test-client", version: "0.1.0" });
+      await client.connect(transport);
+
+      try {
+        const listRes = await client.callTool({
+          name: "comment_list",
+          arguments: { projectId: "admin-app", draftId: "req-11", includeClosed: false },
+        });
+        expect(listRes.isError).not.toBe(true);
+        const listJson = JSON.parse(
+          (listRes.content as Array<{ text: string }>)[0]?.text ?? "{}",
+        ) as { comments: Array<{ id: string; status: string }> };
+        expect(listJson.comments.map((c) => c.id)).toContain(created.id);
+
+        const replyRes = await client.callTool({
+          name: "comment_reply",
+          arguments: {
+            projectId: "admin-app",
+            draftId: "req-11",
+            commentId: created.id,
+            body: "Reduced card padding to --primitive-space-4.",
+            authorName: "Codex",
+          },
+        });
+        expect(replyRes.isError).not.toBe(true);
+        const replyJson = JSON.parse(
+          (replyRes.content as Array<{ text: string }>)[0]?.text ?? "{}",
+        ) as {
+          comment: {
+            status: string;
+            messages: Array<{ authorRole: string; body: string }>;
+          };
+        };
+        expect(replyJson.comment.status).toBe("waiting_review");
+        expect(replyJson.comment.messages).toHaveLength(2);
+        expect(replyJson.comment.messages[0]?.body).toBe("Tighten card spacing here");
+        expect(replyJson.comment.messages[1]?.authorRole).toBe("agent");
+
+        const closeRes = await client.callTool({
+          name: "comment_close",
+          arguments: {
+            projectId: "admin-app",
+            draftId: "req-11",
+            commentId: created.id,
+          },
+        });
+        expect(closeRes.isError).not.toBe(true);
+        const closeJson = JSON.parse(
+          (closeRes.content as Array<{ text: string }>)[0]?.text ?? "{}",
+        ) as { comment: { status: string } };
+        expect(closeJson.comment.status).toBe("closed");
+        expect(events.length).toBeGreaterThanOrEqual(2);
+      } finally {
+        await client.close();
+      }
+    } finally {
+      await loopback.close();
     }
   });
 });

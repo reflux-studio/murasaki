@@ -103,6 +103,10 @@ export class HomeStore {
     return path.join(this.homeDir, "state", "acp", projectId, `${draftId}.json`);
   }
 
+  getStateDbPath(): string {
+    return path.join(this.homeDir, "state", "palladio.db");
+  }
+
   async readRegistry(): Promise<RegistryData> {
     if (!existsSync(this.registryPath)) {
       return emptyRegistry();

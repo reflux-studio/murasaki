@@ -13,7 +13,7 @@ Use this skill when building a greenfield `DesignSystem` or when `design-page` d
 - **Extend the system BEFORE the page**: Never inline a one-off hand-rolled `Drawer` or modal inside `src/pages/` when the capability belongs in the `DesignSystem`.
 - **Configuration-driven contracts (`RenderTarget`)**: Wrap headless `@ui-sdk/react/*` primitives into opinionated `Product Component`s with explicit `entry: { file, export?, props? }`, optional compound `demos: [{ id, title, file, export?, props? }]`, narrow legal `variants`, and `usage.whenToUse`/`avoid`/`instead` guidance.
 - **Flexible file layout**: Simple components may live in a single file (`code/react/Button.tsx`); compound components (`Radio`, `Radio.Group`, `Radio.Card`) may live in a subfolder (`code/react/radio/index.tsx` + `demos.tsx`). Declare exact `{ file, export }` targets in `*.component.json`.
-- **Safe governance path**: Submit new components, patterns, or `DDR`s via `palladio_propose_governance` (`status: "Proposed"`), wait for human `Promote` confirmation and SemVer release, and never bypass the gate with raw git commands.
+- **Safe governance path**: Author pure-UI React files inside the authorized worktree (`design-system/code/react/`) using native file tools, submit new components, patterns, or `DDR`s via `palladio_propose_governance` (`status: "Proposed"`), wait for human `Promote` confirmation and SemVer release, and verify live rendering via `preview_console` / `preview_screenshot`. Never bypass the gate with raw git commands or direct writes to `.palladio/` ledgers.
 
 ## Workflow
 

@@ -15,6 +15,7 @@ import {
   SunIcon,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Kbd } from "@/components/ui/kbd";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/store/workbench-store";
@@ -319,9 +320,7 @@ export function CommandPalette() {
             placeholder={t("palette.placeholder")}
             className="w-full bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
           />
-          <kbd className="rounded border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-            Esc
-          </kbd>
+          <Kbd>Esc</Kbd>
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto py-1.5">
@@ -357,11 +356,7 @@ export function CommandPalette() {
                           {item.subtitle}
                         </span>
                       )}
-                      {item.shortcut && (
-                        <kbd className="rounded border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                          {item.shortcut}
-                        </kbd>
-                      )}
+                      {item.shortcut && <Kbd>{item.shortcut}</Kbd>}
                     </button>
                   );
                 })}
@@ -370,14 +365,12 @@ export function CommandPalette() {
           )}
         </div>
 
-        <div className="flex h-8 shrink-0 items-center justify-end gap-4 border-t px-4 text-[11px] text-muted-foreground">
-          <span className="inline-flex items-center gap-1">
-            <kbd className="rounded border px-1 font-mono text-[10px]">↑↓</kbd>{" "}
-            {t("palette.hintNavigate")}
+        <div className="flex h-9 shrink-0 items-center justify-end gap-4 border-t px-4 text-[11.5px] text-muted-foreground">
+          <span className="inline-flex items-center gap-1.5">
+            <Kbd>↑↓</Kbd> {t("palette.hintNavigate")}
           </span>
-          <span className="inline-flex items-center gap-1">
-            <kbd className="rounded border px-1 font-mono text-[10px]">↵</kbd>{" "}
-            {t("palette.hintOpen")}
+          <span className="inline-flex items-center gap-1.5">
+            <Kbd>↵</Kbd> {t("palette.hintOpen")}
           </span>
         </div>
       </div>

@@ -207,7 +207,7 @@ describe("Seam 2: Workbench Canvas Selection, Comments, Multi-Variant Bar & Live
         { timeout: 10000 },
       );
 
-      // 3. Test CommentService isolation & base64 reference image attachment persistence
+      // 3. Test SQLite 4-Anchor CommentService isolation, reply thread, 4-state transitions & image persistence
       const commentService = new CommentService({ homeDir, draftService });
       const createdComment = await commentService.create("crm-ui", "req-11", {
         route: "/",
@@ -223,7 +223,9 @@ describe("Seam 2: Workbench Canvas Selection, Comments, Multi-Variant Bar & Live
         ],
       });
       expect(createdComment.status).toBe("open");
+      expect(createdComment.anchor.kind).toBe("element");
       expect(createdComment.attachments).toHaveLength(1);
+      expect(createdComment.messages).toHaveLength(1);
       const firstAttachment = createdComment.attachments[0];
       if (!firstAttachment) {
         throw new Error("Expected saved comment attachment.");
@@ -231,9 +233,78 @@ describe("Seam 2: Workbench Canvas Selection, Comments, Multi-Variant Bar & Live
       expect(existsSync(firstAttachment.path)).toBe(true);
       expect(await commentService.list("crm-ui", "req-other")).toEqual([]);
 
-      await commentService.resolve("crm-ui", "req-11", createdComment.id);
-      const listed = await commentService.list("crm-ui", "req-11");
-      expect(listed[0]?.status).toBe("resolved");
+      const pointComment = await commentService.create("crm-ui", "req-11", {
+        anchor: { kind: "point", frameId: "home", xPercent: 42.5, yPercent: 18 },
+        body: "Adjust header spacing here",
+      });
+      const regionComment = await commentService.create("crm-ui", "req-11", {
+        anchor: {
+          kind: "region",
+          frameId: "home",
+          xPercent: 10,
+          yPercent: 20,
+          widthPercent: 30,
+          heightPercent: 25,
+        },
+        body: "Re-align KPI cards in this box",
+      });
+      const generalComment = await commentService.create("crm-ui", "req-11", {
+        anchor: { kind: "general" },
+        body: "Overall contrast looks crisp",
+      });
+      const canvasPointComment = await commentService.create("crm-ui", "req-11", {
+        anchor: { kind: "point", pageId: "main", canvasX: 720, canvasY: 420 },
+        body: "Missing transition state between List and Detail frames",
+      });
+      const canvasRegionComment = await commentService.create("crm-ui", "req-11", {
+        anchor: {
+          kind: "region",
+          pageId: "main",
+          canvasX: 640,
+          canvasY: 380,
+          canvasW: 260,
+          canvasH: 140,
+        },
+        body: "Group these empty-state variants closer together",
+      });
+      expect(pointComment.anchor.kind).toBe("point");
+      expect(regionComment.anchor.kind).toBe("region");
+      expect(generalComment.anchor.kind).toBe("general");
+      expect(canvasPointComment.anchor).toMatchObject({
+        kind: "point",
+        pageId: "main",
+        canvasX: 720,
+        canvasY: 420,
+      });
+      expect(canvasRegionComment.anchor).toMatchObject({
+        kind: "region",
+        pageId: "main",
+        canvasX: 640,
+        canvasY: 380,
+        canvasW: 260,
+        canvasH: 140,
+      });
+
+      await commentService.updateStatus("crm-ui", "req-11", createdComment.id, "in_progress");
+      const replied = await commentService.reply("crm-ui", "req-11", createdComment.id, {
+        authorRole: "agent",
+        authorName: "Codex",
+        body: "Updated border token and verified contrast.",
+        nextStatus: "waiting_review",
+      });
+      expect(replied.status).toBe("waiting_review");
+      expect(replied.messages).toHaveLength(2);
+      expect(replied.messages[0]?.body).toBe("Use high-contrast accent border for primary CTA");
+      expect(replied.messages[1]?.authorRole).toBe("agent");
+
+      // Survives fresh CommentService instantiation via SQLite
+      const reloadedService = new CommentService({ homeDir, draftService });
+      await reloadedService.resolve("crm-ui", "req-11", createdComment.id);
+      const allListed = await reloadedService.list("crm-ui", "req-11");
+      expect(allListed.find((c) => c.id === createdComment.id)?.status).toBe("closed");
+      const activeOnly = await reloadedService.list("crm-ui", "req-11", { includeClosed: false });
+      expect(activeOnly.some((c) => c.id === createdComment.id)).toBe(false);
+      expect(activeOnly).toHaveLength(5);
 
       // 4. Test Living DesignSystem component edit & live propagation to Project + Draft previews
       const dsEditor = new DesignSystemEditorService({
@@ -283,6 +354,82 @@ describe("Seam 2: Workbench Canvas Selection, Comments, Multi-Variant Bar & Live
       expect(
         await readFile(path.join(draftB.worktreePath, "src", "components", "Button.tsx"), "utf8"),
       ).toContain('data-synced="true"');
+
+      // 4. Verify unique selector resolution when clicking repeated data-palladio-component siblings
+      const selectorPage = await browser.newPage({ viewport: { width: 960, height: 480 } });
+      await selectorPage.setContent(`
+        <html>
+          <body style="margin:0;padding:24px;">
+            <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:16px;">
+              <div data-palladio-component="kpi-card" style="padding:16px;border:1px solid #ddd;">
+                <span>Active</span><strong>128</strong>
+              </div>
+              <div data-palladio-component="kpi-card" style="padding:16px;border:1px solid #ddd;">
+                <span>Revenue</span><strong>1480000</strong>
+              </div>
+              <div data-palladio-component="kpi-card" style="padding:16px;border:1px solid #ddd;">
+                <span>Renewal</span><strong>6</strong>
+              </div>
+            </div>
+          </body>
+        </html>
+      `);
+      await selectorPage.evaluate(createInspectorOverlayScript({ selectionEnabled: false }));
+      await selectorPage.evaluate(() => {
+        const w = window as unknown as {
+          __palladioInspector: {
+            setInteractionMode: (mode: string) => void;
+            setCommentSelectedSelector: (sel: string | null) => void;
+          };
+          __lastCommentPayload?: { selector: string; textSnippet?: string };
+        };
+        window.addEventListener("palladio:comment-element", (e: Event) => {
+          w.__lastCommentPayload = (e as CustomEvent).detail;
+        });
+        w.__palladioInspector.setInteractionMode("comment");
+      });
+
+      const cards = selectorPage.locator('[data-palladio-component="kpi-card"]');
+      const card2Box = await cards.nth(1).boundingBox();
+      if (!card2Box) {
+        throw new Error("Expected boundingBox for card 2");
+      }
+
+      await cards.nth(1).click();
+
+      const selResult = await selectorPage.evaluate(() => {
+        const w = window as unknown as {
+          __lastCommentPayload?: { selector: string; textSnippet?: string };
+          __palladioInspector: {
+            setCommentSelectedSelector: (sel: string | null) => void;
+          };
+        };
+        const payload = w.__lastCommentPayload;
+        if (!payload) return null;
+        w.__palladioInspector.setCommentSelectedSelector(payload.selector);
+        const matches = document.querySelectorAll(payload.selector);
+        const matchedCard = document.querySelector(payload.selector);
+        const allCards = Array.from(
+          document.querySelectorAll('[data-palladio-component="kpi-card"]'),
+        );
+        const overlay = document.querySelector('[data-palladio-overlay="comment-selected-item"]');
+        const overlayRect = overlay?.getBoundingClientRect();
+        return {
+          selector: payload.selector,
+          textSnippet: payload.textSnippet,
+          matchCount: matches.length,
+          matchedIndex: allCards.indexOf(matchedCard as Element),
+          overlayLeft: overlayRect ? Math.round(overlayRect.left) : -1,
+        };
+      });
+
+      expect(selResult).not.toBeNull();
+      expect(selResult?.matchCount).toBe(1);
+      expect(selResult?.matchedIndex).toBe(1);
+      expect(selResult?.textSnippet).toContain("Revenue");
+      expect(
+        Math.abs((selResult?.overlayLeft ?? -999) - Math.round(card2Box.x)),
+      ).toBeLessThanOrEqual(2);
     } finally {
       await browser.close();
     }

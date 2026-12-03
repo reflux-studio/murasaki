@@ -330,10 +330,11 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
 
     const registry = new AgentAdapterRegistry({ extraBinDirs: [fakeBinDir] });
 
-    // Built-in codex/claude-code must NEVER resolve directly to interactive non-ACP binaries
+    // Built-in codex & claude-code resolve natively (never via npx bridge packages)
     const builtinCodex = registry.discoverAdapters().find((a) => a.id === "codex");
+    expect(builtinCodex?.protocol).toBe("codex-app-server");
     if (builtinCodex?.resolvedCommand) {
-      expect(path.basename(builtinCodex.resolvedCommand)).not.toBe("codex");
+      expect(path.basename(builtinCodex.resolvedCommand)).toBe("codex");
     }
 
     // Custom npxFallback + canonical registry distribution resolve cleanly

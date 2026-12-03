@@ -16,8 +16,8 @@ Use this skill at review close-out to turn validated insights from Requirement #
 
 ## Workflow
 
-1. **Inspect `DS Delta`, `DDR`s & `Exception Ledger`**:
-   - Call `palladio_run_audit` and `palladio_inspect` (`kind: "design-system"`, `"project"`, `"exceptions"`, `"proposals"`).
+1. **Inspect `DS Delta`, Comments, `DDR`s & `Exception Ledger`**:
+   - Call `palladio_run_audit`, `comment_list` (when synthesizing unresolved/reviewed feedback), and `palladio_inspect` (`kind: "design-system"`, `"project"`, `"exceptions"`, `"proposals"`).
 2. **Classify Each Review Insight**:
    - **Global reusable asset** (`Product Component`, `Pattern`, `Exemplar`, cross-app `DDR`) -> target `scope: "design-system"`.
    - **Single-app habit** (app-specific layout convention) -> target `scope: "project"`.

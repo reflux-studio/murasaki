@@ -32,6 +32,9 @@ export interface SelectedElementAnchor {
     width: number;
     height: number;
   };
+  computedStyles?: Record<string, string>;
+  domSnippet?: string;
+  cropImagePath?: string;
   debugStack?: string;
   sourceUrl?: string;
   compiledLine?: number;
@@ -208,6 +211,9 @@ export async function resolveElementToWorkspaceSource(
     productComponentId?: string;
     textSnippet?: string;
     bounds?: { x: number; y: number; width: number; height: number };
+    computedStyles?: Record<string, string>;
+    domSnippet?: string;
+    cropImagePath?: string;
     dataSource?: string;
     debugStack?: string;
     rawSourceMap?: string | RawSourceMapInput;
@@ -220,6 +226,9 @@ export async function resolveElementToWorkspaceSource(
     productComponentId: payload.productComponentId,
     textSnippet: payload.textSnippet ?? "",
     bounds: payload.bounds ?? { x: 0, y: 0, width: 0, height: 0 },
+    computedStyles: payload.computedStyles,
+    domSnippet: payload.domSnippet ? payload.domSnippet.slice(0, 2000) : undefined,
+    cropImagePath: payload.cropImagePath,
     debugStack: payload.debugStack,
   };
 
@@ -339,8 +348,10 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
     return true;
   }
 
-  let selectionEnabled = ${initialSelection};
+  let interactionMode = ${initialSelection} ? "inspect" : "off";
   let selectedSelectors = [];
+  let commentSelectedSelector = null;
+  let commentSelectedEl = null;
   const pendingSelections = [];
 
   const hoverBox = document.createElement("div");
@@ -374,6 +385,19 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
     boxShadow: "0 1px 3px rgba(0, 0, 0, 0.16)",
   });
 
+  const regionBox = document.createElement("div");
+  regionBox.setAttribute("data-palladio-overlay", "comment-region");
+  Object.assign(regionBox.style, {
+    position: "fixed",
+    pointerEvents: "none",
+    zIndex: "2147483646",
+    border: "2px dashed #D97706",
+    background: "rgba(217, 119, 6, 0.14)",
+    borderRadius: "4px",
+    display: "none",
+    boxSizing: "border-box",
+  });
+
   const selectionContainer = document.createElement("div");
   selectionContainer.setAttribute("data-palladio-overlay", "selection-container");
   Object.assign(selectionContainer.style, {
@@ -397,13 +421,66 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
     if (!selectionContainer.isConnected) document.body.appendChild(selectionContainer);
     if (!hoverBox.isConnected) document.body.appendChild(hoverBox);
     if (!hoverLabel.isConnected) document.body.appendChild(hoverLabel);
+    if (!regionBox.isConnected) document.body.appendChild(regionBox);
     if (!diffContainer.isConnected) document.body.appendChild(diffContainer);
   }
 
   function renderSelectedOutlines() {
     ensureOverlaysMounted();
     selectionContainer.innerHTML = "";
-    if (!selectionEnabled || selectedSelectors.length === 0) return;
+    if (interactionMode === "comment" && (commentSelectedEl || commentSelectedSelector)) {
+      let el = commentSelectedEl && commentSelectedEl.isConnected ? commentSelectedEl : null;
+      if (!el && commentSelectedSelector) {
+        try {
+          el = document.querySelector(commentSelectedSelector);
+        } catch {
+          el = null;
+        }
+      }
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 && rect.height <= 0) return;
+      const box = document.createElement("div");
+      box.setAttribute("data-palladio-overlay", "comment-selected-item");
+      box.setAttribute("data-palladio-selected-selector", commentSelectedSelector);
+      Object.assign(box.style, {
+        position: "fixed",
+        left: rect.left + "px",
+        top: rect.top + "px",
+        width: Math.max(4, rect.width) + "px",
+        height: Math.max(4, rect.height) + "px",
+        border: "2px solid #D97706",
+        background: "rgba(217, 119, 6, 0.08)",
+        borderRadius: "3px",
+        boxSizing: "border-box",
+      });
+      const meta = extractReactMeta(el);
+      const badgeText = meta.productComponentId
+        ? "<" + meta.productComponentId + ">"
+        : meta.componentName
+          ? "<" + meta.componentName + ">"
+          : el.tagName.toLowerCase();
+      const tag = document.createElement("div");
+      tag.textContent = badgeText;
+      Object.assign(tag.style, {
+        position: "fixed",
+        left: Math.max(4, rect.left) + "px",
+        top: Math.max(4, rect.top - 22) + "px",
+        background: "#D97706",
+        color: "#ffffff",
+        fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+        fontSize: "11px",
+        fontWeight: "500",
+        padding: "2px 6px",
+        borderRadius: "3px",
+        whiteSpace: "nowrap",
+        boxShadow: "0 1px 3px rgba(0, 0, 0, 0.16)",
+      });
+      selectionContainer.appendChild(box);
+      selectionContainer.appendChild(tag);
+      return;
+    }
+    if (interactionMode !== "inspect" || selectedSelectors.length === 0) return;
     for (const selector of selectedSelectors) {
       let el = null;
       try {
@@ -478,26 +555,55 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
     return { componentName, productComponentId, debugStack, dataSource };
   }
 
+  function isUniqueSelector(sel, targetEl) {
+    if (!sel) return false;
+    try {
+      const matches = document.querySelectorAll(sel);
+      return matches.length === 1 && matches[0] === targetEl;
+    } catch {
+      return false;
+    }
+  }
+
   function buildSelector(el) {
     if (!(el instanceof Element)) return "body";
-    if (el.id) return "#" + CSS.escape(el.id);
+    if (el === document.body) return "body";
+    if (el.id) {
+      const idSel = "#" + CSS.escape(el.id);
+      if (isUniqueSelector(idSel, el)) return idSel;
+    }
     const comp = el.getAttribute("data-palladio-component");
     if (comp) {
       const variant = el.getAttribute("data-variant");
       if (variant) {
-        return '[data-palladio-component="' + comp + '"][data-variant="' + variant + '"]';
+        const variantSel = '[data-palladio-component="' + comp + '"][data-variant="' + variant + '"]';
+        if (isUniqueSelector(variantSel, el)) return variantSel;
       }
-      return '[data-palladio-component="' + comp + '"]';
+      const compSel = '[data-palladio-component="' + comp + '"]';
+      if (isUniqueSelector(compSel, el)) return compSel;
     }
     const pageAttr = el.getAttribute("data-palladio-page");
     if (pageAttr) {
-      return '[data-palladio-page="' + pageAttr + '"]';
+      const pageSel = '[data-palladio-page="' + pageAttr + '"]';
+      if (isUniqueSelector(pageSel, el)) return pageSel;
     }
 
     const parts = [];
     let cur = el;
-    while (cur && cur.nodeType === 1 && cur !== document.body && parts.length < 5) {
+    while (cur && cur.nodeType === 1 && cur !== document.body && cur !== document.documentElement) {
+      if (cur !== el && cur.id) {
+        const curIdSel = "#" + CSS.escape(cur.id);
+        if (isUniqueSelector(curIdSel, cur)) {
+          parts.unshift(curIdSel);
+          const candidate = parts.join(" > ");
+          if (isUniqueSelector(candidate, el)) return candidate;
+        }
+      }
       let part = cur.tagName.toLowerCase();
+      const curComp = cur.getAttribute("data-palladio-component");
+      if (curComp) {
+        part += '[data-palladio-component="' + curComp + '"]';
+      }
       const parent = cur.parentElement;
       if (parent) {
         const siblings = Array.from(parent.children).filter((s) => s.tagName === cur.tagName);
@@ -506,9 +612,84 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
         }
       }
       parts.unshift(part);
+      const candidate = parts.join(" > ");
+      if (isUniqueSelector(candidate, el)) return candidate;
       cur = parent;
     }
-    return parts.join(" > ");
+
+    if (parts.length > 0) {
+      const bodyCandidate = "body > " + parts.join(" > ");
+      if (isUniqueSelector(bodyCandidate, el)) return bodyCandidate;
+      return bodyCandidate;
+    }
+    return el.tagName.toLowerCase();
+  }
+
+  function extractDenoisedStyles(el) {
+    const cs = window.getComputedStyle(el);
+    if (!cs) return undefined;
+    const props = [
+      "display",
+      "position",
+      "flexDirection",
+      "justifyContent",
+      "alignItems",
+      "gap",
+      "padding",
+      "margin",
+      "width",
+      "height",
+      "fontFamily",
+      "fontSize",
+      "fontWeight",
+      "lineHeight",
+      "color",
+      "backgroundColor",
+      "border",
+      "borderRadius",
+      "boxShadow",
+      "opacity",
+    ];
+    const noisyValues = new Set([
+      "",
+      "none",
+      "normal",
+      "static",
+      "auto",
+      "0px",
+      "0px 0px 0px 0px",
+      "rgba(0, 0, 0, 0)",
+      "transparent",
+      "row",
+      "stretch",
+      "start",
+    ]);
+    const out = {};
+    for (const prop of props) {
+      const val = String(cs[prop] || "").trim();
+      if (!val || noisyValues.has(val)) continue;
+      if (prop === "opacity" && val === "1") continue;
+      if (prop === "border" && val.startsWith("0px ")) continue;
+      if (prop === "flexDirection" && cs.display !== "flex" && cs.display !== "inline-flex") continue;
+      if ((prop === "justifyContent" || prop === "alignItems" || prop === "gap") && !String(cs.display).includes("flex") && !String(cs.display).includes("grid")) continue;
+      out[prop] = val;
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  }
+
+  function extractDomSnippet(el) {
+    try {
+      const clone = el.cloneNode(true);
+      if (clone instanceof Element) {
+        clone.querySelectorAll("script, style").forEach((n) => n.remove());
+        clone.querySelectorAll("[src^='data:']").forEach((n) => n.setAttribute("src", "data:redacted"));
+        const html = clone.outerHTML || "";
+        return html.length > 2000 ? html.slice(0, 1985) + "…[truncated]" : html;
+      }
+    } catch {
+      // ignore clone errors
+    }
+    return undefined;
   }
 
   function inspectDomElement(el) {
@@ -522,6 +703,8 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
       dataSource: meta.dataSource,
       debugStack: meta.debugStack,
       textSnippet: (el.textContent || "").trim().slice(0, 120),
+      computedStyles: extractDenoisedStyles(el),
+      domSnippet: extractDomSnippet(el),
       bounds: {
         x: Math.round(rect.left),
         y: Math.round(rect.top),
@@ -535,10 +718,39 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
     return el && el.closest && !!el.closest("[data-palladio-overlay]");
   }
 
+  let commentDrag = null;
+  let suppressNextCommentClick = false;
+
   document.addEventListener("mousemove", (event) => {
-    if (!selectionEnabled) return;
+    if (interactionMode === "off") return;
+    if (interactionMode === "comment" && commentDrag) {
+      const dx = event.clientX - commentDrag.startX;
+      const dy = event.clientY - commentDrag.startY;
+      if (Math.hypot(dx, dy) > 8) {
+        ensureOverlaysMounted();
+        const left = Math.min(commentDrag.startX, event.clientX);
+        const top = Math.min(commentDrag.startY, event.clientY);
+        const width = Math.abs(dx);
+        const height = Math.abs(dy);
+        Object.assign(regionBox.style, {
+          display: "block",
+          left: left + "px",
+          top: top + "px",
+          width: width + "px",
+          height: height + "px",
+        });
+        hoverBox.style.display = "none";
+        hoverLabel.style.display = "none";
+        return;
+      }
+    }
     const target = event.target;
     if (!(target instanceof Element) || isOverlayEl(target)) return;
+    if (interactionMode === "comment" && commentSelectedSelector) {
+      hoverBox.style.display = "none";
+      hoverLabel.style.display = "none";
+      return;
+    }
     ensureOverlaysMounted();
     const rect = target.getBoundingClientRect();
     const meta = extractReactMeta(target);
@@ -547,9 +759,14 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
       : meta.componentName
         ? "<" + meta.componentName + ">"
         : target.tagName.toLowerCase();
+    const accent = interactionMode === "comment" ? "#D97706" : "#0D99FF";
+    const bgTint =
+      interactionMode === "comment" ? "rgba(217, 119, 6, 0.08)" : "rgba(13, 153, 255, 0.08)";
 
     Object.assign(hoverBox.style, {
       display: "block",
+      border: "1.5px solid " + accent,
+      background: bgTint,
       left: rect.left + "px",
       top: rect.top + "px",
       width: Math.max(4, rect.width) + "px",
@@ -558,6 +775,7 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
     hoverLabel.textContent = labelText;
     Object.assign(hoverLabel.style, {
       display: "block",
+      background: accent,
       left: Math.max(4, rect.left) + "px",
       top: Math.max(4, rect.top - 22) + "px",
     });
@@ -566,22 +784,79 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
   document.addEventListener("mouseleave", () => {
     hoverBox.style.display = "none";
     hoverLabel.style.display = "none";
+    regionBox.style.display = "none";
+    commentDrag = null;
   });
 
   document.addEventListener("mousedown", (event) => {
-    if (!selectionEnabled) return;
+    if (interactionMode === "off") return;
     if (event.button === 1) return;
     const target = event.target;
     if (!(target instanceof Element) || isOverlayEl(target)) return;
     event.preventDefault();
+    if (interactionMode === "comment" && event.button === 0) {
+      commentDrag = { startX: event.clientX, startY: event.clientY, target };
+    }
+  }, true);
+
+  document.addEventListener("mouseup", (event) => {
+    if (interactionMode !== "comment" || !commentDrag) return;
+    const drag = commentDrag;
+    commentDrag = null;
+    regionBox.style.display = "none";
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    if (Math.hypot(dx, dy) > 10) {
+      suppressNextCommentClick = true;
+      window.setTimeout(() => {
+        suppressNextCommentClick = false;
+      }, 60);
+      event.preventDefault();
+      event.stopPropagation();
+      const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth);
+      const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight);
+      const leftPx = Math.max(0, Math.min(drag.startX, event.clientX));
+      const topPx = Math.max(0, Math.min(drag.startY, event.clientY));
+      const rightPx = Math.min(vw, Math.max(drag.startX, event.clientX));
+      const bottomPx = Math.min(vh, Math.max(drag.startY, event.clientY));
+      const wPx = Math.max(4, rightPx - leftPx);
+      const hPx = Math.max(4, bottomPx - topPx);
+      const regionPayload = {
+        xPercent: Math.round((leftPx / vw) * 10000) / 100,
+        yPercent: Math.round((topPx / vh) * 10000) / 100,
+        widthPercent: Math.max(1, Math.round((wPx / vw) * 10000) / 100),
+        heightPercent: Math.max(1, Math.round((hPx / vh) * 10000) / 100),
+        bounds: {
+          x: Math.round(leftPx),
+          y: Math.round(topPx),
+          width: Math.round(wPx),
+          height: Math.round(hPx),
+        },
+      };
+      window.dispatchEvent(new CustomEvent("palladio:comment-region", { detail: regionPayload }));
+    }
   }, true);
 
   document.addEventListener("click", (event) => {
-    if (!selectionEnabled) return;
+    if (interactionMode === "off") return;
     const target = event.target;
     if (!(target instanceof Element) || isOverlayEl(target)) return;
     event.preventDefault();
     event.stopPropagation();
+    if (interactionMode === "comment") {
+      if (suppressNextCommentClick) {
+        suppressNextCommentClick = false;
+        return;
+      }
+      const commentPayload = inspectDomElement(target);
+      commentSelectedEl = target;
+      commentSelectedSelector = commentPayload.selector || null;
+      hoverBox.style.display = "none";
+      hoverLabel.style.display = "none";
+      renderSelectedOutlines();
+      window.dispatchEvent(new CustomEvent("palladio:comment-element", { detail: commentPayload }));
+      return;
+    }
 
     const payload = {
       ...inspectDomElement(target),
@@ -595,7 +870,7 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
 
   let outlineSyncRaf = false;
   const scheduleOutlineSync = () => {
-    if (outlineSyncRaf || selectedSelectors.length === 0) return;
+    if (outlineSyncRaf || (selectedSelectors.length === 0 && !commentSelectedSelector)) return;
     outlineSyncRaf = true;
     window.requestAnimationFrame(() => {
       outlineSyncRaf = false;
@@ -607,18 +882,55 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
 
   window.__palladioInspector = {
     isSelectionMode() {
-      return selectionEnabled;
+      return interactionMode !== "off";
     },
-    setSelectionMode(enabled) {
-      selectionEnabled = !!enabled;
-      if (!selectionEnabled) {
+    setInteractionMode(mode) {
+      const next = mode === "inspect" || mode === "comment" ? mode : "off";
+      interactionMode = next;
+      if (document.documentElement) {
+        document.documentElement.style.cursor = next === "comment" ? "crosshair" : "";
+      }
+      if (next !== "comment") {
+        commentSelectedSelector = null;
+        commentSelectedEl = null;
+      }
+      if (next === "off") {
         hoverBox.style.display = "none";
         hoverLabel.style.display = "none";
+        regionBox.style.display = "none";
+        commentDrag = null;
         selectionContainer.innerHTML = "";
       } else {
         renderSelectedOutlines();
       }
-      return selectionEnabled;
+      return interactionMode;
+    },
+    setSelectionMode(enabled) {
+      return this.setInteractionMode(enabled ? "inspect" : "off");
+    },
+    setCommentSelectedSelector(selector) {
+      commentSelectedSelector =
+        typeof selector === "string" && selector.length > 0 ? selector : null;
+      if (!commentSelectedSelector) {
+        commentSelectedEl = null;
+      } else {
+        try {
+          const matched = document.querySelector(commentSelectedSelector);
+          if (matched) {
+            if (!commentSelectedEl || !commentSelectedEl.isConnected || matched !== commentSelectedEl) {
+              commentSelectedEl = matched;
+            }
+          }
+        } catch {
+          commentSelectedEl = null;
+        }
+      }
+      if (commentSelectedSelector) {
+        hoverBox.style.display = "none";
+        hoverLabel.style.display = "none";
+      }
+      renderSelectedOutlines();
+      return commentSelectedSelector;
     },
     setSelectedSelectors(selectors) {
       selectedSelectors = Array.isArray(selectors)
@@ -760,13 +1072,68 @@ export function createPreviewBridgeScript(): string {
     postToHost({ type: "select", payload: event.detail });
   });
 
+  window.addEventListener("palladio:comment-element", (event) => {
+    postToHost({ type: "comment-element", payload: event.detail });
+  });
+
+  window.addEventListener("palladio:comment-region", (event) => {
+    postToHost({ type: "comment-region", payload: event.detail });
+  });
+
   const shouldForwardHostKey = (event) => {
-    const key = (event.key || "").toLowerCase();
-    if (event.code === "Space" || event.key === "Escape") return true;
-    if (event.metaKey || event.ctrlKey) {
-      return key === "k" || key === "," || key === "z" || key === "=" || key === "+" || key === "-" || key === "0";
+    const target = event.target;
+    if (
+      target &&
+      (target.tagName === "INPUT" ||
+        target.tagName === "TEXTAREA" ||
+        target.tagName === "SELECT" ||
+        target.isContentEditable)
+    ) {
+      return event.key === "Escape";
     }
-    return key === "v" || key === "h" || key === "c";
+    const key = (event.key || "").toLowerCase();
+    const code = event.code || "";
+    if (code === "Space" || event.key === "Escape") return true;
+    if (event.metaKey || event.ctrlKey) {
+      return (
+        key === "k" ||
+        key === "," ||
+        key === "z" ||
+        key === "=" ||
+        key === "+" ||
+        key === "-" ||
+        key === "0" ||
+        code === "KeyK" ||
+        code === "Comma" ||
+        code === "KeyZ" ||
+        code === "Equal" ||
+        code === "NumpadAdd" ||
+        code === "Minus" ||
+        code === "NumpadSubtract" ||
+        code === "Digit0" ||
+        code === "Numpad0"
+      );
+    }
+    if (event.shiftKey && (code === "Digit1" || code === "Digit0" || event.key === "!" || event.key === ")")) {
+      return true;
+    }
+    return (
+      key === "v" ||
+      key === "h" ||
+      key === "i" ||
+      key === "c" ||
+      key === "=" ||
+      key === "+" ||
+      key === "-" ||
+      code === "KeyV" ||
+      code === "KeyH" ||
+      code === "KeyI" ||
+      code === "KeyC" ||
+      code === "Equal" ||
+      code === "NumpadAdd" ||
+      code === "Minus" ||
+      code === "NumpadSubtract"
+    );
   };
 
   window.addEventListener(
@@ -824,6 +1191,7 @@ export function createPreviewBridgeScript(): string {
         deltaY: event.deltaY,
         ctrlKey: event.ctrlKey,
         metaKey: event.metaKey,
+        altKey: event.altKey,
         shiftKey: event.shiftKey,
         clientX: event.clientX,
         clientY: event.clientY,
@@ -852,6 +1220,12 @@ export function createPreviewBridgeScript(): string {
     if (!msg || typeof msg !== "object" || msg.source !== "palladio-host") return;
     const inspector = window.__palladioInspector;
     switch (msg.type) {
+      case "set-interaction-mode":
+        inspector?.setInteractionMode?.(msg.mode);
+        break;
+      case "set-comment-selected-selector":
+        inspector?.setCommentSelectedSelector?.(msg.selector ?? null);
+        break;
       case "set-selection-mode":
         inspector?.setSelectionMode(!!msg.enabled);
         break;

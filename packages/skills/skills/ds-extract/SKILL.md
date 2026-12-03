@@ -11,7 +11,7 @@ Use this skill when onboarding an existing product ("10+ pages already exist in 
 ## Core Contract
 
 - **Decoupled runtime**: Never import backend APIs, auth guards, routers, or global business stores into the Palladio `Project` `Sandbox`. Strip all business side-effects and emit pure-UI `Visual Twin` components driven solely by deterministic mock props.
-- **Safe primitives only**: Never invoke raw `git` commands or write directly to `.palladio` ledgers. Use `palladio_inspect`, `palladio_edit_draft`, `palladio_run_audit`, and `palladio_propose_governance` (or human-invoked CLI steps for `DesignSystem` initialization/release).
+- **Safe primitives only**: Use native file tools (`Read`, `Write`, `Edit`, `Glob`) to read the `Production Repo` and author pure-UI files strictly inside the authorized Draft/Sandbox worktree. Never invoke raw `git` commands or write directly to `.palladio/` ledgers; use `palladio_inspect`, `palladio_run_audit`, `preview_console`, `preview_screenshot`, and `palladio_propose_governance`.
 
 ## Workflow
 

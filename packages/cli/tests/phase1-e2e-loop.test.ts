@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -261,58 +261,53 @@ describe("Ticket 08: Curated Skills, Token/Workspace Export & 10-Page B-End 1-to
         (await runCliCommand(homeDir, ["project", "upgrade", "b2b-admin-app", "0.3.0", "--json"]))
           .exitCode,
       ).toBe(0);
-      expect(
-        (
-          await runCliCommand(homeDir, [
-            "draft",
-            "create",
-            "b2b-admin-app",
-            "req-11-impl",
-            "--title",
-            "Implement Requirement 11 with Drawer",
-            "--json",
-          ])
-        ).exitCode,
-      ).toBe(0);
+      const create11Res = await runCliCommand(homeDir, [
+        "draft",
+        "create",
+        "b2b-admin-app",
+        "req-11-impl",
+        "--title",
+        "Implement Requirement 11 with Drawer",
+        "--json",
+      ]);
+      expect(create11Res.exitCode).toBe(0);
+      const create11Payload = JSON.parse(create11Res.stdout) as {
+        draft: { worktreePath: string };
+      };
+      const draft11 = create11Payload.draft;
 
-      // Agent authors Drawer component + Page 11 inside active Draft via MCP
-      await mcpClient.callTool({
-        name: "palladio_edit_draft",
-        arguments: {
-          projectId: "b2b-admin-app",
-          draftId: "req-11-impl",
-          operation: "write",
-          relativePath: "src/components/Drawer.tsx",
-          content: [
-            'import type { ReactNode } from "react";',
-            "export function Drawer({ title, children }: { title: string; width?: string; children: ReactNode }) {",
-            '  return <aside data-palladio-component="drawer" style={{ background: "var(--semantic-bg-surface)", padding: "var(--primitive-space-6)" }}><h2>{title}</h2>{children}</aside>;',
-            "}",
-          ].join("\n"),
-        },
-      });
+      // Agent authors Drawer component + Page 11 natively inside active Draft worktree
+      const drawerPath = path.join(draft11.worktreePath, "src/components/Drawer.tsx");
+      await mkdir(path.dirname(drawerPath), { recursive: true });
+      await writeFile(
+        drawerPath,
+        [
+          'import type { ReactNode } from "react";',
+          "export function Drawer({ title, children }: { title: string; width?: string; children: ReactNode }) {",
+          '  return <aside data-palladio-component="drawer" style={{ background: "var(--semantic-bg-surface)", padding: "var(--primitive-space-6)" }}><h2>{title}</h2>{children}</aside>;',
+          "}",
+        ].join("\n"),
+        "utf8",
+      );
 
-      await mcpClient.callTool({
-        name: "palladio_edit_draft",
-        arguments: {
-          projectId: "b2b-admin-app",
-          draftId: "req-11-impl",
-          operation: "write",
-          relativePath: "src/pages/CustomerDirectoryPage.tsx",
-          content: [
-            'import { Button } from "../components/Button";',
-            'import { Drawer } from "../components/Drawer";',
-            "export function CustomerDirectoryPage() {",
-            "  return (",
-            '    <main data-palladio-page="CustomerDirectoryPage" data-palladio-pattern="entity-edit-drawer" style={{ padding: "var(--primitive-space-6)", background: "var(--semantic-bg-canvas)" }}>',
-            '      <Button variant="primary">Edit Customer</Button>',
-            '      <Drawer title="Edit Customer" width="640px"><Button variant="primary">Save</Button></Drawer>',
-            "    </main>",
-            "  );",
-            "}",
-          ].join("\n"),
-        },
-      });
+      const page11Path = path.join(draft11.worktreePath, "src/pages/CustomerDirectoryPage.tsx");
+      await mkdir(path.dirname(page11Path), { recursive: true });
+      await writeFile(
+        page11Path,
+        [
+          'import { Button } from "../components/Button";',
+          'import { Drawer } from "../components/Drawer";',
+          "export function CustomerDirectoryPage() {",
+          "  return (",
+          '    <main data-palladio-page="CustomerDirectoryPage" data-palladio-pattern="entity-edit-drawer" style={{ padding: "var(--primitive-space-6)", background: "var(--semantic-bg-canvas)" }}>',
+          '      <Button variant="primary">Edit Customer</Button>',
+          '      <Drawer title="Edit Customer" width="640px"><Button variant="primary">Save</Button></Drawer>',
+          "    </main>",
+          "  );",
+          "}",
+        ].join("\n"),
+        "utf8",
+      );
 
       // Baseline Audit passes and DS Delta captures both Button & Drawer + entity-edit-drawer
       const auditRes = await mcpClient.callTool({

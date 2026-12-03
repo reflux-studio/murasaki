@@ -24,6 +24,7 @@ export interface ForwardedWheelInput {
   deltaY: number;
   ctrlKey: boolean;
   metaKey: boolean;
+  altKey?: boolean;
   clientX: number;
   clientY: number;
 }
@@ -37,7 +38,12 @@ function clampZoom(k: number): number {
 }
 
 export function usePanZoomCanvas(options: { handTool: boolean }) {
-  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const viewportNodeRef = useRef<HTMLDivElement | null>(null);
+  const [viewportEl, setViewportEl] = useState<HTMLDivElement | null>(null);
+  const viewportRef = useCallback((node: HTMLDivElement | null) => {
+    viewportNodeRef.current = node;
+    setViewportEl(node);
+  }, []);
   const [view, setView] = useState<CanvasViewTransform>({ x: 48, y: 92, k: 0.48 });
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -48,10 +54,8 @@ export function usePanZoomCanvas(options: { handTool: boolean }) {
   const [viewportSize, setViewportSize] = useState({ width: 1000, height: 700 });
 
   const dragOriginRef = useRef<{
-    startX: number;
-    startY: number;
-    viewX: number;
-    viewY: number;
+    lastX: number;
+    lastY: number;
   } | null>(null);
   const settleTimerRef = useRef<number | null>(null);
 
@@ -67,16 +71,15 @@ export function usePanZoomCanvas(options: { handTool: boolean }) {
   }, []);
 
   useEffect(() => {
-    const el = viewportRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
+    if (!viewportEl || typeof ResizeObserver === "undefined") return;
     const update = () => {
-      setViewportSize({ width: el.clientWidth, height: el.clientHeight });
+      setViewportSize({ width: viewportEl.clientWidth, height: viewportEl.clientHeight });
     };
     update();
     const ro = new ResizeObserver(update);
-    ro.observe(el);
+    ro.observe(viewportEl);
     return () => ro.disconnect();
-  }, []);
+  }, [viewportEl]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -123,7 +126,7 @@ export function usePanZoomCanvas(options: { handTool: boolean }) {
 
   const zoomAround = useCallback(
     (nextK: number, clientX: number, clientY: number) => {
-      const el = viewportRef.current;
+      const el = viewportNodeRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
       const px = clientX - rect.left;
@@ -145,7 +148,7 @@ export function usePanZoomCanvas(options: { handTool: boolean }) {
 
   const handleForwardedWheel = useCallback(
     (e: ForwardedWheelInput) => {
-      if (e.ctrlKey || e.metaKey) {
+      if (e.ctrlKey || e.metaKey || e.altKey) {
         const factor = Math.exp(-e.deltaY * 0.008);
         zoomAround(viewRef.current.k * factor, e.clientX, e.clientY);
       } else {
@@ -165,7 +168,7 @@ export function usePanZoomCanvas(options: { handTool: boolean }) {
 
   const zoomBy = useCallback(
     (factor: number) => {
-      const el = viewportRef.current;
+      const el = viewportNodeRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
       zoomAround(
@@ -179,7 +182,7 @@ export function usePanZoomCanvas(options: { handTool: boolean }) {
 
   const zoomTo = useCallback(
     (targetK: number) => {
-      const el = viewportRef.current;
+      const el = viewportNodeRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
       zoomAround(targetK, rect.left + rect.width / 2, rect.top + rect.height / 2);
@@ -188,7 +191,7 @@ export function usePanZoomCanvas(options: { handTool: boolean }) {
   );
 
   const fitBounds = useCallback((bounds: CanvasBounds | null) => {
-    const el = viewportRef.current;
+    const el = viewportNodeRef.current;
     if (!el || !bounds) return;
     const width = el.clientWidth;
     const height = el.clientHeight;
@@ -211,8 +214,7 @@ export function usePanZoomCanvas(options: { handTool: boolean }) {
 
   // Native non-passive wheel listener so pinch-zoom prevents browser zoom cleanly
   useEffect(() => {
-    const el = viewportRef.current;
-    if (!el) return;
+    if (!viewportEl) return;
     const onWheel = (e: WheelEvent) => {
       const target = e.target as HTMLElement | null;
       if (target?.closest("[data-canvas-chrome]")) {
@@ -224,13 +226,14 @@ export function usePanZoomCanvas(options: { handTool: boolean }) {
         deltaY: e.deltaY,
         ctrlKey: e.ctrlKey,
         metaKey: e.metaKey,
+        altKey: e.altKey,
         clientX: e.clientX,
         clientY: e.clientY,
       });
     };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
-  }, [handleForwardedWheel]);
+    viewportEl.addEventListener("wheel", onWheel, { passive: false });
+    return () => viewportEl.removeEventListener("wheel", onWheel);
+  }, [viewportEl, handleForwardedWheel]);
 
   const isHandActive = options.handTool || spaceHeld;
 
@@ -255,10 +258,8 @@ export function usePanZoomCanvas(options: { handTool: boolean }) {
       setPanning(true);
       setGesturing(true);
       dragOriginRef.current = {
-        startX: e.clientX,
-        startY: e.clientY,
-        viewX: viewRef.current.x,
-        viewY: viewRef.current.y,
+        lastX: e.clientX,
+        lastY: e.clientY,
       };
     },
     [isHandActive],
@@ -267,10 +268,15 @@ export function usePanZoomCanvas(options: { handTool: boolean }) {
   const onPointerMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
     const origin = dragOriginRef.current;
     if (!origin) return;
+    const dx = e.clientX - origin.lastX;
+    const dy = e.clientY - origin.lastY;
+    origin.lastX = e.clientX;
+    origin.lastY = e.clientY;
+    const cur = viewRef.current;
     const next: CanvasViewTransform = {
-      x: origin.viewX + (e.clientX - origin.startX),
-      y: origin.viewY + (e.clientY - origin.startY),
-      k: viewRef.current.k,
+      x: cur.x + dx,
+      y: cur.y + dy,
+      k: cur.k,
     };
     viewRef.current = next;
     setView(next);
@@ -283,8 +289,14 @@ export function usePanZoomCanvas(options: { handTool: boolean }) {
     markGesturing();
   }, [markGesturing]);
 
+  const getViewportRect = useCallback(
+    () => viewportNodeRef.current?.getBoundingClientRect() ?? null,
+    [],
+  );
+
   return {
     viewportRef,
+    getViewportRect,
     viewportSize,
     view,
     isHandActive,

@@ -17,8 +17,11 @@ export interface SandboxSelectedElement {
   productComponentId?: string;
   textSnippet?: string;
   bounds?: { x: number; y: number; width: number; height: number };
+  clientBounds?: { x: number; y: number; width: number; height: number };
   dataSource?: string;
   debugStack?: string;
+  computedStyles?: Record<string, string>;
+  domSnippet?: string;
   append?: boolean;
 }
 
@@ -38,6 +41,7 @@ export interface SandboxHostWheelEvent {
   deltaY: number;
   ctrlKey: boolean;
   metaKey: boolean;
+  altKey?: boolean;
   shiftKey: boolean;
   clientX: number;
   clientY: number;
@@ -68,6 +72,17 @@ export interface SandboxRendererHandle {
   scrollTo: (scrollY: number) => void;
 }
 
+export type SandboxInteractionMode = "off" | "inspect" | "comment";
+
+export interface SandboxCommentRegion {
+  xPercent: number;
+  yPercent: number;
+  widthPercent: number;
+  heightPercent: number;
+  bounds?: { x: number; y: number; width: number; height: number };
+  clientBounds?: { x: number; y: number; width: number; height: number };
+}
+
 export interface SandboxRendererProps {
   /** Preview server base URL (e.g. http://127.0.0.1:PORT). */
   serverUrl?: string;
@@ -81,11 +96,15 @@ export interface SandboxRendererProps {
   title: string;
   label?: string;
   selectionMode?: boolean;
+  interactionMode?: SandboxInteractionMode;
   selectedSelectors?: string[];
+  commentSelectedSelector?: string | null;
   interactive?: boolean;
   className?: string;
   onReady?: () => void;
   onSelectElement?: (payload: SandboxSelectedElement) => void;
+  onCommentElement?: (payload: SandboxSelectedElement) => void;
+  onCommentRegion?: (payload: SandboxCommentRegion) => void;
   onConsoleError?: (message: string) => void;
   onRenderError?: (payload: { file: string; error: string }) => void;
   onRequestAgentFix?: (payload: { file: string; error: string }) => void;
@@ -142,11 +161,15 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
       title,
       label,
       selectionMode = false,
+      interactionMode,
       selectedSelectors,
+      commentSelectedSelector,
       interactive = true,
       className,
       onReady,
       onSelectElement,
+      onCommentElement,
+      onCommentRegion,
       onConsoleError,
       onRenderError,
       onRequestAgentFix,
@@ -177,15 +200,23 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
     const modeRef = useRef<RenderMode>(mode);
     modeRef.current = mode;
 
-    const selectionModeRef = useRef(selectionMode);
-    selectionModeRef.current = selectionMode;
+    const effectiveInteractionMode: SandboxInteractionMode =
+      interactionMode ?? (selectionMode ? "inspect" : "off");
+
+    const interactionModeRef = useRef<SandboxInteractionMode>(effectiveInteractionMode);
+    interactionModeRef.current = effectiveInteractionMode;
 
     const selectedSelectorsRef = useRef<string[]>(selectedSelectors ?? []);
     selectedSelectorsRef.current = selectedSelectors ?? [];
 
+    const commentSelectedSelectorRef = useRef<string | null>(commentSelectedSelector ?? null);
+    commentSelectedSelectorRef.current = commentSelectedSelector ?? null;
+
     const callbacksRef = useRef({
       onReady,
       onSelectElement,
+      onCommentElement,
+      onCommentRegion,
       onConsoleError,
       onRenderError,
       onRequestAgentFix,
@@ -199,6 +230,8 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
     callbacksRef.current = {
       onReady,
       onSelectElement,
+      onCommentElement,
+      onCommentRegion,
       onConsoleError,
       onRenderError,
       onRequestAgentFix,
@@ -243,7 +276,11 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
     const syncRuntimeState = useCallback(() => {
       postToFrame({ type: "set-props", props: livePropsRef.current });
       postToFrame({ type: "set-mode", mode: modeRef.current });
-      postToFrame({ type: "set-selection-mode", enabled: selectionModeRef.current });
+      postToFrame({ type: "set-interaction-mode", mode: interactionModeRef.current });
+      postToFrame({
+        type: "set-comment-selected-selector",
+        selector: commentSelectedSelectorRef.current,
+      });
       postToFrame({ type: "set-selected-selectors", selectors: selectedSelectorsRef.current });
     }, [postToFrame]);
 
@@ -364,8 +401,15 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
     }, [mode, postToFrame]);
 
     useEffect(() => {
-      postToFrame({ type: "set-selection-mode", enabled: selectionMode });
-    }, [selectionMode, postToFrame]);
+      postToFrame({ type: "set-interaction-mode", mode: effectiveInteractionMode });
+    }, [effectiveInteractionMode, postToFrame]);
+
+    useEffect(() => {
+      postToFrame({
+        type: "set-comment-selected-selector",
+        selector: commentSelectedSelector ?? null,
+      });
+    }, [commentSelectedSelector, postToFrame]);
 
     const selectorsKey = JSON.stringify(selectedSelectors ?? []);
     useEffect(() => {
@@ -402,7 +446,74 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
           }
           case "select": {
             if (data.payload && typeof data.payload === "object") {
-              callbacksRef.current.onSelectElement?.(data.payload as SandboxSelectedElement);
+              const rawPayload = data.payload as SandboxSelectedElement;
+              const iframeEl = iframeRef.current;
+              const iframeRect = iframeEl?.getBoundingClientRect();
+              let clientBounds: { x: number; y: number; width: number; height: number } | undefined;
+              if (iframeEl && iframeRect && rawPayload.bounds) {
+                const logicalW = iframeEl.clientWidth || iframeRect.width || 1;
+                const logicalH = iframeEl.clientHeight || iframeRect.height || 1;
+                const scaleX = iframeRect.width / logicalW;
+                const scaleY = iframeRect.height / logicalH;
+                clientBounds = {
+                  x: iframeRect.left + rawPayload.bounds.x * scaleX,
+                  y: iframeRect.top + rawPayload.bounds.y * scaleY,
+                  width: rawPayload.bounds.width * scaleX,
+                  height: rawPayload.bounds.height * scaleY,
+                };
+              }
+              callbacksRef.current.onSelectElement?.({
+                ...rawPayload,
+                ...(clientBounds ? { clientBounds } : {}),
+              });
+            }
+            break;
+          }
+          case "comment-element": {
+            const rawPayload = data.payload as SandboxSelectedElement | undefined;
+            if (rawPayload && typeof rawPayload.selector === "string") {
+              const iframeRect = iframeRef.current?.getBoundingClientRect();
+              const logicalW = iframeRef.current?.offsetWidth || 0;
+              const logicalH = iframeRef.current?.offsetHeight || 0;
+              let clientBounds: SandboxSelectedElement["clientBounds"];
+              if (iframeRect && logicalW > 0 && logicalH > 0 && rawPayload.bounds) {
+                const scaleX = iframeRect.width / logicalW;
+                const scaleY = iframeRect.height / logicalH;
+                clientBounds = {
+                  x: iframeRect.left + rawPayload.bounds.x * scaleX,
+                  y: iframeRect.top + rawPayload.bounds.y * scaleY,
+                  width: rawPayload.bounds.width * scaleX,
+                  height: rawPayload.bounds.height * scaleY,
+                };
+              }
+              callbacksRef.current.onCommentElement?.({
+                ...rawPayload,
+                ...(clientBounds ? { clientBounds } : {}),
+              });
+            }
+            break;
+          }
+          case "comment-region": {
+            const rawPayload = data.payload as SandboxCommentRegion | undefined;
+            if (rawPayload && typeof rawPayload.xPercent === "number") {
+              const iframeRect = iframeRef.current?.getBoundingClientRect();
+              const logicalW = iframeRef.current?.offsetWidth || 0;
+              const logicalH = iframeRef.current?.offsetHeight || 0;
+              let clientBounds: SandboxCommentRegion["clientBounds"];
+              if (iframeRect && logicalW > 0 && logicalH > 0 && rawPayload.bounds) {
+                const scaleX = iframeRect.width / logicalW;
+                const scaleY = iframeRect.height / logicalH;
+                clientBounds = {
+                  x: iframeRect.left + rawPayload.bounds.x * scaleX,
+                  y: iframeRect.top + rawPayload.bounds.y * scaleY,
+                  width: rawPayload.bounds.width * scaleX,
+                  height: rawPayload.bounds.height * scaleY,
+                };
+              }
+              callbacksRef.current.onCommentRegion?.({
+                ...rawPayload,
+                ...(clientBounds ? { clientBounds } : {}),
+              });
             }
             break;
           }
@@ -509,14 +620,29 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
             break;
           }
           case "host-wheel": {
+            const localX = typeof data.clientX === "number" ? data.clientX : 0;
+            const localY = typeof data.clientY === "number" ? data.clientY : 0;
+            const iframeEl = iframeRef.current;
+            const iframeRect = iframeEl?.getBoundingClientRect();
+            const logicalW = iframeEl?.offsetWidth || 0;
+            const logicalH = iframeEl?.offsetHeight || 0;
+            const mappedX =
+              iframeRect && logicalW > 0
+                ? iframeRect.left + localX * (iframeRect.width / logicalW)
+                : localX;
+            const mappedY =
+              iframeRect && logicalH > 0
+                ? iframeRect.top + localY * (iframeRect.height / logicalH)
+                : localY;
             callbacksRef.current.onHostWheel?.({
               deltaX: typeof data.deltaX === "number" ? data.deltaX : 0,
               deltaY: typeof data.deltaY === "number" ? data.deltaY : 0,
               ctrlKey: Boolean(data.ctrlKey),
               metaKey: Boolean(data.metaKey),
+              altKey: Boolean(data.altKey),
               shiftKey: Boolean(data.shiftKey),
-              clientX: typeof data.clientX === "number" ? data.clientX : 0,
-              clientY: typeof data.clientY === "number" ? data.clientY : 0,
+              clientX: mappedX,
+              clientY: mappedY,
             });
             break;
           }

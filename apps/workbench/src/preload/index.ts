@@ -1,5 +1,9 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { AcpSessionEvent, PalladioDesktopApi } from "../shared/ipc-types.js";
+import type {
+  AcpSessionEvent,
+  CommentsChangedEvent,
+  PalladioDesktopApi,
+} from "../shared/ipc-types.js";
 
 const palladioApi: PalladioDesktopApi = {
   ds: {
@@ -62,19 +66,33 @@ const palladioApi: PalladioDesktopApi = {
     getInspectorOverlayScript: (selectionEnabled) =>
       ipcRenderer.invoke("palladio:canvas:getOverlayScript", selectionEnabled),
     resolveElement: (input) => ipcRenderer.invoke("palladio:canvas:resolveElement", input),
+    captureCrop: (input) => ipcRenderer.invoke("palladio:canvas:captureCrop", input),
   },
   comments: {
     list: (projectId, draftId) => ipcRenderer.invoke("palladio:comments:list", projectId, draftId),
     create: (projectId, draftId, input) =>
       ipcRenderer.invoke("palladio:comments:create", projectId, draftId, input),
+    reply: (projectId, draftId, commentId, input) =>
+      ipcRenderer.invoke("palladio:comments:reply", projectId, draftId, commentId, input),
     update: (projectId, draftId, commentId, input) =>
       ipcRenderer.invoke("palladio:comments:update", projectId, draftId, commentId, input),
+    updateStatus: (projectId, draftId, commentId, status) =>
+      ipcRenderer.invoke("palladio:comments:updateStatus", projectId, draftId, commentId, status),
     resolve: (projectId, draftId, commentId) =>
       ipcRenderer.invoke("palladio:comments:resolve", projectId, draftId, commentId),
     reopen: (projectId, draftId, commentId) =>
       ipcRenderer.invoke("palladio:comments:reopen", projectId, draftId, commentId),
     remove: (projectId, draftId, commentId) =>
       ipcRenderer.invoke("palladio:comments:remove", projectId, draftId, commentId),
+    onChanged: (listener) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: CommentsChangedEvent) => {
+        listener(payload);
+      };
+      ipcRenderer.on("palladio:comments-changed", wrapped);
+      return () => {
+        ipcRenderer.removeListener("palladio:comments-changed", wrapped);
+      };
+    },
   },
   variations: {
     list: (projectId, draftId) =>
@@ -108,8 +126,19 @@ const palladioApi: PalladioDesktopApi = {
   },
   acp: {
     discoverAdapters: () => ipcRenderer.invoke("palladio:acp:discoverAdapters"),
+    probeAdapters: (options) => ipcRenderer.invoke("palladio:acp:probeAdapters", options),
+    updateProviderOverride: (adapterId, patch) =>
+      ipcRenderer.invoke("palladio:acp:updateProviderOverride", adapterId, patch),
     registerAdapter: (spec) => ipcRenderer.invoke("palladio:acp:registerAdapter", spec),
     removeAdapter: (id) => ipcRenderer.invoke("palladio:acp:removeAdapter", id),
+    loadSession: (projectId, draftId) =>
+      ipcRenderer.invoke("palladio:acp:loadSession", projectId, draftId),
+    listThreads: (projectId, draftId) =>
+      ipcRenderer.invoke("palladio:acp:listThreads", projectId, draftId),
+    createThread: (input) => ipcRenderer.invoke("palladio:acp:createThread", input),
+    switchThread: (input) => ipcRenderer.invoke("palladio:acp:switchThread", input),
+    deleteThread: (input) => ipcRenderer.invoke("palladio:acp:deleteThread", input),
+    selectPreference: (input) => ipcRenderer.invoke("palladio:acp:selectPreference", input),
     ensureSession: (input) => ipcRenderer.invoke("palladio:acp:ensureSession", input),
     syncSkills: (input) => ipcRenderer.invoke("palladio:acp:syncSkills", input),
     getSession: (projectId, draftId) =>
@@ -118,10 +147,16 @@ const palladioApi: PalladioDesktopApi = {
       ipcRenderer.invoke("palladio:acp:setConfigOption", projectId, draftId, configId, value),
     sendPrompt: (userText, context) =>
       ipcRenderer.invoke("palladio:acp:sendPrompt", userText, context),
+    removeQueuedPrompt: (projectId, draftId, queueId) =>
+      ipcRenderer.invoke("palladio:acp:removeQueuedPrompt", projectId, draftId, queueId),
+    promoteQueuedPrompt: (projectId, draftId, queueId) =>
+      ipcRenderer.invoke("palladio:acp:promoteQueuedPrompt", projectId, draftId, queueId),
     resolvePermission: (projectId, draftId, requestId, decision) =>
       ipcRenderer.invoke("palladio:acp:resolvePermission", projectId, draftId, requestId, decision),
     cancelTurn: (projectId, draftId) =>
       ipcRenderer.invoke("palladio:acp:cancelTurn", projectId, draftId),
+    rollbackToMessage: (projectId, draftId, messageId) =>
+      ipcRenderer.invoke("palladio:acp:rollbackToMessage", projectId, draftId, messageId),
     disposeSession: (projectId, draftId) =>
       ipcRenderer.invoke("palladio:acp:disposeSession", projectId, draftId),
     onEvent: (listener) => {

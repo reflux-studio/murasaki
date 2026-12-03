@@ -4,12 +4,16 @@ import type {
   AcpContextPayload,
   AcpDraftSessionSnapshot,
   AcpSessionEvent,
+  AcpThreadSummary,
   AgentAdapterSpec,
+  AgentProviderOverride,
   AuditReport,
   CanvasDocument,
   CaptureRouteResult,
+  CommentAnchor,
   CreateDraftInput,
   DesignComment,
+  DesignCommentStatus,
   DesignSystemSummary,
   DiscoveredAgentAdapter,
   DiscoveredModule,
@@ -44,8 +48,8 @@ import type {
 export type WorkbenchTab = "home" | "canvas" | "design-system" | "review";
 export type WorkspaceMode = "home" | "project" | "design-system";
 export type CanvasViewport = "desktop" | "narrow" | "fit";
-export type CanvasTool = "select" | "hand" | "comment";
-export type RightDrawerMode = null | "inspector" | "delta";
+export type CanvasTool = "hand" | "inspect" | "comment";
+export type RightDrawerMode = null | "comments" | "delta";
 
 export interface SelectedCanvasElement extends SelectedElementAnchor {
   frameId?: string;
@@ -59,9 +63,19 @@ const DEFAULT_CLIENT_SETTINGS: WorkbenchSettings = {
   theme: "system",
   defaultViewport: "desktop",
   autoReleaseInitialDs: true,
-  defaultAdapterId: "claude-code",
-  defaultSkillIds: ["design-page"],
+  defaultExpandWorkSteps: false,
+  sendShortcut: "enter",
+  defaultAdapterId: "codex",
+  defaultSkillIds: [
+    "ds-extract",
+    "ds-author",
+    "design-page",
+    "design-audit",
+    "design-promote",
+    "design-handoff",
+  ],
   customAdapters: [],
+  providerOverrides: {},
 };
 
 // Module-level deduplication maps to keep background auto-start & auto-connect idempotent
@@ -84,6 +98,7 @@ interface WorkbenchState {
   serverBusy: boolean;
   serverError: string | null;
   acpConnecting: boolean;
+  connectingAdapterId: string | null;
   acpError: string | null;
   auditBusy: boolean;
   errorMessage: string | null;
@@ -93,6 +108,7 @@ interface WorkbenchState {
   sidebarOpen: boolean;
   rightDrawer: RightDrawerMode;
   settingsOpen: boolean;
+  settingsSection: "general" | "agents" | "skills" | "runtime";
   commandPaletteOpen: boolean;
 
   designSystems: DesignSystemSummary[];
@@ -129,14 +145,20 @@ interface WorkbenchState {
   selectedElements: SelectedCanvasElement[];
 
   comments: DesignComment[];
+  checkedCommentIds: string[];
+  activeCommentId: string | null;
   variations: VariationSetRecord[];
   auditReport: AuditReport | null;
   reviewRefs: ReviewRefOption[];
   reviewSession: ReviewSessionInfo | null;
 
   adapters: DiscoveredAgentAdapter[];
+  probingAdapters: boolean;
   selectedAdapterId: string;
+  selectedModelByAdapter: Record<string, string>;
+  selectedEffortByAdapter: Record<string, string>;
   acpSessions: Record<string, AcpDraftSessionSnapshot>;
+  acpThreads: Record<string, AcpThreadSummary[]>;
   skills: PalladioSkillEntry[];
   activeSkillIds: PalladioSkillId[];
 
@@ -147,7 +169,8 @@ interface WorkbenchState {
   setActiveTab: (tab: WorkbenchTab) => void;
   setSidebarOpen: (open: boolean) => void;
   setRightDrawer: (mode: RightDrawerMode) => void;
-  setSettingsOpen: (open: boolean) => void;
+  setSettingsOpen: (open: boolean, section?: "general" | "agents" | "skills" | "runtime") => void;
+  setSettingsSection: (section: "general" | "agents" | "skills" | "runtime") => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setCanvasTool: (tool: CanvasTool) => void;
   setActiveCanvasPageId: (pageId: string | null) => void;
@@ -206,15 +229,33 @@ interface WorkbenchState {
     productComponentId?: string;
     textSnippet?: string;
     bounds?: { x: number; y: number; width: number; height: number };
+    clientBounds?: { x: number; y: number; width: number; height: number };
     dataSource?: string;
     debugStack?: string;
+    computedStyles?: Record<string, string>;
+    domSnippet?: string;
   }) => Promise<SelectedCanvasElement>;
 
-  addComment: (
-    body: string,
-    attachments?: Array<{ label: string; dataUrl: string; mimeType?: string }>,
+  refreshComments: (projectId?: string, draftId?: string) => Promise<void>;
+  setActiveCommentId: (commentId: string | null) => void;
+  toggleCommentChecked: (commentId: string) => void;
+  setCheckedCommentIds: (commentIds: string[]) => void;
+  clearCheckedComments: () => void;
+  addComment: (input: {
+    anchor: CommentAnchor;
+    body: string;
+    attachments?: Array<{ label: string; dataUrl?: string; path?: string; mimeType?: string }>;
+    autoCheck?: boolean;
+  }) => Promise<DesignComment | undefined>;
+  replyComment: (
+    commentId: string,
+    input: {
+      body: string;
+      attachments?: Array<{ label: string; dataUrl?: string; path?: string; mimeType?: string }>;
+    },
   ) => Promise<void>;
   editComment: (commentId: string, body: string) => Promise<void>;
+  setCommentStatus: (commentId: string, status: DesignCommentStatus) => Promise<void>;
   toggleCommentStatus: (comment: DesignComment) => Promise<void>;
   deleteComment: (commentId: string) => Promise<void>;
 
@@ -233,18 +274,31 @@ interface WorkbenchState {
   ) => Promise<void>;
 
   discoverAdapters: () => Promise<void>;
+  probeAdapters: (options?: { force?: boolean; adapterIds?: string[] }) => Promise<void>;
+  updateProviderOverride: (
+    adapterId: string,
+    patch: Partial<AgentProviderOverride>,
+  ) => Promise<void>;
   registerCustomAdapter: (spec: AgentAdapterSpec) => Promise<void>;
   removeCustomAdapter: (id: string) => Promise<void>;
   updateSettings: (patch: Partial<WorkbenchSettings>) => Promise<void>;
   cleanupOrphanServers: () => Promise<void>;
   ensureAcpSession: (options?: { adapterId?: string; silent?: boolean }) => Promise<boolean>;
+  refreshAcpThreads: (projectId?: string, draftId?: string) => Promise<void>;
+  createAcpThread: (title?: string) => Promise<void>;
+  switchAcpThread: (threadId: string) => Promise<void>;
+  deleteAcpThread: (threadId: string) => Promise<void>;
   setAcpConfigOption: (configId: string, value: string | boolean) => Promise<void>;
   sendAcpPrompt: (userText: string) => Promise<void>;
+  removeQueuedPrompt: (queueId: string) => Promise<void>;
+  promoteQueuedPrompt: (queueId: string) => Promise<void>;
   resolveAcpPermission: (
     requestId: string,
     decision: { optionId?: string; cancelled?: boolean },
   ) => Promise<void>;
   cancelAcpTurn: () => Promise<void>;
+  rollbackAcpToMessage: (messageId: string) => Promise<string>;
+  retryAcpTurn: (userMessageId: string) => Promise<void>;
   handleAcpEvent: (event: AcpSessionEvent) => void;
 }
 
@@ -265,6 +319,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   serverBusy: false,
   serverError: null,
   acpConnecting: false,
+  connectingAdapterId: null,
   acpError: null,
   auditBusy: false,
   errorMessage: null,
@@ -274,6 +329,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   sidebarOpen: true,
   rightDrawer: null,
   settingsOpen: false,
+  settingsSection: "general",
   commandPaletteOpen: false,
 
   designSystems: [],
@@ -297,7 +353,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   discoveredModules: [],
   activeCanvasPageId: null,
   selectedFrameId: null,
-  canvasTool: "select",
+  canvasTool: "hand",
 
   servers: [],
   presentationFlows: [],
@@ -305,19 +361,25 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   viewport: "desktop",
   activeRoute: "/",
-  selectionMode: true,
+  selectionMode: false,
   selectedElement: null,
   selectedElements: [],
 
   comments: [],
+  checkedCommentIds: [],
+  activeCommentId: null,
   variations: [],
   auditReport: null,
   reviewRefs: [],
   reviewSession: null,
 
   adapters: [],
-  selectedAdapterId: "claude-code",
+  probingAdapters: false,
+  selectedAdapterId: "codex",
+  selectedModelByAdapter: {},
+  selectedEffortByAdapter: {},
   acpSessions: {},
+  acpThreads: {},
   skills: [],
   activeSkillIds: ["design-page"],
 
@@ -328,16 +390,22 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   setActiveTab: (activeTab) =>
     set((state) => ({
       activeTab,
+      settingsOpen: false,
       workspaceMode: activeTab === "home" ? "home" : state.workspaceMode,
     })),
   setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
   setRightDrawer: (rightDrawer) => set({ rightDrawer }),
-  setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
+  setSettingsOpen: (settingsOpen, section) =>
+    set((state) => ({
+      settingsOpen,
+      settingsSection: section ?? state.settingsSection,
+    })),
+  setSettingsSection: (settingsSection) => set({ settingsSection }),
   setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
   setCanvasTool: (canvasTool) =>
     set({
       canvasTool,
-      selectionMode: canvasTool === "select" || canvasTool === "comment",
+      selectionMode: canvasTool === "inspect",
     }),
   setActiveCanvasPageId: (activeCanvasPageId) =>
     set({
@@ -345,12 +413,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       selectedFrameId: null,
       selectedElement: null,
       selectedElements: [],
+      activeCommentId: null,
     }),
   setSelectedFrameId: (selectedFrameId) => set({ selectedFrameId }),
   setViewport: (viewport) => set({ viewport }),
   setActiveRoute: (activeRoute) => set({ activeRoute }),
   setSelectionMode: (selectionMode) =>
-    set({ selectionMode, canvasTool: selectionMode ? "select" : "hand" }),
+    set({ selectionMode, canvasTool: selectionMode ? "inspect" : "hand" }),
   setSelectedElement: (anchor) =>
     set({
       selectedElement: anchor,
@@ -387,10 +456,39 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   clearSelectedElements: () => set({ selectedElement: null, selectedElements: [] }),
   setSelectedAdapterId: (selectedAdapterId) => set({ selectedAdapterId, acpError: null }),
   switchAcpAdapter: async (adapterId) => {
-    set({ selectedAdapterId: adapterId, acpError: null });
-    const { selectedProjectId, activeDraftId } = get();
+    const { selectedProjectId, activeDraftId, acpConnecting, acpSessions } = get();
+    const draftKey = getDraftKey(selectedProjectId, activeDraftId);
+    if (acpConnecting || (draftKey && acpSessions[draftKey]?.isRunning)) {
+      return;
+    }
+    const adapter = get().adapters.find((a) => a.id === adapterId);
+    const model = get().selectedModelByAdapter[adapterId] ?? adapter?.defaultModel;
+    const effort = get().selectedEffortByAdapter[adapterId] ?? adapter?.defaultEffort;
+    set((state) => ({
+      selectedAdapterId: adapterId,
+      acpError: null,
+      selectedModelByAdapter: model
+        ? { ...state.selectedModelByAdapter, [adapterId]: model }
+        : state.selectedModelByAdapter,
+      selectedEffortByAdapter: effort
+        ? { ...state.selectedEffortByAdapter, [adapterId]: effort }
+        : state.selectedEffortByAdapter,
+    }));
     if (selectedProjectId && activeDraftId) {
-      await get().ensureAcpSession({ adapterId, silent: true });
+      const snapshot = await window.palladio.acp
+        .selectPreference({
+          projectId: selectedProjectId,
+          draftId: activeDraftId,
+          adapterId,
+          model,
+          effort,
+        })
+        .catch(() => null);
+      if (snapshot) {
+        set((state) => ({
+          acpSessions: { ...state.acpSessions, [snapshot.draftKey]: snapshot },
+        }));
+      }
     }
   },
   toggleSkill: (skillId) => {
@@ -416,6 +514,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set({
       workspaceMode: "project",
       activeTab: "canvas",
+      settingsOpen: false,
       selectedProjectId: projectId,
       ...(draftId !== undefined ? { activeDraftId: draftId } : {}),
       canvasDoc: null,
@@ -428,6 +527,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       selectedFrameId: null,
       selectedElement: null,
       selectedElements: [],
+      checkedCommentIds: [],
+      activeCommentId: null,
+      canvasTool: "hand",
+      selectionMode: false,
       rightDrawer: null,
       errorMessage: null,
     });
@@ -443,6 +546,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set({
       workspaceMode: "design-system",
       activeTab: "design-system",
+      settingsOpen: false,
       selectedDsId: dsId,
       selectedDsVersion: undefined,
       dsInspection: null,
@@ -513,20 +617,27 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       applyThemePreference(settings.theme);
 
       const preferredAdapter = adapters.find(
-        (a) => a.id === settings.defaultAdapterId && a.available,
+        (a) => a.id === settings.defaultAdapterId && a.enabled && a.available,
       );
       const bestReadyAdapter =
-        preferredAdapter &&
-        (preferredAdapter.localAuthDetected || preferredAdapter.resolutionMode === "binary")
-          ? preferredAdapter
-          : (adapters.find(
-              (a) => a.available && (a.localAuthDetected || a.resolutionMode === "binary"),
-            ) ??
-            preferredAdapter ??
-            adapters.find((a) => a.available) ??
-            adapters.find((a) => a.id === settings.defaultAdapterId) ??
-            adapters[0]);
-      const firstAvailable = bestReadyAdapter?.id ?? "claude-code";
+        preferredAdapter ??
+        adapters.find((a) => a.enabled && a.available) ??
+        adapters.find((a) => a.enabled) ??
+        adapters.find((a) => a.available) ??
+        adapters.find((a) => a.id === settings.defaultAdapterId) ??
+        adapters[0];
+      const firstAvailable = bestReadyAdapter?.id ?? "codex";
+
+      const initialModels: Record<string, string> = {};
+      const initialEfforts: Record<string, string> = {};
+      for (const adapter of adapters) {
+        if (adapter.defaultModel) {
+          initialModels[adapter.id] = adapter.defaultModel;
+        }
+        if (adapter.defaultEffort) {
+          initialEfforts[adapter.id] = adapter.defaultEffort;
+        }
+      }
 
       set({
         initialized: true,
@@ -535,12 +646,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         servers,
         adapters,
         selectedAdapterId: wasInitialized ? get().selectedAdapterId : firstAvailable,
+        selectedModelByAdapter: wasInitialized ? get().selectedModelByAdapter : initialModels,
+        selectedEffortByAdapter: wasInitialized ? get().selectedEffortByAdapter : initialEfforts,
         skills,
         systemInfo,
         settings,
         viewport: wasInitialized ? get().viewport : settings.defaultViewport,
         activeSkillIds: wasInitialized ? get().activeSkillIds : settings.defaultSkillIds,
       });
+
+      if (!wasInitialized) {
+        void get().probeAdapters();
+      }
     } catch (error) {
       set({ errorMessage: toErrMessage(error) });
     } finally {
@@ -627,22 +744,64 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const { selectedProjectId, activeDraftId } = get();
     await Promise.all([get().loadCanvas(), get().refreshProjectResolvedDs()]);
     if (!selectedProjectId || !activeDraftId) {
-      set({ comments: [], variations: [] });
+      set({ comments: [], checkedCommentIds: [], activeCommentId: null, variations: [] });
       return;
     }
     try {
-      const [comments, variations, acpSession] = await Promise.all([
+      const [comments, variations, acpSession, threadList] = await Promise.all([
         window.palladio.comments.list(selectedProjectId, activeDraftId),
         window.palladio.variations.list(selectedProjectId, activeDraftId),
-        window.palladio.acp.getSession(selectedProjectId, activeDraftId),
+        window.palladio.acp.loadSession(selectedProjectId, activeDraftId),
+        typeof window.palladio.acp.listThreads === "function"
+          ? window.palladio.acp.listThreads(selectedProjectId, activeDraftId).catch(() => [])
+          : Promise.resolve([]),
       ]);
       const key = getDraftKey(selectedProjectId, activeDraftId);
-      set((state) => ({
-        comments,
-        variations,
-        acpSessions:
-          key && acpSession ? { ...state.acpSessions, [key]: acpSession } : state.acpSessions,
-      }));
+      set((state) => {
+        const persistedAdapterEnabled =
+          acpSession && state.adapters.some((a) => a.id === acpSession.adapterId && a.enabled);
+        const nextAdapterId =
+          persistedAdapterEnabled && acpSession ? acpSession.adapterId : state.selectedAdapterId;
+        const activeIds = new Set(comments.filter((c) => c.status !== "closed").map((c) => c.id));
+        const prunedChecked = state.checkedCommentIds.filter((id) => activeIds.has(id));
+        const nextActiveComment =
+          state.activeCommentId && comments.some((c) => c.id === state.activeCommentId)
+            ? state.activeCommentId
+            : null;
+        const nextSessions = { ...state.acpSessions };
+        if (key) {
+          if (acpSession) {
+            nextSessions[key] = acpSession;
+          } else {
+            delete nextSessions[key];
+          }
+        }
+        return {
+          comments,
+          checkedCommentIds: prunedChecked,
+          activeCommentId: nextActiveComment,
+          variations,
+          selectedAdapterId: nextAdapterId,
+          ...(acpSession?.activeModel
+            ? {
+                selectedModelByAdapter: {
+                  ...state.selectedModelByAdapter,
+                  [acpSession.adapterId]: acpSession.activeModel,
+                },
+              }
+            : {}),
+          ...(acpSession?.activeEffort
+            ? {
+                selectedEffortByAdapter: {
+                  ...state.selectedEffortByAdapter,
+                  [acpSession.adapterId]: acpSession.activeEffort,
+                },
+              }
+            : {}),
+          acpSessions: nextSessions,
+          acpThreads: key ? { ...state.acpThreads, [key]: threadList } : state.acpThreads,
+        };
+      });
     } catch (error) {
       set({ errorMessage: toErrMessage(error) });
     }
@@ -970,45 +1129,121 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!selectedProjectId) {
       throw new Error(tCurrent("store.selectProjectFirst"));
     }
-    const { frameId, append, ...resolveInput } = payload;
+    const { frameId, append, clientBounds, computedStyles, domSnippet, ...resolveInput } = payload;
+    let cropImagePath: string | undefined;
+    if (
+      activeDraftId &&
+      clientBounds &&
+      clientBounds.width >= 4 &&
+      clientBounds.height >= 4 &&
+      typeof window.palladio.canvas.captureCrop === "function"
+    ) {
+      const cropped = await window.palladio.canvas
+        .captureCrop({
+          projectId: selectedProjectId,
+          draftId: activeDraftId,
+          label: resolveInput.componentName ?? resolveInput.tagName ?? "element",
+          rect: {
+            x: Math.max(0, Math.floor(clientBounds.x - 24)),
+            y: Math.max(0, Math.floor(clientBounds.y - 24)),
+            width: Math.ceil(clientBounds.width + 48),
+            height: Math.ceil(clientBounds.height + 48),
+          },
+        })
+        .catch(() => null);
+      cropImagePath = cropped?.path;
+    }
     const resolved = await window.palladio.canvas.resolveElement({
       projectId: selectedProjectId,
       draftId: activeDraftId ?? undefined,
       ...resolveInput,
+      computedStyles,
+      domSnippet,
+      cropImagePath,
     });
     const enriched: SelectedCanvasElement = { ...resolved, frameId };
     get().toggleOrSelectElement(enriched, Boolean(append));
     return enriched;
   },
 
-  addComment: async (body, attachments) => {
-    const { selectedProjectId, activeDraftId, selectedElement, activeRoute } = get();
-    if (!selectedProjectId || !activeDraftId) {
-      set({ errorMessage: tCurrent("store.selectDraftForComment") });
-      return;
-    }
-    if (!selectedElement) {
-      set({ errorMessage: tCurrent("store.selectElementForComment") });
+  refreshComments: async (projectIdOverride, draftIdOverride) => {
+    const selectedProjectId = projectIdOverride ?? get().selectedProjectId;
+    const activeDraftId = draftIdOverride ?? get().activeDraftId;
+    if (!selectedProjectId || !activeDraftId) return;
+    if (selectedProjectId !== get().selectedProjectId || activeDraftId !== get().activeDraftId) {
       return;
     }
     try {
-      await window.palladio.comments.create(selectedProjectId, activeDraftId, {
+      const comments = await window.palladio.comments.list(selectedProjectId, activeDraftId);
+      const activeIds = new Set(comments.filter((c) => c.status !== "closed").map((c) => c.id));
+      set((state) => ({
+        comments,
+        checkedCommentIds: state.checkedCommentIds.filter((id) => activeIds.has(id)),
+        activeCommentId:
+          state.activeCommentId && comments.some((c) => c.id === state.activeCommentId)
+            ? state.activeCommentId
+            : null,
+      }));
+    } catch {
+      // Ignore transient refresh failure
+    }
+  },
+
+  setActiveCommentId: (activeCommentId) => set({ activeCommentId }),
+
+  toggleCommentChecked: (commentId) =>
+    set((state) => {
+      const target = state.comments.find((c) => c.id === commentId);
+      if (!target || target.status === "closed") return state;
+      const exists = state.checkedCommentIds.includes(commentId);
+      return {
+        checkedCommentIds: exists
+          ? state.checkedCommentIds.filter((id) => id !== commentId)
+          : [...state.checkedCommentIds, commentId],
+      };
+    }),
+
+  setCheckedCommentIds: (checkedCommentIds) => set({ checkedCommentIds }),
+  clearCheckedComments: () => set({ checkedCommentIds: [] }),
+
+  addComment: async (input) => {
+    const { selectedProjectId, activeDraftId, activeRoute } = get();
+    if (!selectedProjectId || !activeDraftId) {
+      set({ errorMessage: tCurrent("store.selectDraftForComment") });
+      return undefined;
+    }
+    try {
+      const created = await window.palladio.comments.create(selectedProjectId, activeDraftId, {
         route: activeRoute,
-        anchor: {
-          selector: selectedElement.selector,
-          tagName: selectedElement.tagName,
-          componentName: selectedElement.componentName,
-          productComponentId: selectedElement.productComponentId,
-          sourceFile: selectedElement.sourceFile,
-          sourceLine: selectedElement.sourceLine,
-          sourceColumn: selectedElement.sourceColumn,
-          textSnippet: selectedElement.textSnippet,
-          bounds: selectedElement.bounds,
-        },
-        body,
-        attachments,
+        anchor: input.anchor,
+        body: input.body,
+        attachments: input.attachments,
       });
-      await get().refreshDraftScopedAssets();
+      await get().refreshComments(selectedProjectId, activeDraftId);
+      set((state) => ({
+        activeCommentId: created.id,
+        checkedCommentIds: input.autoCheck
+          ? Array.from(new Set([...state.checkedCommentIds, created.id]))
+          : state.checkedCommentIds,
+      }));
+      return created;
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+      return undefined;
+    }
+  },
+
+  replyComment: async (commentId, input) => {
+    const { selectedProjectId, activeDraftId } = get();
+    if (!selectedProjectId || !activeDraftId) return;
+    try {
+      await window.palladio.comments.reply(selectedProjectId, activeDraftId, commentId, {
+        authorRole: "human",
+        body: input.body,
+        attachments: input.attachments,
+        nextStatus: "open",
+      });
+      await get().refreshComments(selectedProjectId, activeDraftId);
     } catch (error) {
       set({ errorMessage: toErrMessage(error) });
     }
@@ -1018,25 +1253,37 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const { selectedProjectId, activeDraftId } = get();
     if (!selectedProjectId || !activeDraftId) return;
     await window.palladio.comments.update(selectedProjectId, activeDraftId, commentId, { body });
-    await get().refreshDraftScopedAssets();
+    await get().refreshComments(selectedProjectId, activeDraftId);
+  },
+
+  setCommentStatus: async (commentId, status) => {
+    const { selectedProjectId, activeDraftId } = get();
+    if (!selectedProjectId || !activeDraftId) return;
+    await window.palladio.comments.updateStatus(
+      selectedProjectId,
+      activeDraftId,
+      commentId,
+      status,
+    );
+    await get().refreshComments(selectedProjectId, activeDraftId);
   },
 
   toggleCommentStatus: async (comment) => {
     const { selectedProjectId, activeDraftId } = get();
     if (!selectedProjectId || !activeDraftId) return;
-    if (comment.status === "open") {
-      await window.palladio.comments.resolve(selectedProjectId, activeDraftId, comment.id);
-    } else {
+    if (comment.status === "closed") {
       await window.palladio.comments.reopen(selectedProjectId, activeDraftId, comment.id);
+    } else {
+      await window.palladio.comments.resolve(selectedProjectId, activeDraftId, comment.id);
     }
-    await get().refreshDraftScopedAssets();
+    await get().refreshComments(selectedProjectId, activeDraftId);
   },
 
   deleteComment: async (commentId) => {
     const { selectedProjectId, activeDraftId } = get();
     if (!selectedProjectId || !activeDraftId) return;
     await window.palladio.comments.remove(selectedProjectId, activeDraftId, commentId);
-    await get().refreshDraftScopedAssets();
+    await get().refreshComments(selectedProjectId, activeDraftId);
   },
 
   activateVariation: async (setId, variantId) => {
@@ -1215,6 +1462,75 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set({ adapters });
   },
 
+  probeAdapters: async (options) => {
+    set({ probingAdapters: true });
+    try {
+      const adapters = await window.palladio.acp.probeAdapters(options);
+      set((state) => {
+        const nextModels = { ...state.selectedModelByAdapter };
+        const nextEfforts = { ...state.selectedEffortByAdapter };
+        for (const adapter of adapters) {
+          if (adapter.defaultModel && !nextModels[adapter.id]) {
+            nextModels[adapter.id] = adapter.defaultModel;
+          }
+          if (adapter.defaultEffort && !nextEfforts[adapter.id]) {
+            nextEfforts[adapter.id] = adapter.defaultEffort;
+          }
+        }
+        const currentSelected = adapters.find((a) => a.id === state.selectedAdapterId);
+        const fallbackSelected = currentSelected?.enabled
+          ? state.selectedAdapterId
+          : (adapters.find((a) => a.enabled && a.available)?.id ??
+            adapters.find((a) => a.enabled)?.id ??
+            state.selectedAdapterId);
+        return {
+          adapters,
+          selectedModelByAdapter: nextModels,
+          selectedEffortByAdapter: nextEfforts,
+          selectedAdapterId: fallbackSelected,
+        };
+      });
+    } finally {
+      set({ probingAdapters: false });
+    }
+  },
+
+  updateProviderOverride: async (adapterId, patch) => {
+    set({ probingAdapters: true });
+    try {
+      const [adapters, settings] = await Promise.all([
+        window.palladio.acp.updateProviderOverride(adapterId, patch),
+        window.palladio.system.getSettings(),
+      ]);
+      set((state) => {
+        const nextModels = { ...state.selectedModelByAdapter };
+        const nextEfforts = { ...state.selectedEffortByAdapter };
+        const updated = adapters.find((a) => a.id === adapterId);
+        if (updated?.defaultModel) {
+          nextModels[adapterId] = updated.defaultModel;
+        }
+        if (updated?.defaultEffort) {
+          nextEfforts[adapterId] = updated.defaultEffort;
+        }
+        const currentSelected = adapters.find((a) => a.id === state.selectedAdapterId);
+        const nextSelected = currentSelected?.enabled
+          ? state.selectedAdapterId
+          : (adapters.find((a) => a.enabled && a.available)?.id ??
+            adapters.find((a) => a.enabled)?.id ??
+            state.selectedAdapterId);
+        return {
+          adapters,
+          settings,
+          selectedModelByAdapter: nextModels,
+          selectedEffortByAdapter: nextEfforts,
+          selectedAdapterId: nextSelected,
+        };
+      });
+    } finally {
+      set({ probingAdapters: false });
+    }
+  },
+
   registerCustomAdapter: async (spec) => {
     const [adapters, settings] = await Promise.all([
       window.palladio.acp.registerAdapter(spec),
@@ -1310,7 +1626,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           projectId: selectedProjectId,
           draftId: activeDraftId,
           adapterId: targetAdapterId,
-          skillIds: get().activeSkillIds,
+          skillIds: get().skills.map((s) => s.id),
         });
         set((state) => ({
           acpSessions: { ...state.acpSessions, [snapshot.draftKey]: snapshot },
@@ -1335,33 +1651,201 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   setAcpConfigOption: async (configId, value) => {
-    const { selectedProjectId, activeDraftId } = get();
-    if (!selectedProjectId || !activeDraftId) return;
-    const draftKey = `${selectedProjectId}::${activeDraftId}`;
-    const current = get().acpSessions[draftKey];
-    if (current) {
-      set((state) => ({
-        acpSessions: {
-          ...state.acpSessions,
-          [draftKey]: {
-            ...current,
-            configOptions: current.configOptions.map((opt) =>
-              opt.id === configId ? { ...opt, currentValue: value } : opt,
-            ),
-          },
-        },
-      }));
+    const {
+      selectedProjectId,
+      activeDraftId,
+      selectedAdapterId,
+      adapters,
+      acpConnecting,
+      acpSessions,
+    } = get();
+    const guardDraftKey = getDraftKey(selectedProjectId, activeDraftId);
+    if (acpConnecting || (guardDraftKey && acpSessions[guardDraftKey]?.isRunning)) {
+      return;
     }
+    const strVal = String(value);
+    const activeAdapter = adapters.find((a) => a.id === selectedAdapterId);
+
+    set((state) => {
+      const nextModels = { ...state.selectedModelByAdapter };
+      const nextEfforts = { ...state.selectedEffortByAdapter };
+      if (configId === "model") {
+        nextModels[selectedAdapterId] = strVal;
+        const modelInfo = activeAdapter?.models.find((m) => m.value === strVal);
+        if (modelInfo?.defaultEffort) {
+          const validEfforts = new Set((modelInfo.efforts ?? []).map((e) => e.value));
+          if (!validEfforts.has(nextEfforts[selectedAdapterId] ?? "")) {
+            nextEfforts[selectedAdapterId] = modelInfo.defaultEffort;
+          }
+        }
+      } else if (configId === "reasoning_effort" || configId === "thinking") {
+        nextEfforts[selectedAdapterId] = strVal;
+      }
+
+      const draftKey =
+        selectedProjectId && activeDraftId ? `${selectedProjectId}::${activeDraftId}` : null;
+      const current = draftKey ? state.acpSessions[draftKey] : undefined;
+      return {
+        selectedModelByAdapter: nextModels,
+        selectedEffortByAdapter: nextEfforts,
+        ...(draftKey && current
+          ? {
+              acpSessions: {
+                ...state.acpSessions,
+                [draftKey]: {
+                  ...current,
+                  activeModel: nextModels[selectedAdapterId],
+                  activeEffort: nextEfforts[selectedAdapterId],
+                  configOptions: current.configOptions.map((opt) =>
+                    opt.id === configId ? { ...opt, currentValue: value } : opt,
+                  ),
+                },
+              },
+            }
+          : {}),
+      };
+    });
+
+    if (!selectedProjectId || !activeDraftId) return;
     try {
-      const snapshot = await window.palladio.acp.setConfigOption(
-        selectedProjectId,
-        activeDraftId,
-        configId,
-        value,
-      );
+      const snapshot = await window.palladio.acp.selectPreference({
+        projectId: selectedProjectId,
+        draftId: activeDraftId,
+        adapterId: selectedAdapterId,
+        model: get().selectedModelByAdapter[selectedAdapterId],
+        effort: get().selectedEffortByAdapter[selectedAdapterId],
+      });
+      if (snapshot) {
+        set((state) => ({
+          acpSessions: { ...state.acpSessions, [snapshot.draftKey]: snapshot },
+        }));
+      }
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+    }
+  },
+
+  refreshAcpThreads: async (projectIdOverride, draftIdOverride) => {
+    const selectedProjectId = projectIdOverride ?? get().selectedProjectId;
+    const activeDraftId = draftIdOverride ?? get().activeDraftId;
+    const key = getDraftKey(selectedProjectId, activeDraftId);
+    if (!selectedProjectId || !activeDraftId || !key) return;
+    if (typeof window.palladio.acp.listThreads !== "function") return;
+    try {
+      const threads = await window.palladio.acp.listThreads(selectedProjectId, activeDraftId);
       set((state) => ({
-        acpSessions: { ...state.acpSessions, [snapshot.draftKey]: snapshot },
+        acpThreads: { ...state.acpThreads, [key]: threads },
       }));
+    } catch {
+      // ignore transient error
+    }
+  },
+
+  createAcpThread: async (title) => {
+    const {
+      selectedProjectId,
+      activeDraftId,
+      selectedAdapterId,
+      selectedModelByAdapter,
+      selectedEffortByAdapter,
+    } = get();
+    const key = getDraftKey(selectedProjectId, activeDraftId);
+    if (!selectedProjectId || !activeDraftId || !key) return;
+    try {
+      const res = await window.palladio.acp.createThread({
+        projectId: selectedProjectId,
+        draftId: activeDraftId,
+        title,
+        adapterId: selectedAdapterId,
+        model: selectedModelByAdapter[selectedAdapterId],
+        effort: selectedEffortByAdapter[selectedAdapterId],
+      });
+      set((state) => {
+        const nextSessions = { ...state.acpSessions };
+        if (res.snapshot) {
+          nextSessions[key] = res.snapshot;
+        } else {
+          delete nextSessions[key];
+        }
+        return {
+          acpError: null,
+          acpSessions: nextSessions,
+          acpThreads: { ...state.acpThreads, [key]: res.threads },
+        };
+      });
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+    }
+  },
+
+  switchAcpThread: async (threadId) => {
+    const { selectedProjectId, activeDraftId } = get();
+    const key = getDraftKey(selectedProjectId, activeDraftId);
+    if (!selectedProjectId || !activeDraftId || !key) return;
+    try {
+      const res = await window.palladio.acp.switchThread({
+        projectId: selectedProjectId,
+        draftId: activeDraftId,
+        threadId,
+      });
+      set((state) => {
+        const nextSessions = { ...state.acpSessions };
+        if (res.snapshot) {
+          nextSessions[key] = res.snapshot;
+        }
+        const snap = res.snapshot;
+        const enabledMatch =
+          snap && state.adapters.some((a) => a.id === snap.adapterId && a.enabled);
+        return {
+          acpError: null,
+          acpSessions: nextSessions,
+          acpThreads: { ...state.acpThreads, [key]: res.threads },
+          ...(enabledMatch && snap ? { selectedAdapterId: snap.adapterId } : {}),
+          ...(snap?.activeModel
+            ? {
+                selectedModelByAdapter: {
+                  ...state.selectedModelByAdapter,
+                  [snap.adapterId]: snap.activeModel,
+                },
+              }
+            : {}),
+          ...(snap?.activeEffort
+            ? {
+                selectedEffortByAdapter: {
+                  ...state.selectedEffortByAdapter,
+                  [snap.adapterId]: snap.activeEffort,
+                },
+              }
+            : {}),
+        };
+      });
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+    }
+  },
+
+  deleteAcpThread: async (threadId) => {
+    const { selectedProjectId, activeDraftId } = get();
+    const key = getDraftKey(selectedProjectId, activeDraftId);
+    if (!selectedProjectId || !activeDraftId || !key) return;
+    try {
+      const res = await window.palladio.acp.deleteThread({
+        projectId: selectedProjectId,
+        draftId: activeDraftId,
+        threadId,
+      });
+      set((state) => {
+        const nextSessions = { ...state.acpSessions };
+        if (res.snapshot) {
+          nextSessions[key] = res.snapshot;
+        } else {
+          delete nextSessions[key];
+        }
+        return {
+          acpSessions: nextSessions,
+          acpThreads: { ...state.acpThreads, [key]: res.threads },
+        };
+      });
     } catch (error) {
       set({ errorMessage: toErrMessage(error) });
     }
@@ -1375,41 +1859,99 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       selectedElement,
       selectedElements,
       comments,
+      checkedCommentIds,
       lastCapture,
       skills,
-      activeSkillIds,
       selectedAdapterId,
+      selectedModelByAdapter,
+      selectedEffortByAdapter,
     } = get();
     if (!selectedProjectId || !activeDraftId) {
       set({ errorMessage: tCurrent("store.selectDraftFirst") });
       return;
     }
-    const key = getDraftKey(selectedProjectId, activeDraftId);
-    const currentSession = key ? get().acpSessions[key] : undefined;
-    if (!currentSession || currentSession.adapterId !== selectedAdapterId) {
-      const connected = await get().ensureAcpSession({ adapterId: selectedAdapterId });
-      if (!connected || !key || !get().acpSessions[key]) {
-        return;
-      }
-    }
+
+    const checkedComments = comments.filter(
+      (c) => checkedCommentIds.includes(c.id) && c.status !== "closed",
+    );
+    const allSkillIds = skills.map((s) => s.id);
+
     const context: AcpContextPayload = {
       projectId: selectedProjectId,
       draftId: activeDraftId,
+      adapterId: selectedAdapterId,
+      model: selectedModelByAdapter[selectedAdapterId],
+      effort: selectedEffortByAdapter[selectedAdapterId],
+      skillIds: allSkillIds,
       route: activeRoute,
       selectedElement,
       selectedElements: selectedElements.length > 0 ? selectedElements : undefined,
-      comments,
+      comments: checkedComments,
       screenshots: lastCapture?.screenshots,
-      skillHints: skills
-        .filter((s) => activeSkillIds.includes(s.id))
-        .map((s) => ({ id: s.id, summary: s.description })),
+      skillHints: skills.map((s) => ({ id: s.id, summary: s.description })),
     };
 
+    const key = getDraftKey(selectedProjectId, activeDraftId);
+    const existingSnap = key ? get().acpSessions[key] : undefined;
+    const hasLiveMatchingSession =
+      Boolean(existingSnap?.connected) && existingSnap?.adapterId === selectedAdapterId;
+    const isAlreadyRunning = Boolean(existingSnap?.isRunning);
+
+    set({
+      acpError: null,
+      checkedCommentIds: [],
+      ...(!hasLiveMatchingSession && !isAlreadyRunning
+        ? { acpConnecting: true, connectingAdapterId: selectedAdapterId }
+        : {}),
+    });
+
     try {
-      await window.palladio.acp.sendPrompt(userText, context);
-      await get().refreshDraftScopedAssets();
+      const res = await window.palladio.acp.sendPrompt(userText, context);
+      if (!res.queued) {
+        await get().refreshDraftScopedAssets();
+      } else {
+        void get().refreshAcpThreads(selectedProjectId, activeDraftId);
+      }
     } catch (error) {
-      set({ errorMessage: toErrMessage(error) });
+      const msg = toErrMessage(error);
+      set({ acpError: msg, errorMessage: msg });
+      await get()
+        .refreshDraftScopedAssets()
+        .catch(() => undefined);
+    } finally {
+      set({ acpConnecting: false, connectingAdapterId: null });
+    }
+  },
+
+  removeQueuedPrompt: async (queueId) => {
+    const { selectedProjectId, activeDraftId } = get();
+    const key = getDraftKey(selectedProjectId, activeDraftId);
+    if (!selectedProjectId || !activeDraftId || !key) return;
+    const snap = await window.palladio.acp.removeQueuedPrompt(
+      selectedProjectId,
+      activeDraftId,
+      queueId,
+    );
+    if (snap) {
+      set((state) => ({
+        acpSessions: { ...state.acpSessions, [key]: snap },
+      }));
+    }
+  },
+
+  promoteQueuedPrompt: async (queueId) => {
+    const { selectedProjectId, activeDraftId } = get();
+    const key = getDraftKey(selectedProjectId, activeDraftId);
+    if (!selectedProjectId || !activeDraftId || !key) return;
+    const snap = await window.palladio.acp.promoteQueuedPrompt(
+      selectedProjectId,
+      activeDraftId,
+      queueId,
+    );
+    if (snap) {
+      set((state) => ({
+        acpSessions: { ...state.acpSessions, [key]: snap },
+      }));
     }
   },
 
@@ -1426,18 +1968,70 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   cancelAcpTurn: async () => {
     const { selectedProjectId, activeDraftId } = get();
+    set({ acpConnecting: false, connectingAdapterId: null });
     if (!selectedProjectId || !activeDraftId) return;
     await window.palladio.acp.cancelTurn(selectedProjectId, activeDraftId);
   },
 
+  rollbackAcpToMessage: async (messageId) => {
+    const { selectedProjectId, activeDraftId } = get();
+    if (!selectedProjectId || !activeDraftId) return "";
+    try {
+      const res = await window.palladio.acp.rollbackToMessage(
+        selectedProjectId,
+        activeDraftId,
+        messageId,
+      );
+      const draftKey = getDraftKey(selectedProjectId, activeDraftId);
+      const nextSnapshot = res.snapshot;
+      if (draftKey && nextSnapshot) {
+        set((state) => ({
+          acpError: null,
+          acpSessions: { ...state.acpSessions, [draftKey]: nextSnapshot },
+        }));
+      }
+      return res.restoredText;
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+      return "";
+    }
+  },
+
+  retryAcpTurn: async (userMessageId) => {
+    const restoredText = await get().rollbackAcpToMessage(userMessageId);
+    if (restoredText.trim()) {
+      await get().sendAcpPrompt(restoredText);
+    }
+  },
+
   handleAcpEvent: (event) => {
     if (event.type === "session_state") {
-      set((state) => ({
-        acpSessions: {
-          ...state.acpSessions,
-          [event.snapshot.draftKey]: event.snapshot,
-        },
-      }));
+      let shouldRefreshThreads = false;
+      set((state) => {
+        const currentKey = getDraftKey(state.selectedProjectId, state.activeDraftId);
+        const clearConnecting =
+          currentKey === event.snapshot.draftKey &&
+          (event.snapshot.connected || event.snapshot.isRunning);
+        if (
+          currentKey === event.snapshot.draftKey &&
+          event.snapshot.messages.length > 0 &&
+          !(state.acpThreads[currentKey] ?? []).some((t) => t.id === event.snapshot.threadId)
+        ) {
+          shouldRefreshThreads = true;
+        }
+        return {
+          acpSessions: {
+            ...state.acpSessions,
+            [event.snapshot.draftKey]: event.snapshot,
+          },
+          ...(clearConnecting ? { acpConnecting: false, connectingAdapterId: null } : {}),
+        };
+      });
+      if (shouldRefreshThreads) {
+        void get().refreshAcpThreads();
+      }
+    } else if (event.type === "turn_finished") {
+      void get().refreshAcpThreads();
     }
   },
 }));

@@ -10,7 +10,7 @@ import {
   SquareIcon,
   XIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SandboxRenderer, type SandboxRendererHandle } from "@/components/SandboxRenderer";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -69,6 +69,11 @@ export function ReviewDiffView() {
   );
   const [releaseBump, setReleaseBump] = useState<"patch" | "minor" | "major">("minor");
 
+  const designerReviewRefs = useMemo(
+    () => reviewRefs.filter((r) => r.kind !== "commit"),
+    [reviewRefs],
+  );
+
   useEffect(() => {
     if (selectedProjectId) {
       void loadReviewRefs();
@@ -76,25 +81,25 @@ export function ReviewDiffView() {
   }, [selectedProjectId, loadReviewRefs]);
 
   useEffect(() => {
-    if (reviewRefs.length === 0) return;
+    if (designerReviewRefs.length === 0) return;
     const defaultTarget =
-      activeDraftId && reviewRefs.some((r) => r.id === `draft:${activeDraftId}`)
+      activeDraftId && designerReviewRefs.some((r) => r.id === `draft:${activeDraftId}`)
         ? `draft:${activeDraftId}`
-        : (reviewRefs.find((r) => r.id === "branch:main")?.id ?? reviewRefs[0]?.id ?? "");
+        : (designerReviewRefs.find((r) => r.id === "branch:main")?.id ??
+          designerReviewRefs[0]?.id ??
+          "");
     const defaultBase =
       defaultTarget === "branch:main"
-        ? (reviewRefs.find((r) => r.kind === "tag")?.id ??
-          reviewRefs.find((r) => r.kind === "commit" && r.id !== defaultTarget)?.id ??
-          "branch:main")
+        ? (designerReviewRefs.find((r) => r.kind === "tag")?.id ?? "branch:main")
         : "branch:main";
 
     setSelectedTargetRefId((prev) =>
-      prev && reviewRefs.some((r) => r.id === prev) ? prev : defaultTarget,
+      prev && designerReviewRefs.some((r) => r.id === prev) ? prev : defaultTarget,
     );
     setSelectedBaseRefId((prev) =>
-      prev && reviewRefs.some((r) => r.id === prev) ? prev : defaultBase,
+      prev && designerReviewRefs.some((r) => r.id === prev) ? prev : defaultBase,
     );
-  }, [reviewRefs, activeDraftId]);
+  }, [designerReviewRefs, activeDraftId]);
 
   const activeSessionId = reviewSession?.sessionId ?? null;
   useEffect(() => {
@@ -170,12 +175,10 @@ export function ReviewDiffView() {
   const formatRefItem = (item: { kind: string; label: string; description?: string }) => {
     const kindPrefix =
       item.kind === "draft"
-        ? "draft"
+        ? t("review.refKindDraft")
         : item.kind === "tag"
-          ? "tag"
-          : item.kind === "branch"
-            ? "branch"
-            : "commit";
+          ? t("review.refKindTag")
+          : t("review.refKindBranch");
     return item.description
       ? `[${kindPrefix}] ${item.label} · ${item.description}`
       : `[${kindPrefix}] ${item.label}`;
@@ -213,7 +216,7 @@ export function ReviewDiffView() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectGroup>
-                    {reviewRefs.map((r) => (
+                    {designerReviewRefs.map((r) => (
                       <SelectItem key={`base-${r.id}`} value={r.id}>
                         <span className="truncate font-mono text-xs">{formatRefItem(r)}</span>
                       </SelectItem>
@@ -237,7 +240,7 @@ export function ReviewDiffView() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectGroup>
-                    {reviewRefs.map((r) => (
+                    {designerReviewRefs.map((r) => (
                       <SelectItem key={`target-${r.id}`} value={r.id}>
                         <span className="truncate font-mono text-xs">{formatRefItem(r)}</span>
                       </SelectItem>

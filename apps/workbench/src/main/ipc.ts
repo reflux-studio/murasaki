@@ -16,8 +16,11 @@ import {
   DraftService,
   exportDtcgTokens,
   GovernanceService,
+  LivePreviewDiagnostics,
+  MAX_ATTACHMENT_IMAGE_BYTES,
   PreviewRuntimeManager,
   ProjectService,
+  persistAttachmentImage,
   ReviewDiffService,
   readJsonFile,
   resolveChromiumExecutablePath,
@@ -27,18 +30,22 @@ import {
   VariationService,
   writeJsonAtomic,
 } from "@palladio/core";
+import { type PalladioLoopbackMcpServer, startPalladioLoopbackMcpServer } from "@palladio/mcp";
 import { listBundledSkills, type PalladioSkillId, readBundledSkill } from "@palladio/skills";
 import { type BrowserWindow, ipcMain } from "electron";
-import type { WorkbenchSettings } from "../shared/ipc-types.js";
+import type { CommentsChangedEvent, WorkbenchSettings } from "../shared/ipc-types.js";
 
 const DEFAULT_SETTINGS: WorkbenchSettings = {
   locale: "zh-CN",
   theme: "system",
   defaultViewport: "desktop",
   autoReleaseInitialDs: true,
-  defaultAdapterId: "claude-code",
-  defaultSkillIds: ["design-page", "ds-author", "design-audit"],
+  defaultExpandWorkSteps: false,
+  sendShortcut: "enter",
+  defaultAdapterId: "codex",
+  defaultSkillIds: listBundledSkills().map((s) => s.id),
   customAdapters: [],
+  providerOverrides: {},
 };
 
 function mergeSettings(raw: Partial<WorkbenchSettings> | null | undefined): WorkbenchSettings {
@@ -58,6 +65,14 @@ function mergeSettings(raw: Partial<WorkbenchSettings> | null | undefined): Work
       typeof raw?.autoReleaseInitialDs === "boolean"
         ? raw.autoReleaseInitialDs
         : DEFAULT_SETTINGS.autoReleaseInitialDs,
+    defaultExpandWorkSteps:
+      typeof raw?.defaultExpandWorkSteps === "boolean"
+        ? raw.defaultExpandWorkSteps
+        : DEFAULT_SETTINGS.defaultExpandWorkSteps,
+    sendShortcut:
+      raw?.sendShortcut === "enter" || raw?.sendShortcut === "cmd-enter"
+        ? raw.sendShortcut
+        : DEFAULT_SETTINGS.sendShortcut,
     defaultAdapterId:
       typeof raw?.defaultAdapterId === "string" && raw.defaultAdapterId.trim()
         ? raw.defaultAdapterId.trim()
@@ -66,6 +81,10 @@ function mergeSettings(raw: Partial<WorkbenchSettings> | null | undefined): Work
       ? raw.defaultSkillIds
       : [...DEFAULT_SETTINGS.defaultSkillIds],
     customAdapters: Array.isArray(raw?.customAdapters) ? raw.customAdapters : [],
+    providerOverrides:
+      raw?.providerOverrides && typeof raw.providerOverrides === "object"
+        ? raw.providerOverrides
+        : {},
   };
 }
 
@@ -92,10 +111,8 @@ function resolveMcpServerBin(): string | undefined {
   }
 }
 
-async function resolveBundledSkillItems(skillIds?: string[]): Promise<SkillMaterializeItem[]> {
-  const all = listBundledSkills();
-  const wanted = skillIds ? new Set(skillIds) : null;
-  const selected = wanted ? all.filter((s) => wanted.has(s.id)) : all;
+async function resolveBundledSkillItems(_skillIds?: string[]): Promise<SkillMaterializeItem[]> {
+  const selected = listBundledSkills();
   const items: SkillMaterializeItem[] = [];
   for (const entry of selected) {
     try {
@@ -117,6 +134,7 @@ export interface WorkbenchCoreRuntime {
   previewManager: PreviewRuntimeManager;
   reviewDiffService: ReviewDiffService;
   acpSessionManager: AcpSessionManager;
+  ensureLoopbackMcp: () => Promise<PalladioLoopbackMcpServer>;
   cleanup: () => Promise<void>;
 }
 
@@ -167,37 +185,81 @@ export function registerWorkbenchIpc(
   const initialSettings = readSettingsSync(settingsPath);
   const adapterRegistry = new AgentAdapterRegistry({
     initialCustomAdapters: initialSettings.customAdapters,
+    initialOverrides: initialSettings.providerOverrides,
   });
 
   const mcpBin = resolveMcpServerBin();
+  const diagnostics = new LivePreviewDiagnostics({ previewManager, homeDir });
   const acpSessionManager = new AcpSessionManager({
     homeDir,
     draftService,
     adapterRegistry,
     resolveSkills: resolveBundledSkillItems,
-    defaultMcpServer: mcpBin
-      ? {
-          name: "palladio",
-          command: process.execPath,
-          args: [mcpBin],
-          env: {
-            ELECTRON_RUN_AS_NODE: "1",
-            PALLADIO_HOME: homeDir,
-          },
-        }
-      : undefined,
   });
 
+  const emitCommentsChanged = (event: CommentsChangedEvent) => {
+    const win = getWindow();
+    if (win && !win.isDestroyed()) {
+      win.webContents.send("palladio:comments-changed", event);
+    }
+  };
+
+  let loopbackMcp: PalladioLoopbackMcpServer | null = null;
+  let loopbackMcpStartPromise: Promise<PalladioLoopbackMcpServer> | null = null;
+  const ensureLoopbackMcp = async (): Promise<PalladioLoopbackMcpServer> => {
+    if (loopbackMcp) return loopbackMcp;
+    if (!loopbackMcpStartPromise) {
+      loopbackMcpStartPromise = startPalladioLoopbackMcpServer({
+        homeDir,
+        previewManager,
+        commentService,
+        diagnostics,
+        onCommentsChanged: emitCommentsChanged,
+      }).then((server) => {
+        loopbackMcp = server;
+        acpSessionManager.setDefaultMcpServer({
+          name: "palladio",
+          transport: "http",
+          url: server.url,
+          bearerToken: server.bearerToken,
+        });
+        return server;
+      });
+    }
+    return loopbackMcpStartPromise;
+  };
+  void ensureLoopbackMcp().catch(() => undefined);
+
   const loadSettings = async (): Promise<WorkbenchSettings> => {
+    let resolved: WorkbenchSettings;
     if (!existsSync(settingsPath)) {
-      return { ...DEFAULT_SETTINGS, defaultSkillIds: [...DEFAULT_SETTINGS.defaultSkillIds] };
+      resolved = {
+        ...DEFAULT_SETTINGS,
+        defaultSkillIds: [...DEFAULT_SETTINGS.defaultSkillIds],
+        providerOverrides: {},
+      };
+    } else {
+      try {
+        const parsed = await readJsonFile<Partial<WorkbenchSettings>>(settingsPath);
+        resolved = mergeSettings(parsed);
+      } catch {
+        resolved = {
+          ...DEFAULT_SETTINGS,
+          defaultSkillIds: [...DEFAULT_SETTINGS.defaultSkillIds],
+          providerOverrides: {},
+        };
+      }
     }
-    try {
-      const parsed = await readJsonFile<Partial<WorkbenchSettings>>(settingsPath);
-      return mergeSettings(parsed);
-    } catch {
-      return { ...DEFAULT_SETTINGS, defaultSkillIds: [...DEFAULT_SETTINGS.defaultSkillIds] };
+    const discovered = acpSessionManager.discoverAdapters();
+    const currentDefault = discovered.find((a) => a.id === resolved.defaultAdapterId);
+    if (!currentDefault?.enabled || !currentDefault.available) {
+      const firstReady =
+        discovered.find((a) => a.enabled && a.available) ?? discovered.find((a) => a.enabled);
+      if (firstReady) {
+        resolved = { ...resolved, defaultAdapterId: firstReady.id };
+      }
     }
+    return resolved;
   };
 
   const saveSettings = async (patch: Partial<WorkbenchSettings>): Promise<WorkbenchSettings> => {
@@ -210,6 +272,9 @@ export function registerWorkbenchIpc(
       for (const adapter of next.customAdapters) {
         acpSessionManager.adapterRegistry.registerAdapter(adapter);
       }
+    }
+    if (patch.providerOverrides) {
+      acpSessionManager.adapterRegistry.setOverrides(next.providerOverrides);
     }
     await writeJsonAtomic(settingsPath, next);
     return next;
@@ -350,26 +415,96 @@ export function registerWorkbenchIpc(
     const resolved = await draftService.resolveTargetDir(input.projectId, input.draftId);
     return resolveElementToWorkspaceSource(resolved.dir, input);
   });
+  ipcMain.handle("palladio:canvas:captureCrop", async (_e, input) => {
+    const win = getWindow();
+    if (!win || win.isDestroyed()) {
+      throw new Error("Workbench window is unavailable for captureCrop.");
+    }
+    const contentBounds = win.getContentBounds();
+    const clampedX = Math.max(0, Math.floor(input.rect.x));
+    const clampedY = Math.max(0, Math.floor(input.rect.y));
+    const clampedW = Math.max(
+      1,
+      Math.min(Math.ceil(input.rect.width), Math.max(1, contentBounds.width - clampedX)),
+    );
+    const clampedH = Math.max(
+      1,
+      Math.min(Math.ceil(input.rect.height), Math.max(1, contentBounds.height - clampedY)),
+    );
+    const img = await win.webContents.capturePage({
+      x: clampedX,
+      y: clampedY,
+      width: clampedW,
+      height: clampedH,
+    });
+    let buffer = img.toPNG();
+    let mimeType = "image/png";
+    if (buffer.byteLength > MAX_ATTACHMENT_IMAGE_BYTES) {
+      for (const quality of [85, 70, 55, 40]) {
+        buffer = img.toJPEG(quality);
+        mimeType = "image/jpeg";
+        if (buffer.byteLength <= MAX_ATTACHMENT_IMAGE_BYTES) {
+          break;
+        }
+      }
+    }
+    const saved = await persistAttachmentImage({
+      homeDir,
+      projectId: input.projectId,
+      draftId: input.draftId,
+      label: input.label ?? "crop",
+      mimeType,
+      dataUrl: `data:${mimeType};base64,${buffer.toString("base64")}`,
+    });
+    return {
+      path: saved.path,
+      mimeType: saved.mimeType,
+      bytes: saved.bytes,
+    };
+  });
 
-  // Element-anchored Comments channels
+  // 4-Anchor Design Comments channels
   ipcMain.handle("palladio:comments:list", (_e, projectId, draftId) =>
     commentService.list(projectId, draftId),
   );
-  ipcMain.handle("palladio:comments:create", (_e, projectId, draftId, input) =>
-    commentService.create(projectId, draftId, input),
+  ipcMain.handle("palladio:comments:create", async (_e, projectId, draftId, input) => {
+    const created = await commentService.create(projectId, draftId, input);
+    emitCommentsChanged({ projectId, draftId, commentId: created.id });
+    return created;
+  });
+  ipcMain.handle("palladio:comments:reply", async (_e, projectId, draftId, commentId, input) => {
+    const updated = await commentService.reply(projectId, draftId, commentId, input);
+    emitCommentsChanged({ projectId, draftId, commentId: updated.id });
+    return updated;
+  });
+  ipcMain.handle("palladio:comments:update", async (_e, projectId, draftId, commentId, input) => {
+    const updated = await commentService.update(projectId, draftId, commentId, input);
+    emitCommentsChanged({ projectId, draftId, commentId: updated.id });
+    return updated;
+  });
+  ipcMain.handle(
+    "palladio:comments:updateStatus",
+    async (_e, projectId, draftId, commentId, status) => {
+      const updated = await commentService.updateStatus(projectId, draftId, commentId, status);
+      emitCommentsChanged({ projectId, draftId, commentId: updated.id });
+      return updated;
+    },
   );
-  ipcMain.handle("palladio:comments:update", (_e, projectId, draftId, commentId, input) =>
-    commentService.update(projectId, draftId, commentId, input),
-  );
-  ipcMain.handle("palladio:comments:resolve", (_e, projectId, draftId, commentId) =>
-    commentService.resolve(projectId, draftId, commentId),
-  );
-  ipcMain.handle("palladio:comments:reopen", (_e, projectId, draftId, commentId) =>
-    commentService.reopen(projectId, draftId, commentId),
-  );
-  ipcMain.handle("palladio:comments:remove", (_e, projectId, draftId, commentId) =>
-    commentService.remove(projectId, draftId, commentId),
-  );
+  ipcMain.handle("palladio:comments:resolve", async (_e, projectId, draftId, commentId) => {
+    const updated = await commentService.resolve(projectId, draftId, commentId);
+    emitCommentsChanged({ projectId, draftId, commentId: updated.id });
+    return updated;
+  });
+  ipcMain.handle("palladio:comments:reopen", async (_e, projectId, draftId, commentId) => {
+    const updated = await commentService.reopen(projectId, draftId, commentId);
+    emitCommentsChanged({ projectId, draftId, commentId: updated.id });
+    return updated;
+  });
+  ipcMain.handle("palladio:comments:remove", async (_e, projectId, draftId, commentId) => {
+    const result = await commentService.remove(projectId, draftId, commentId);
+    emitCommentsChanged({ projectId, draftId, commentId });
+    return result;
+  });
 
   // Local multi-candidate Variations channels
   ipcMain.handle("palladio:variations:list", (_e, projectId, draftId) =>
@@ -431,29 +566,94 @@ export function registerWorkbenchIpc(
     return reviewDiffService.completeReviewAndMerge(input);
   });
 
-  // ACP Agent Integration channels
+  // ACP / Agent Integration channels
   ipcMain.handle("palladio:acp:discoverAdapters", () => acpSessionManager.discoverAdapters());
+  ipcMain.handle("palladio:acp:probeAdapters", (_e, options) =>
+    acpSessionManager.probeAdapters(options),
+  );
+  ipcMain.handle("palladio:acp:updateProviderOverride", async (_e, adapterId: string, patch) => {
+    const prev = await loadSettings();
+    const nextOverride = {
+      ...(prev.providerOverrides[adapterId] ?? {}),
+      ...patch,
+    };
+    if (patch.binaryPath !== undefined && !patch.binaryPath.trim()) {
+      delete nextOverride.binaryPath;
+    }
+    const nextOverrides = {
+      ...prev.providerOverrides,
+      [adapterId]: nextOverride,
+    };
+    const nextList = acpSessionManager.updateProviderOverride(adapterId, nextOverride);
+    const updatedAdapter = nextList.find((a) => a.id === adapterId);
+    const defaultChanged =
+      prev.defaultAdapterId === adapterId && nextOverride.enabled === false
+        ? (nextList.find((a) => a.enabled && a.available)?.id ??
+          nextList.find((a) => a.enabled)?.id ??
+          prev.defaultAdapterId)
+        : prev.defaultAdapterId;
+    await saveSettings({
+      providerOverrides: nextOverrides,
+      defaultAdapterId: defaultChanged,
+    });
+    if (
+      patch.enabled === true ||
+      patch.binaryPath !== undefined ||
+      patch.extraArgs !== undefined ||
+      patch.env !== undefined
+    ) {
+      if (updatedAdapter?.enabled) {
+        return acpSessionManager.probeAdapters({ force: true, adapterIds: [adapterId] });
+      }
+    }
+    return nextList;
+  });
   ipcMain.handle("palladio:acp:registerAdapter", async (_e, spec: AgentAdapterSpec) => {
     acpSessionManager.registerAdapter(spec);
     const current = await loadSettings();
     const filtered = current.customAdapters.filter((a) => a.id !== spec.id);
     await saveSettings({ customAdapters: [...filtered, { ...spec, builtin: false }] });
-    return acpSessionManager.discoverAdapters();
+    return acpSessionManager.probeAdapters({ force: true, adapterIds: [spec.id] });
   });
   ipcMain.handle("palladio:acp:removeAdapter", async (_e, id: string) => {
     acpSessionManager.adapterRegistry.removeCustomAdapter(id);
     const current = await loadSettings();
     const nextAdapters = current.customAdapters.filter((a) => a.id !== id);
+    const nextOverrides = { ...current.providerOverrides };
+    delete nextOverrides[id];
+    const discovered = acpSessionManager.discoverAdapters();
     await saveSettings({
       customAdapters: nextAdapters,
-      ...(current.defaultAdapterId === id ? { defaultAdapterId: "claude-code" } : {}),
+      providerOverrides: nextOverrides,
+      ...(current.defaultAdapterId === id
+        ? {
+            defaultAdapterId:
+              discovered.find((a) => a.enabled && a.available)?.id ?? discovered[0]?.id ?? "codex",
+          }
+        : {}),
     });
-    return acpSessionManager.discoverAdapters();
+    return discovered;
   });
-  ipcMain.handle("palladio:acp:ensureSession", (_e, input) =>
-    acpSessionManager.ensureSession(input),
+  ipcMain.handle("palladio:acp:loadSession", (_e, projectId, draftId) =>
+    acpSessionManager.loadPersistedSession(projectId, draftId),
   );
-  ipcMain.handle("palladio:acp:syncSkills", (_e, input) => acpSessionManager.syncSkills(input));
+  ipcMain.handle("palladio:acp:listThreads", (_e, projectId, draftId) =>
+    acpSessionManager.listThreads(projectId, draftId),
+  );
+  ipcMain.handle("palladio:acp:createThread", (_e, input) => acpSessionManager.createThread(input));
+  ipcMain.handle("palladio:acp:switchThread", (_e, input) => acpSessionManager.switchThread(input));
+  ipcMain.handle("palladio:acp:deleteThread", (_e, input) => acpSessionManager.deleteThread(input));
+  ipcMain.handle("palladio:acp:selectPreference", (_e, input) =>
+    acpSessionManager.selectAdapterPreference(input),
+  );
+  ipcMain.handle("palladio:acp:ensureSession", async (_e, input) => {
+    await ensureLoopbackMcp().catch(() => undefined);
+    return acpSessionManager.ensureSession(input);
+  });
+  ipcMain.handle("palladio:acp:syncSkills", async (_e, input) => {
+    await ensureLoopbackMcp().catch(() => undefined);
+    return acpSessionManager.syncSkills(input);
+  });
   ipcMain.handle("palladio:acp:getSession", (_e, projectId, draftId) =>
     acpSessionManager.getSessionSnapshot(projectId, draftId),
   );
@@ -463,11 +663,20 @@ export function registerWorkbenchIpc(
   ipcMain.handle("palladio:acp:sendPrompt", (_e, userText, context) =>
     acpSessionManager.sendPrompt(userText, context),
   );
+  ipcMain.handle("palladio:acp:removeQueuedPrompt", (_e, projectId, draftId, queueId) =>
+    acpSessionManager.removeQueuedPrompt(projectId, draftId, queueId),
+  );
+  ipcMain.handle("palladio:acp:promoteQueuedPrompt", (_e, projectId, draftId, queueId) =>
+    acpSessionManager.promoteQueuedPrompt(projectId, draftId, queueId),
+  );
   ipcMain.handle("palladio:acp:resolvePermission", (_e, projectId, draftId, requestId, decision) =>
     acpSessionManager.resolvePermission(projectId, draftId, requestId, decision),
   );
   ipcMain.handle("palladio:acp:cancelTurn", (_e, projectId, draftId) =>
     acpSessionManager.cancelTurn(projectId, draftId),
+  );
+  ipcMain.handle("palladio:acp:rollbackToMessage", (_e, projectId, draftId, messageId) =>
+    acpSessionManager.rollbackToMessage({ projectId, draftId, messageId }),
   );
   ipcMain.handle("palladio:acp:disposeSession", (_e, projectId, draftId) =>
     acpSessionManager.disposeSession(projectId, draftId),
@@ -478,7 +687,8 @@ export function registerWorkbenchIpc(
   ipcMain.handle("palladio:skills:read", (_e, id) => readBundledSkill(id));
 
   // System & Settings channels
-  ipcMain.handle("palladio:system:getInfo", () => {
+  ipcMain.handle("palladio:system:getInfo", async () => {
+    const server = await ensureLoopbackMcp().catch(() => loopbackMcp);
     let chromiumPath: string | null = null;
     try {
       chromiumPath = resolveChromiumExecutablePath() ?? null;
@@ -488,6 +698,7 @@ export function registerWorkbenchIpc(
     return {
       homeDir,
       mcpBinPath: mcpBin ?? null,
+      loopbackMcpUrl: server?.url,
       chromiumPath,
       nodeVersion: process.versions.node,
       electronVersion: process.versions.electron ?? "unknown",
@@ -505,6 +716,7 @@ export function registerWorkbenchIpc(
     previewManager,
     reviewDiffService,
     acpSessionManager,
+    ensureLoopbackMcp,
     cleanup: async () => {
       for (const entry of activeReviewSessions.values()) {
         await reviewDiffService
@@ -516,6 +728,9 @@ export function registerWorkbenchIpc(
           .catch(() => undefined);
       }
       activeReviewSessions.clear();
+      await diagnostics.dispose().catch(() => undefined);
+      await loopbackMcp?.close().catch(() => undefined);
+      loopbackMcp = null;
       await previewManager.stopAll().catch(() => undefined);
       await acpSessionManager.disposeAll().catch(() => undefined);
     },
