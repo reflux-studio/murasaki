@@ -33,6 +33,7 @@ win:
   artifactName: ${productName}-${version}-${arch}-setup.${ext}
 linux:
   icon: build/icon.png
+  executableName: Palladio
   target:
     - target: AppImage
       arch: x64
