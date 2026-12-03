@@ -1,0 +1,41 @@
+appId: studio.reflux.palladio
+productName: Palladio
+asar: false
+directories:
+  buildResources: build
+files:
+  - out/**
+  - package.json
+extraResources:
+  - from: resources/icon.png
+    to: icon.png
+publish:
+  provider: github
+  owner: reflux-studio
+  repo: Palladio
+mac:
+  icon: build/icon.icns
+  category: public.app-category.developer-tools
+  target:
+    - target: dmg
+      arch: arm64
+    - target: zip
+      arch: arm64
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  notarize: false
+  artifactName: ${productName}-${version}-${arch}.${ext}
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch: x64
+  artifactName: ${productName}-${version}-${arch}-setup.${ext}
+linux:
+  icon: build/icon.png
+  target:
+    - target: AppImage
+      arch: x64
+  category: Development
+  artifactName: ${productName}-${version}-${arch}.${ext}
+npmRebuild: false

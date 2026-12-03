@@ -3,7 +3,11 @@ import path from "node:path";
 import { app, BrowserWindow, Menu, type MenuItemConstructorOptions } from "electron";
 import { registerWorkbenchIpc, type WorkbenchCoreRuntime } from "./ipc.js";
 
-const APP_ICON_PATH = path.join(import.meta.dirname, "../../resources/icon.png");
+function resolveAppIconPath(): string {
+  return app.isPackaged
+    ? path.join(process.resourcesPath, "icon.png")
+    : path.join(import.meta.dirname, "../../resources/icon.png");
+}
 
 let mainWindow: BrowserWindow | null = null;
 let runtime: WorkbenchCoreRuntime | null = null;
@@ -56,7 +60,8 @@ function installApplicationMenu(): void {
 
 function createWindow(): BrowserWindow {
   const isMac = process.platform === "darwin";
-  const hasIcon = fs.existsSync(APP_ICON_PATH);
+  const iconPath = resolveAppIconPath();
+  const hasIcon = fs.existsSync(iconPath);
   const win = new BrowserWindow({
     width: 1520,
     height: 940,
@@ -64,7 +69,7 @@ function createWindow(): BrowserWindow {
     minHeight: 720,
     backgroundColor: "#F7F7F6",
     title: "Palladio",
-    ...(hasIcon ? { icon: APP_ICON_PATH } : {}),
+    ...(hasIcon ? { icon: iconPath } : {}),
     ...(isMac
       ? {
           titleBarStyle: "hiddenInset" as const,
@@ -107,8 +112,9 @@ async function performCleanShutdown(): Promise<void> {
 
 app.whenReady().then(async () => {
   installApplicationMenu();
-  if (process.platform === "darwin" && fs.existsSync(APP_ICON_PATH)) {
-    app.dock?.setIcon(APP_ICON_PATH);
+  const iconPath = resolveAppIconPath();
+  if (process.platform === "darwin" && fs.existsSync(iconPath)) {
+    app.dock?.setIcon(iconPath);
   }
   runtime = registerWorkbenchIpc(() => mainWindow);
   await runtime.ensureLoopbackMcp().catch(() => undefined);

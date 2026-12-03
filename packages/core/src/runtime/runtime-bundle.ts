@@ -263,6 +263,14 @@ export async function ensurePalladioEsmRuntime(
       }),
     );
 
+    const nodePaths = Array.from(
+      new Set([
+        path.join(meta.corePkgDir, "node_modules"),
+        path.resolve(meta.corePkgDir, "..", ".."),
+        path.resolve(meta.uiSdkCorePkgDir, "..", ".."),
+      ]),
+    ).filter((p) => existsSync(p));
+
     await esbuild.build({
       entryPoints,
       outdir: outDir,
@@ -275,7 +283,7 @@ export async function ensurePalladioEsmRuntime(
       jsx: "automatic",
       jsxImportSource: "react",
       absWorkingDir: meta.corePkgDir,
-      nodePaths: [path.join(meta.corePkgDir, "node_modules")],
+      nodePaths,
       define: {
         "process.env.NODE_ENV": '"production"',
       },

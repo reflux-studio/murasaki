@@ -1,0 +1,153 @@
+name: Build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - name: Ensure Chromium for Playwright tests
+        shell: bash
+        run: |
+          if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1; then
+            pnpm --filter @palladio/core exec playwright-core install chromium
+          fi
+      - run: pnpm exec vitest run --maxWorkers=2
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build workspace packages
+        run: |
+          pnpm --filter @palladio/core build
+          pnpm --filter @palladio/skills build
+          pnpm --filter @palladio/mcp build
+      - name: Resolve version
+        shell: bash
+        working-directory: apps/workbench
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=$(node -p "require('./package.json').version")" >> "$GITHUB_ENV"
+          fi
+          grep -Eq '^VERSION=[0-9]+\.[0-9]+\.[0-9]+' "$GITHUB_ENV" || { echo "::error::Invalid VERSION format"; exit 1; }
+      - name: Import macOS signing certificate
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          MAC_CERT_P12: ${{ secrets.MAC_CERT_P12 }}
+          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          MAC_CERT_IDENTITY: ${{ secrets.MAC_CERT_IDENTITY }}
+        run: |
+          if [ -z "$MAC_CERT_P12" ]; then
+            if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+              echo "::error::Missing Secrets MAC_CERT_P12 / MAC_CERT_PASSWORD for release signing"
+              exit 1
+            fi
+            echo "::warning::MAC_CERT_P12 not configured; falling back to ad-hoc signing for manual build"
+            echo "SIGN_IDENTITY=-" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          echo "$MAC_CERT_P12" | base64 --decode > cert.p12
+          openssl pkcs12 -in cert.p12 -clcerts -nokeys -passin env:MAC_CERT_PASSWORD -legacy -out cert.pem 2>/dev/null \
+            || openssl pkcs12 -in cert.p12 -clcerts -nokeys -passin env:MAC_CERT_PASSWORD -out cert.pem
+
+          security create-keychain -p ci build.keychain
+          security set-keychain-settings build.keychain
+          security unlock-keychain -p ci build.keychain
+          security import cert.p12 -k build.keychain -P "$MAC_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k ci build.keychain
+          security list-keychains -d user -s build.keychain $(security list-keychains -d user | tr -d '"')
+
+          SUBJECT="$(openssl x509 -in cert.pem -noout -subject)"
+          ISSUER="$(openssl x509 -in cert.pem -noout -issuer)"
+          if [ "${SUBJECT#subject=}" = "${ISSUER#issuer=}" ]; then
+            sudo security add-trusted-cert -d -r trustRoot -p codeSign -k build.keychain cert.pem
+          fi
+
+          if [ -n "$MAC_CERT_IDENTITY" ]; then
+            IDENTITY="$MAC_CERT_IDENTITY"
+          else
+            IDENTITY="$(security find-identity -v -p codesigning build.keychain | sed -n 's/.*"\(.*\)".*/\1/p' | head -n 1)"
+          fi
+          if [ -z "$IDENTITY" ]; then
+            echo "::error::No valid code signing identity found in imported certificate"
+            exit 1
+          fi
+          echo "Resolved macOS signing identity: $IDENTITY"
+          echo "SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+          rm -f cert.p12 cert.pem
+      - name: Package Workbench
+        shell: bash
+        working-directory: apps/workbench
+        run: |
+          pnpm build
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            if [ "$SIGN_IDENTITY" = "-" ]; then
+              pnpm exec electron-builder --publish never -c.extraMetadata.version=$VERSION -c.mac.identity="-"
+            else
+              pnpm exec electron-builder --publish never -c.extraMetadata.version=$VERSION -c.mac.identity="$SIGN_IDENTITY" -c.mac.forceCodeSigning=true
+            fi
+          else
+            pnpm exec electron-builder --publish never -c.extraMetadata.version=$VERSION
+          fi
+      - name: Verify macOS code signature
+        if: runner.os == 'macOS' && env.SIGN_IDENTITY != '-'
+        shell: bash
+        working-directory: apps/workbench
+        run: codesign -dvvv dist/mac-arm64/Palladio.app 2>&1 | grep -F "Authority=$SIGN_IDENTITY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: palladio-${{ runner.os }}
+          path: |
+            apps/workbench/dist/*.dmg
+            apps/workbench/dist/*.zip
+            apps/workbench/dist/*.exe
+            apps/workbench/dist/*.AppImage
+            apps/workbench/dist/*.blockmap
+            apps/workbench/dist/latest*.yml
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          draft: false
+          make_latest: true
