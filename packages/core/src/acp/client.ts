@@ -1928,6 +1928,15 @@ export class AcpSessionManager {
     await state.driver.dispose().catch(() => undefined);
   }
 
+  async disposeProjectSessions(projectId: string): Promise<void> {
+    const entries = Array.from(this.sessions.values()).filter(
+      (state) => state.projectId === projectId,
+    );
+    for (const state of entries) {
+      await this.disposeSession(state.projectId, state.draftId).catch(() => undefined);
+    }
+  }
+
   async disposeAll(): Promise<void> {
     const entries = Array.from(this.sessions.values());
     for (const state of entries) {

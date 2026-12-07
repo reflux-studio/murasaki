@@ -1209,6 +1209,38 @@ export default ${JSON.stringify(rawCss)};
     });
   }
 
+  async stopAllForProject(projectId: string): Promise<{ stoppedCount: number }> {
+    return this.runSerialized(async () => {
+      let stoppedCount = 0;
+      for (const [key, sandbox] of this.sandboxes.entries()) {
+        if (sandbox.record.kind !== "design-system" && sandbox.record.projectId === projectId) {
+          this.closeSandbox(sandbox);
+          this.sandboxes.delete(key);
+          stoppedCount += 1;
+        }
+      }
+
+      const registry = await this.readRegistry();
+      let registryChanged = false;
+      for (const [key, record] of Object.entries(registry.servers)) {
+        if (record.kind !== "design-system" && record.projectId === projectId) {
+          delete registry.servers[key];
+          registryChanged = true;
+          stoppedCount += 1;
+        }
+      }
+      if (registryChanged) {
+        await this.writeRegistry(registry);
+      }
+
+      if (this.sandboxes.size === 0) {
+        await this.closeSharedServer();
+      }
+
+      return { stoppedCount };
+    });
+  }
+
   async stopAll(): Promise<{ stoppedCount: number }> {
     return this.runSerialized(async () => {
       let stoppedCount = 0;

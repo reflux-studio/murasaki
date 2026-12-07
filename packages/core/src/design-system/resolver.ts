@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { readdir, readFile } from "node:fs/promises";
+import { chmod, cp, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { readJsonFile } from "../infra/atomic-file.js";
 import {
@@ -55,6 +55,8 @@ export interface ResolvedTokenSourceInfo {
   };
 }
 
+export type UpstreamDesignSystemStatus = "active" | "trashed" | "detached";
+
 export interface ResolvedWorkspaceDesignSystem {
   workspaceDir: string;
   hasLocalDesignSystem: boolean;
@@ -64,7 +66,11 @@ export interface ResolvedWorkspaceDesignSystem {
     version: string;
     tag: string;
     rootDir: string;
+    status: UpstreamDesignSystemStatus;
   }>;
+  detachedUpstreams: DesignSystemRef[];
+  trashedUpstreams: DesignSystemRef[];
+  missingUpstreams: DesignSystemRef[];
   sources: DesignSystemSourceMeta[];
   snapshot: DesignSystemSnapshot;
   components: ResolvedComponentItem[];
@@ -142,8 +148,16 @@ function deepMergeTokens(
   return result;
 }
 
-async function readLocalLayerIfPresent(localRootDir: string): Promise<PartialLayerData | null> {
-  if (!existsSync(localRootDir)) return null;
+async function readDesignSystemLayerDir(
+  rootDir: string,
+  meta: {
+    sourceId: string;
+    sourceLabel: string;
+    sourceKind: "local" | "upstream";
+    sourceVersion?: string;
+  },
+): Promise<PartialLayerData | null> {
+  if (!existsSync(rootDir)) return null;
 
   let hasAny = false;
   let foundation: Foundation | undefined;
@@ -154,23 +168,23 @@ async function readLocalLayerIfPresent(localRootDir: string): Promise<PartialLay
   let exemplars: Exemplar[] = [];
   let ddrs: Ddr[] = [];
 
-  const foundationPath = path.join(localRootDir, "foundation", "foundation.json");
+  const foundationPath = path.join(rootDir, "foundation", "foundation.json");
   if (existsSync(foundationPath)) {
     try {
       foundation = FoundationSchema.parse(await readJsonFile(foundationPath));
       hasAny = true;
     } catch {
-      // Ignore malformed optional local file
+      // Ignore malformed optional file
     }
   }
 
-  const principlesPath = path.join(localRootDir, "foundation", "principles.md");
+  const principlesPath = path.join(rootDir, "foundation", "principles.md");
   if (existsSync(principlesPath)) {
     principlesMarkdown = await readFile(principlesPath, "utf8").catch(() => undefined);
     if (principlesMarkdown) hasAny = true;
   }
 
-  const tokensPath = path.join(localRootDir, "tokens", "tokens.dtcg.json");
+  const tokensPath = path.join(rootDir, "tokens", "tokens.dtcg.json");
   if (existsSync(tokensPath)) {
     try {
       tokens = (await readJsonFile(tokensPath)) as Record<string, unknown>;
@@ -180,7 +194,7 @@ async function readLocalLayerIfPresent(localRootDir: string): Promise<PartialLay
     }
   }
 
-  const componentsDir = path.join(localRootDir, "components");
+  const componentsDir = path.join(rootDir, "components");
   if (existsSync(componentsDir)) {
     const entries = (await readdir(componentsDir)).filter((f) => f.endsWith(".json")).sort();
     for (const file of entries) {
@@ -196,7 +210,7 @@ async function readLocalLayerIfPresent(localRootDir: string): Promise<PartialLay
     }
   }
 
-  const patternsPath = path.join(localRootDir, "patterns", "index.json");
+  const patternsPath = path.join(rootDir, "patterns", "index.json");
   if (existsSync(patternsPath)) {
     try {
       patterns = PatternsIndexSchema.parse(await readJsonFile(patternsPath)).patterns;
@@ -206,7 +220,7 @@ async function readLocalLayerIfPresent(localRootDir: string): Promise<PartialLay
     }
   }
 
-  const exemplarsPath = path.join(localRootDir, "exemplars", "index.json");
+  const exemplarsPath = path.join(rootDir, "exemplars", "index.json");
   if (existsSync(exemplarsPath)) {
     try {
       exemplars = ExemplarsIndexSchema.parse(await readJsonFile(exemplarsPath)).exemplars;
@@ -216,7 +230,7 @@ async function readLocalLayerIfPresent(localRootDir: string): Promise<PartialLay
     }
   }
 
-  const ddrPath = path.join(localRootDir, "ddr", "index.json");
+  const ddrPath = path.join(rootDir, "ddr", "index.json");
   if (existsSync(ddrPath)) {
     try {
       ddrs = DdrIndexSchema.parse(await readJsonFile(ddrPath)).ddrs;
@@ -226,15 +240,16 @@ async function readLocalLayerIfPresent(localRootDir: string): Promise<PartialLay
     }
   }
 
-  if (!hasAny && !existsSync(path.join(localRootDir, "code", "react"))) {
+  if (!hasAny && !existsSync(path.join(rootDir, "code", "react"))) {
     return null;
   }
 
   return {
-    sourceId: "local",
-    sourceLabel: "local",
-    sourceKind: "local",
-    rootDir: localRootDir,
+    sourceId: meta.sourceId,
+    sourceLabel: meta.sourceLabel,
+    sourceKind: meta.sourceKind,
+    ...(meta.sourceVersion !== undefined ? { sourceVersion: meta.sourceVersion } : {}),
+    rootDir,
     foundation,
     principlesMarkdown,
     tokens,
@@ -245,9 +260,117 @@ async function readLocalLayerIfPresent(localRootDir: string): Promise<PartialLay
   };
 }
 
+async function readLocalLayerIfPresent(localRootDir: string): Promise<PartialLayerData | null> {
+  return readDesignSystemLayerDir(localRootDir, {
+    sourceId: "local",
+    sourceLabel: "local",
+    sourceKind: "local",
+  });
+}
+
+async function readUpstreamLayerFromStoreDir(
+  storeDir: string,
+  ref: DesignSystemRef,
+): Promise<PartialLayerData | null> {
+  return readDesignSystemLayerDir(storeDir, {
+    sourceId: ref.id,
+    sourceLabel: `${ref.id}@${ref.version}`,
+    sourceKind: "upstream",
+    sourceVersion: ref.version,
+  });
+}
+
+export async function makeTreeWritableRecursive(dir: string): Promise<void> {
+  if (!existsSync(dir)) return;
+  await chmod(dir, 0o755).catch(() => undefined);
+  const entries = await readdir(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      await makeTreeWritableRecursive(full);
+    } else if (entry.isFile()) {
+      await chmod(full, 0o644).catch(() => undefined);
+    }
+  }
+}
+
+export function getProjectLocalDsDir(projectRootDir: string, id: string, version: string): string {
+  return path.join(projectRootDir, ".palladio", "ds", `${id}@${version}`);
+}
+
+async function ensureGitInfoExclude(projectRootDir: string, pattern: string): Promise<void> {
+  const gitInfoDir = path.join(projectRootDir, ".git", "info");
+  if (!existsSync(gitInfoDir)) return;
+  const excludePath = path.join(gitInfoDir, "exclude");
+  const current = existsSync(excludePath)
+    ? await readFile(excludePath, "utf8").catch(() => "")
+    : "";
+  const lines = current.split(/\r?\n/).map((line) => line.trim());
+  if (lines.includes(pattern)) return;
+  const suffix = current.length > 0 && !current.endsWith("\n") ? "\n" : "";
+  await writeFile(excludePath, `${current}${suffix}${pattern}\n`, "utf8").catch(() => undefined);
+}
+
+/**
+ * Install an immutable, project-local copy of a materialized DesignSystem release
+ * into `<project>/.palladio/ds/<id>@<version>/` (analogous to `node_modules`).
+ */
+export async function installProjectDesignSystemSnapshot(
+  projectRootDir: string,
+  storeDir: string,
+  id: string,
+  version: string,
+): Promise<string> {
+  const targetDir = getProjectLocalDsDir(projectRootDir, id, version);
+  const markerPath = path.join(targetDir, ".palladio-store-ready");
+  if (existsSync(markerPath)) {
+    await ensureGitInfoExclude(projectRootDir, ".palladio/ds/");
+    return targetDir;
+  }
+
+  const tmpDir = `${targetDir}.tmp-${process.pid}-${Date.now()}`;
+  await mkdir(path.dirname(targetDir), { recursive: true });
+  await rm(tmpDir, { recursive: true, force: true });
+
+  try {
+    await cp(storeDir, tmpDir, { recursive: true });
+    if (existsSync(targetDir)) {
+      await makeTreeWritableRecursive(targetDir).catch(() => undefined);
+      await rm(targetDir, { recursive: true, force: true });
+    }
+    await rename(tmpDir, targetDir);
+    await ensureGitInfoExclude(projectRootDir, ".palladio/ds/");
+    return targetDir;
+  } catch (error) {
+    await makeTreeWritableRecursive(tmpDir).catch(() => undefined);
+    await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+/**
+ * Remove all project-local snapshots for a given DesignSystem id when unbound.
+ */
+export async function removeProjectDesignSystemSnapshots(
+  projectRootDir: string,
+  designSystemId: string,
+): Promise<void> {
+  const dsRoot = path.join(projectRootDir, ".palladio", "ds");
+  if (!existsSync(dsRoot)) return;
+  const entries = await readdir(dsRoot, { withFileTypes: true });
+  for (const item of entries) {
+    if (item.name.startsWith(`${designSystemId}@`)) {
+      const fullPath = path.join(dsRoot, item.name);
+      await makeTreeWritableRecursive(fullPath).catch(() => undefined);
+      await rm(fullPath, { recursive: true, force: true });
+    }
+  }
+}
+
 /**
  * Resolve the effective, layered DesignSystem for a Project workspace by combining:
- * 1. Pinned external DesignSystem releases from `~/.palladio/store/ds/<id>@<version>/` (in order)
+ * 1. Pinned external DesignSystem releases from project-local `.palladio/ds/<id>@<version>/` (in order, auto-installed from global store if needed)
  * 2. Optional local workspace `design-system/` layer (highest precedence; can extend or override).
  */
 export async function resolveWorkspaceDesignSystem(options: {
@@ -259,11 +382,13 @@ export async function resolveWorkspaceDesignSystem(options: {
   const dsService =
     options.designSystemService ?? new DesignSystemService({ homeDir: options.homeDir });
 
+  let manifestId: string | null = null;
   let refs: DesignSystemRef[] = [];
   const manifestPath = path.join(workspaceDir, "palladio.project.json");
   if (existsSync(manifestPath)) {
     try {
       const manifest = ProjectManifestSchema.parse(await readJsonFile(manifestPath));
+      manifestId = manifest.id;
       refs = getProjectDesignSystemRefs(manifest);
     } catch {
       refs = [];
@@ -272,35 +397,78 @@ export async function resolveWorkspaceDesignSystem(options: {
 
   const layers: PartialLayerData[] = [];
   const upstreams: ResolvedWorkspaceDesignSystem["upstreams"] = [];
+  const detachedUpstreams: DesignSystemRef[] = [];
+  const trashedUpstreams: DesignSystemRef[] = [];
+  const missingUpstreams: DesignSystemRef[] = [];
 
   for (const ref of refs) {
     try {
-      const [storeDir, inspected] = await Promise.all([
-        dsService.ensureMaterializedRelease(ref.id, ref.version),
-        dsService.inspect(ref.id, { version: ref.version }),
-      ]);
+      const wsLocalDir = getProjectLocalDsDir(workspaceDir, ref.id, ref.version);
+      const projectSandboxDir = manifestId
+        ? dsService.homeStore.getProjectSandboxDir(manifestId)
+        : null;
+      const sandboxLocalDir = projectSandboxDir
+        ? getProjectLocalDsDir(projectSandboxDir, ref.id, ref.version)
+        : null;
+      const entry = await dsService.homeStore.getDesignSystemEntry(ref.id);
+
+      let resolvedRootDir: string | null = null;
+      if (existsSync(path.join(wsLocalDir, ".palladio-store-ready"))) {
+        resolvedRootDir = wsLocalDir;
+      } else if (
+        sandboxLocalDir &&
+        existsSync(path.join(sandboxLocalDir, ".palladio-store-ready"))
+      ) {
+        resolvedRootDir = sandboxLocalDir;
+      } else if (entry) {
+        const storeDir = dsService.homeStore.getDesignSystemStoreDir(ref.id, ref.version);
+        const storeMarker = path.join(storeDir, ".palladio-store-ready");
+        if (!existsSync(storeMarker) && !entry.trashedAt) {
+          await dsService.ensureMaterializedRelease(ref.id, ref.version);
+        }
+        if (existsSync(storeMarker)) {
+          const installRoot =
+            projectSandboxDir && existsSync(projectSandboxDir) ? projectSandboxDir : workspaceDir;
+          resolvedRootDir = await installProjectDesignSystemSnapshot(
+            installRoot,
+            storeDir,
+            ref.id,
+            ref.version,
+          );
+        }
+      }
+
+      if (!resolvedRootDir) {
+        missingUpstreams.push(ref);
+        continue;
+      }
+
+      const layer = await readUpstreamLayerFromStoreDir(resolvedRootDir, ref);
+      if (!layer) {
+        missingUpstreams.push(ref);
+        continue;
+      }
+
+      const status: UpstreamDesignSystemStatus = !entry
+        ? "detached"
+        : entry.trashedAt
+          ? "trashed"
+          : "active";
+      if (status === "trashed") {
+        trashedUpstreams.push(ref);
+      } else if (status === "detached") {
+        detachedUpstreams.push(ref);
+      }
       upstreams.push({
         id: ref.id,
         version: ref.version,
         tag: ref.tag,
-        rootDir: storeDir,
+        rootDir: resolvedRootDir,
+        status,
       });
-      layers.push({
-        sourceId: ref.id,
-        sourceLabel: `${ref.id}@${ref.version}`,
-        sourceKind: "upstream",
-        sourceVersion: ref.version,
-        rootDir: storeDir,
-        foundation: inspected.snapshot.foundation,
-        principlesMarkdown: inspected.snapshot.foundation.principlesMarkdown,
-        tokens: inspected.snapshot.tokens,
-        components: inspected.snapshot.components,
-        patterns: inspected.snapshot.patterns,
-        exemplars: inspected.snapshot.exemplars,
-        ddrs: inspected.snapshot.ddrs,
-      });
+      layers.push(layer);
     } catch {
-      // Skip unresolvable upstream ref gracefully
+      missingUpstreams.push(ref);
     }
   }
 
@@ -484,6 +652,9 @@ export async function resolveWorkspaceDesignSystem(options: {
     hasLocalDesignSystem: Boolean(localLayer),
     localRootDir: localLayer ? localRootDir : null,
     upstreams,
+    detachedUpstreams,
+    trashedUpstreams,
+    missingUpstreams,
     sources,
     snapshot,
     components,

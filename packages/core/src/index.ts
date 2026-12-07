@@ -78,6 +78,7 @@ export {
   type ResolvedWorkspaceDesignSystem,
   resolveCodeReactFile,
   resolveWorkspaceDesignSystem,
+  type UpstreamDesignSystemStatus,
 } from "./design-system/resolver.js";
 export {
   type DesignSystemFaultInjection,
@@ -168,7 +169,7 @@ export {
   type ProjectUpgradePreview,
   type ProjectUpgradeResult,
 } from "./project/service.js";
-export { resolvePalladioHome } from "./registry/home-store.js";
+export { resolvePalladioHome, type TrashFilter } from "./registry/home-store.js";
 export {
   LivePreviewDiagnostics,
   type LivePreviewDiagnosticsOptions,

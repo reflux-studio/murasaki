@@ -282,6 +282,23 @@ export function registerWorkbenchIpc(
 
   const activeReviewSessions = new Map<string, { projectId: string; draftId?: string | null }>();
 
+  const cleanupProjectRuntime = async (projectId: string): Promise<void> => {
+    for (const [slotKey, entry] of activeReviewSessions.entries()) {
+      if (entry.projectId === projectId) {
+        activeReviewSessions.delete(slotKey);
+        await reviewDiffService
+          .stopReviewSession({
+            projectId: entry.projectId,
+            draftId: entry.draftId,
+            stopDraftServer: true,
+          })
+          .catch(() => undefined);
+      }
+    }
+    await previewManager.stopAllForProject(projectId).catch(() => undefined);
+    await acpSessionManager.disposeProjectSessions(projectId).catch(() => undefined);
+  };
+
   acpSessionManager.onEvent((event) => {
     const win = getWindow();
     if (win && !win.isDestroyed()) {
@@ -291,7 +308,17 @@ export function registerWorkbenchIpc(
 
   // DesignSystem channels
   ipcMain.handle("palladio:ds:list", () => designSystemService.list());
+  ipcMain.handle("palladio:ds:listTrashed", () => designSystemService.list({ trashed: "trashed" }));
   ipcMain.handle("palladio:ds:init", (_e, input) => designSystemService.init(input));
+  ipcMain.handle("palladio:ds:trash", async (_e, id: string) => {
+    await previewManager.stopDesignSystem(id).catch(() => undefined);
+    return designSystemService.trash(id);
+  });
+  ipcMain.handle("palladio:ds:restore", (_e, id: string) => designSystemService.restore(id));
+  ipcMain.handle("palladio:ds:deletePermanently", async (_e, id: string) => {
+    await previewManager.stopDesignSystem(id).catch(() => undefined);
+    return designSystemService.deletePermanently(id);
+  });
   ipcMain.handle("palladio:ds:inspect", (_e, id, options) =>
     designSystemService.inspect(id, options),
   );
@@ -317,7 +344,17 @@ export function registerWorkbenchIpc(
 
   // Project channels
   ipcMain.handle("palladio:project:list", () => projectService.list());
+  ipcMain.handle("palladio:project:listTrashed", () => projectService.list({ trashed: "trashed" }));
   ipcMain.handle("palladio:project:init", (_e, input) => projectService.init(input));
+  ipcMain.handle("palladio:project:trash", async (_e, id: string) => {
+    await cleanupProjectRuntime(id);
+    return projectService.trash(id);
+  });
+  ipcMain.handle("palladio:project:restore", (_e, id: string) => projectService.restore(id));
+  ipcMain.handle("palladio:project:deletePermanently", async (_e, id: string) => {
+    await cleanupProjectRuntime(id);
+    return projectService.deletePermanently(id);
+  });
   ipcMain.handle("palladio:project:inspect", (_e, id, override) =>
     projectService.inspect(id, override),
   );
@@ -685,6 +722,26 @@ export function registerWorkbenchIpc(
   // Skills channels
   ipcMain.handle("palladio:skills:list", () => listBundledSkills());
   ipcMain.handle("palladio:skills:read", (_e, id) => readBundledSkill(id));
+
+  // Trash channels
+  ipcMain.handle("palladio:trash:empty", async () => {
+    const [trashedProjects, trashedDesignSystems] = await Promise.all([
+      projectService.list({ trashed: "trashed" }),
+      designSystemService.list({ trashed: "trashed" }),
+    ]);
+    for (const project of trashedProjects) {
+      await cleanupProjectRuntime(project.id);
+      await projectService.deletePermanently(project.id);
+    }
+    for (const ds of trashedDesignSystems) {
+      await previewManager.stopDesignSystem(ds.id).catch(() => undefined);
+      await designSystemService.deletePermanently(ds.id);
+    }
+    return {
+      deletedProjects: trashedProjects.length,
+      deletedDesignSystems: trashedDesignSystems.length,
+    };
+  });
 
   // System & Settings channels
   ipcMain.handle("palladio:system:getInfo", async () => {

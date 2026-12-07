@@ -4,7 +4,10 @@ import path from "node:path";
 import semver from "semver";
 import type { DesignSystemDiff } from "../design-system/diff.js";
 import {
+  installProjectDesignSystemSnapshot,
+  makeTreeWritableRecursive,
   type ResolvedWorkspaceDesignSystem,
+  removeProjectDesignSystemSnapshots,
   resolveWorkspaceDesignSystem,
 } from "../design-system/resolver.js";
 import { DesignSystemService } from "../design-system/service.js";
@@ -17,7 +20,8 @@ import {
 } from "../errors.js";
 import { readJsonFile, writeFileAtomic, writeJsonAtomic } from "../infra/atomic-file.js";
 import { commitAll, getHeadSha, initRepo, resetMixed } from "../infra/git-sandbox.js";
-import { HomeStore } from "../registry/home-store.js";
+import { PalladioStateDb } from "../infra/state-db.js";
+import { HomeStore, type TrashFilter } from "../registry/home-store.js";
 import { exportStaticHtmlBundle } from "../runtime/static-exporter.js";
 import { type Ddr, DdrIndexSchema, type DesignSystemSnapshot } from "../schemas/design-system.js";
 import {
@@ -66,6 +70,7 @@ export interface ProjectSummary {
   hasLocalDesignSystem: boolean;
   activeDraft: string | null;
   createdAt: string;
+  trashedAt?: string;
 }
 
 export interface ProjectInspection {
@@ -131,9 +136,9 @@ export class ProjectService {
     this.faultInjection = options.faultInjection;
   }
 
-  async requireProjectEntry(id: string) {
+  async requireProjectEntry(id: string, options: { allowTrashed?: boolean } = {}) {
     const entry = await this.homeStore.getProjectEntry(id);
-    if (!entry || !existsSync(entry.sandboxPath)) {
+    if (!entry || !existsSync(entry.sandboxPath) || (!options.allowTrashed && entry.trashedAt)) {
       throw new ProjectNotFoundError(id);
     }
     return entry;
@@ -174,7 +179,7 @@ export class ProjectService {
     const existing = await this.homeStore.getProjectEntry(id);
     const sandboxPath = this.homeStore.getProjectSandboxDir(id);
     if (existing || existsSync(sandboxPath)) {
-      throw new ProjectAlreadyExistsError(id);
+      throw new ProjectAlreadyExistsError(id, { inTrash: Boolean(existing?.trashedAt) });
     }
 
     const requestedList: Array<{ id: string; version?: string }> =
@@ -203,6 +208,11 @@ export class ProjectService {
         createdAt,
         designSystems: refs,
       });
+
+      for (const ref of refs) {
+        const storeDir = this.homeStore.getDesignSystemStoreDir(ref.id, ref.version);
+        await installProjectDesignSystemSnapshot(sandboxPath, storeDir, ref.id, ref.version);
+      }
 
       await initRepo(sandboxPath);
       const refSummary =
@@ -238,15 +248,20 @@ export class ProjectService {
     }
   }
 
-  async list(): Promise<ProjectSummary[]> {
-    const entries = await this.homeStore.listProjectEntries();
-    const results: ProjectSummary[] = [];
-
-    for (const entry of entries) {
+  private async readSummaryFromEntry(entry: {
+    id: string;
+    name: string;
+    sandboxPath: string;
+    designSystemId: string;
+    designSystemVersion: string;
+    createdAt: string;
+    trashedAt?: string;
+  }): Promise<ProjectSummary> {
+    try {
       const manifest = await this.readManifest(entry.sandboxPath);
       const refs = getProjectDesignSystemRefs(manifest);
       const primary = refs[0];
-      results.push({
+      return {
         id: manifest.id,
         name: manifest.name,
         description: manifest.description,
@@ -257,10 +272,123 @@ export class ProjectService {
         hasLocalDesignSystem: existsSync(path.join(entry.sandboxPath, "design-system")),
         activeDraft: manifest.activeDraft,
         createdAt: manifest.createdAt,
-      });
+        ...(entry.trashedAt ? { trashedAt: entry.trashedAt } : {}),
+      };
+    } catch (error) {
+      if (!entry.trashedAt) {
+        throw error;
+      }
+      const fallbackRef: DesignSystemRef | undefined =
+        entry.designSystemId && entry.designSystemId !== "none"
+          ? {
+              id: entry.designSystemId,
+              version: entry.designSystemVersion,
+              tag: `v${entry.designSystemVersion}`,
+            }
+          : undefined;
+      return {
+        id: entry.id,
+        name: entry.name,
+        description: "",
+        sandboxPath: entry.sandboxPath,
+        runtime: "palladio-ui-sdk",
+        designSystems: fallbackRef ? [fallbackRef] : [],
+        ...(fallbackRef ? { designSystem: fallbackRef } : {}),
+        hasLocalDesignSystem: false,
+        activeDraft: null,
+        createdAt: entry.createdAt,
+        trashedAt: entry.trashedAt,
+      };
+    }
+  }
+
+  async list(options: { trashed?: TrashFilter } = {}): Promise<ProjectSummary[]> {
+    const entries = await this.homeStore.listProjectEntries({ trashed: options.trashed });
+    const results: ProjectSummary[] = [];
+
+    for (const entry of entries) {
+      results.push(await this.readSummaryFromEntry(entry));
     }
 
     return results;
+  }
+
+  async trash(id: string): Promise<ProjectSummary> {
+    const entry = await this.homeStore.getProjectEntry(id);
+    if (!entry) {
+      throw new ProjectNotFoundError(id);
+    }
+    const trashedAt = entry.trashedAt ?? new Date().toISOString();
+    const updated = (await this.homeStore.setProjectTrashedAt(id, trashedAt)) ?? {
+      ...entry,
+      trashedAt,
+    };
+    return this.readSummaryFromEntry(updated);
+  }
+
+  async restore(id: string): Promise<ProjectSummary> {
+    const entry = await this.homeStore.getProjectEntry(id);
+    if (!entry || !existsSync(entry.sandboxPath)) {
+      throw new ProjectNotFoundError(id);
+    }
+    const updated = (await this.homeStore.setProjectTrashedAt(id, undefined)) ?? {
+      id: entry.id,
+      name: entry.name,
+      sandboxPath: entry.sandboxPath,
+      designSystemId: entry.designSystemId,
+      designSystemVersion: entry.designSystemVersion,
+      createdAt: entry.createdAt,
+    };
+    return this.readSummaryFromEntry(updated);
+  }
+
+  async deletePermanently(id: string): Promise<{ id: string; deleted: boolean }> {
+    const entry = await this.homeStore.getProjectEntry(id);
+    if (!entry) {
+      throw new ProjectNotFoundError(id);
+    }
+
+    await this.homeStore.unregisterProject(id);
+
+    const targets = [
+      entry.sandboxPath,
+      this.homeStore.getProjectWorktreesDir(id),
+      this.homeStore.getProjectReviewWorktreesDir(id),
+      this.homeStore.getDraftStatePath(id),
+      this.homeStore.getProjectCommentsDir(id),
+      this.homeStore.getProjectVariationsDir(id),
+      this.homeStore.getProjectAcpDir(id),
+      this.homeStore.getProjectCapturesDir(id),
+    ];
+
+    for (const target of targets) {
+      if (existsSync(target)) {
+        await makeTreeWritableRecursive(target).catch(() => undefined);
+        await rm(target, { recursive: true, force: true });
+      }
+    }
+
+    const handoffsDir = this.homeStore.getHandoffsDir();
+    if (existsSync(handoffsDir)) {
+      const files = await readdir(handoffsDir);
+      for (const file of files) {
+        if (file.startsWith(`${id}__`)) {
+          await rm(path.join(handoffsDir, file), { force: true });
+        }
+      }
+    }
+
+    const stateDbPath = this.homeStore.getStateDbPath();
+    if (existsSync(stateDbPath)) {
+      const stateDb = new PalladioStateDb(this.homeStore.homeDir);
+      try {
+        stateDb.deleteProjectData(id);
+      } finally {
+        stateDb.close();
+      }
+    }
+
+    return { id, deleted: true };
   }
 
   async inspect(id: string, targetDirOverride?: string): Promise<ProjectInspection> {
@@ -332,6 +460,8 @@ export class ProjectService {
     };
 
     await writeJsonAtomic(manifestPath, nextManifest);
+    const storeDir = this.homeStore.getDesignSystemStoreDir(ref.id, ref.version);
+    await installProjectDesignSystemSnapshot(entry.sandboxPath, storeDir, ref.id, ref.version);
     const commitSha = await commitAll(
       entry.sandboxPath,
       `chore: bind design system ${ref.id}@${ref.version}`,
@@ -364,6 +494,7 @@ export class ProjectService {
     };
 
     await writeJsonAtomic(manifestPath, nextManifest);
+    await removeProjectDesignSystemSnapshots(entry.sandboxPath, designSystemId);
     const commitSha = await commitAll(
       entry.sandboxPath,
       `chore: unbind design system ${designSystemId}`,
@@ -513,6 +644,13 @@ export class ProjectService {
 
     try {
       await writeJsonAtomic(manifestPath, nextManifest);
+      const storeDir = this.homeStore.getDesignSystemStoreDir(targetRef.id, resolvedVersion);
+      await installProjectDesignSystemSnapshot(
+        entry.sandboxPath,
+        storeDir,
+        targetRef.id,
+        resolvedVersion,
+      );
       await this.faultInjection?.afterManifestBeforeCommit?.();
 
       const commitSha = await commitAll(

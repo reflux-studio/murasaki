@@ -86,7 +86,9 @@ import type {
   SelectedElementAnchor,
   StartReviewSessionInput,
   TokenExportFormat,
+  TrashFilter,
   UpdateCommentInput,
+  UpstreamDesignSystemStatus,
   ValidationResult,
   VariationSetRecord,
 } from "@palladio/core";
@@ -182,7 +184,9 @@ export type {
   SelectedElementAnchor,
   StartReviewSessionInput,
   TokenExportFormat,
+  TrashFilter,
   UpdateCommentInput,
+  UpstreamDesignSystemStatus,
   ValidationResult,
   VariationSetRecord,
 };
@@ -223,7 +227,13 @@ export interface CommentsChangedEvent {
 export interface PalladioDesktopApi {
   ds: {
     list: () => Promise<DesignSystemSummary[]>;
+    listTrashed: () => Promise<DesignSystemSummary[]>;
     init: (input: InitDesignSystemInput) => Promise<DesignSystemSummary>;
+    trash: (id: string) => Promise<DesignSystemSummary>;
+    restore: (id: string) => Promise<DesignSystemSummary>;
+    deletePermanently: (
+      id: string,
+    ) => Promise<{ id: string; deleted: boolean; removedStoreDirs: string[] }>;
     inspect: (id: string, options?: { version?: string }) => Promise<InspectDesignSystemResult>;
     validate: (id: string) => Promise<ValidationResult>;
     listVersions: (id: string) => Promise<ReleaseRecord[]>;
@@ -243,7 +253,11 @@ export interface PalladioDesktopApi {
   };
   project: {
     list: () => Promise<ProjectSummary[]>;
+    listTrashed: () => Promise<ProjectSummary[]>;
     init: (input: InitProjectInput) => Promise<ProjectSummary>;
+    trash: (id: string) => Promise<ProjectSummary>;
+    restore: (id: string) => Promise<ProjectSummary>;
+    deletePermanently: (id: string) => Promise<{ id: string; deleted: boolean }>;
     inspect: (id: string, targetDirOverride?: string) => Promise<ProjectInspection>;
     inspectResolvedDs: (id: string, draftId?: string) => Promise<ResolvedWorkspaceDesignSystem>;
     exportResolvedTokens: (
@@ -496,6 +510,9 @@ export interface PalladioDesktopApi {
   skills: {
     list: () => Promise<PalladioSkillEntry[]>;
     read: (id: PalladioSkillId) => Promise<string>;
+  };
+  trash: {
+    empty: () => Promise<{ deletedProjects: number; deletedDesignSystems: number }>;
   };
   system: {
     getInfo: () => Promise<WorkbenchSystemInfo>;

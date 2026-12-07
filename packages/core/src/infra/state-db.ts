@@ -886,6 +886,38 @@ export class PalladioStateDb {
     return handoffPath;
   }
 
+  deleteProjectData(projectId: string): void {
+    const db = this.getDb();
+    const prefix = `${projectId}::%`;
+    db.exec("BEGIN");
+    try {
+      db.prepare(
+        `DELETE FROM agent_messages
+         WHERE draft_key IN (SELECT id FROM agent_threads WHERE project_id = ?)
+            OR draft_key LIKE ?`,
+      ).run(projectId, prefix);
+      db.prepare(
+        `DELETE FROM agent_provider_threads
+         WHERE draft_key IN (SELECT id FROM agent_threads WHERE project_id = ?)
+            OR draft_key LIKE ?`,
+      ).run(projectId, prefix);
+      db.prepare("DELETE FROM agent_sessions WHERE project_id = ? OR draft_key LIKE ?").run(
+        projectId,
+        prefix,
+      );
+      db.prepare("DELETE FROM agent_threads WHERE project_id = ?").run(projectId);
+      db.prepare("DELETE FROM comment_threads WHERE project_id = ?").run(projectId);
+      db.exec("COMMIT");
+    } catch (error) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback failure
+      }
+      throw error;
+    }
+  }
+
   close(): void {
     if (this.db) {
       try {

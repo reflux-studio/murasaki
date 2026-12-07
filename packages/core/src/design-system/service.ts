@@ -26,7 +26,7 @@ import {
   resetMixed,
   showFileAtRef,
 } from "../infra/git-sandbox.js";
-import { HomeStore } from "../registry/home-store.js";
+import { HomeStore, type TrashFilter } from "../registry/home-store.js";
 import {
   DesignSystemIdSchema,
   type DesignSystemManifest,
@@ -63,6 +63,7 @@ export interface DesignSystemSummary {
   currentVersion: string | null;
   releaseCount: number;
   createdAt: string;
+  trashedAt?: string;
 }
 
 export interface InspectDesignSystemResult {
@@ -248,9 +249,9 @@ export class DesignSystemService {
     this.faultInjection = options.faultInjection;
   }
 
-  private async requireEntry(id: string) {
+  private async requireEntry(id: string, options: { allowTrashed?: boolean } = {}) {
     const entry = await this.homeStore.getDesignSystemEntry(id);
-    if (!entry || !existsSync(entry.sandboxPath)) {
+    if (!entry || !existsSync(entry.sandboxPath) || (!options.allowTrashed && entry.trashedAt)) {
       throw new DesignSystemNotFoundError(id);
     }
     return entry;
@@ -266,7 +267,7 @@ export class DesignSystemService {
     const existing = await this.homeStore.getDesignSystemEntry(id);
     const sandboxPath = this.homeStore.getDesignSystemSandboxDir(id);
     if (existing || existsSync(sandboxPath)) {
-      throw new DesignSystemAlreadyExistsError(id);
+      throw new DesignSystemAlreadyExistsError(id, { inTrash: Boolean(existing?.trashedAt) });
     }
 
     const createdAt = new Date().toISOString();
@@ -313,14 +314,17 @@ export class DesignSystemService {
     }
   }
 
-  async list(): Promise<DesignSystemSummary[]> {
-    const entries = await this.homeStore.listDesignSystemEntries();
-    const summaries: DesignSystemSummary[] = [];
-
-    for (const entry of entries) {
+  private async readSummaryFromEntry(entry: {
+    id: string;
+    name: string;
+    sandboxPath: string;
+    createdAt: string;
+    trashedAt?: string;
+  }): Promise<DesignSystemSummary> {
+    try {
       const manifestRaw = await readFile(path.join(entry.sandboxPath, "palladio.ds.json"), "utf8");
       const manifest = JSON.parse(manifestRaw) as DesignSystemManifest;
-      summaries.push({
+      return {
         id: manifest.id,
         name: manifest.name,
         description: manifest.description,
@@ -328,10 +332,97 @@ export class DesignSystemService {
         currentVersion: manifest.currentVersion,
         releaseCount: manifest.releases.length,
         createdAt: manifest.createdAt,
-      });
+        ...(entry.trashedAt ? { trashedAt: entry.trashedAt } : {}),
+      };
+    } catch (error) {
+      if (!entry.trashedAt) {
+        throw error;
+      }
+      return {
+        id: entry.id,
+        name: entry.name,
+        description: "",
+        sandboxPath: entry.sandboxPath,
+        currentVersion: null,
+        releaseCount: 0,
+        createdAt: entry.createdAt,
+        trashedAt: entry.trashedAt,
+      };
+    }
+  }
+
+  async list(options: { trashed?: TrashFilter } = {}): Promise<DesignSystemSummary[]> {
+    const entries = await this.homeStore.listDesignSystemEntries({ trashed: options.trashed });
+    const summaries: DesignSystemSummary[] = [];
+
+    for (const entry of entries) {
+      summaries.push(await this.readSummaryFromEntry(entry));
     }
 
     return summaries;
+  }
+
+  async trash(id: string): Promise<DesignSystemSummary> {
+    const entry = await this.homeStore.getDesignSystemEntry(id);
+    if (!entry) {
+      throw new DesignSystemNotFoundError(id);
+    }
+    const trashedAt = entry.trashedAt ?? new Date().toISOString();
+    const updated = (await this.homeStore.setDesignSystemTrashedAt(id, trashedAt)) ?? {
+      ...entry,
+      trashedAt,
+    };
+    return this.readSummaryFromEntry(updated);
+  }
+
+  async restore(id: string): Promise<DesignSystemSummary> {
+    const entry = await this.homeStore.getDesignSystemEntry(id);
+    if (!entry || !existsSync(entry.sandboxPath)) {
+      throw new DesignSystemNotFoundError(id);
+    }
+    const updated = (await this.homeStore.setDesignSystemTrashedAt(id, undefined)) ?? {
+      id: entry.id,
+      name: entry.name,
+      sandboxPath: entry.sandboxPath,
+      createdAt: entry.createdAt,
+    };
+    return this.readSummaryFromEntry(updated);
+  }
+
+  async deletePermanently(
+    id: string,
+  ): Promise<{ id: string; deleted: boolean; removedStoreDirs: string[] }> {
+    const entry = await this.homeStore.getDesignSystemEntry(id);
+    if (!entry) {
+      throw new DesignSystemNotFoundError(id);
+    }
+
+    await this.homeStore.unregisterDesignSystem(id);
+
+    if (existsSync(entry.sandboxPath)) {
+      await this.makeTreeWritable(entry.sandboxPath).catch(() => undefined);
+      await rm(entry.sandboxPath, { recursive: true, force: true });
+    }
+
+    const removedStoreDirs: string[] = [];
+    const storeRoot = this.homeStore.getDesignSystemStoreRootDir();
+    if (existsSync(storeRoot)) {
+      const entries = await readdir(storeRoot, { withFileTypes: true });
+      for (const item of entries) {
+        if (item.name.startsWith(`${id}@`)) {
+          const fullPath = path.join(storeRoot, item.name);
+          await this.makeTreeWritable(fullPath).catch(() => undefined);
+          await rm(fullPath, { recursive: true, force: true });
+          removedStoreDirs.push(item.name);
+        }
+      }
+    }
+
+    return {
+      id,
+      deleted: true,
+      removedStoreDirs: removedStoreDirs.sort(),
+    };
   }
 
   async validate(id: string): Promise<ValidationResult> {

@@ -79,6 +79,7 @@ export function App() {
     dsVersions,
     projects,
     selectedProjectId,
+    projectResolvedDs,
     drafts,
     activeDraftId,
     settings,
@@ -93,7 +94,12 @@ export function App() {
     openProjectWorkspace,
     initDesignSystem,
     releaseDesignSystem,
+    trashDesignSystem,
+    restoreDesignSystem,
     initProject,
+    trashProject,
+    unbindProjectDesignSystem,
+    rebindProjectDesignSystem,
     createDraft,
     switchDraft,
     discardDraft,
@@ -119,6 +125,7 @@ export function App() {
   const [newDraftOpen, setNewDraftOpen] = useState(false);
   const [newDraftId, setNewDraftId] = useState("req-11");
   const [newDraftTitle, setNewDraftTitle] = useState("Requirement 11 Drawer Flow");
+  const [dismissedDetachedKey, setDismissedDetachedKey] = useState<string | null>(null);
 
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     try {
@@ -337,7 +344,7 @@ export function App() {
             ) : isHome ? (
               <div className="flex items-center gap-2 text-[13px]">
                 <PalladioLogo data-palladio-logo className="size-5 shrink-0" />
-                <span className="font-semibold tracking-tight text-foreground">Palladio</span>
+                <span className="font-semibold tracking-tight text-foreground">Murasaki</span>
                 <span className="text-muted-foreground/45">/</span>
                 <span className="text-muted-foreground">{t("nav.workspace")}</span>
               </div>
@@ -439,6 +446,18 @@ export function App() {
                         <PlusIcon className="size-3.5" />
                         {t("nav.newDesignSystemMenu")}
                       </DropdownMenuItem>
+                      {selectedDsId && (
+                        <>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            onClick={() => void trashDesignSystem(selectedDsId)}
+                            className="text-destructive focus:text-destructive"
+                          >
+                            <Trash2Icon className="size-3.5" />
+                            {t("nav.trashCurrentDs")}
+                          </DropdownMenuItem>
+                        </>
+                      )}
                     </DropdownMenuContent>
                   </DropdownMenu>
                 ) : (
@@ -514,6 +533,14 @@ export function App() {
                               {t("nav.discardDraft", { draftId: activeDraftId })}
                             </DropdownMenuItem>
                           )}
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            onClick={() => void trashProject(selectedProjectId)}
+                            className="text-destructive focus:text-destructive"
+                          >
+                            <Trash2Icon className="size-3.5" />
+                            {t("nav.trashCurrentProject")}
+                          </DropdownMenuItem>
                         </>
                       )}
                     </DropdownMenuContent>
@@ -664,6 +691,153 @@ export function App() {
                 <div className="fixed inset-0 z-50 cursor-col-resize select-none" />
               )}
               <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
+                {workspaceMode === "project" &&
+                  projectResolvedDs &&
+                  (() => {
+                    const missing = projectResolvedDs.missingUpstreams ?? [];
+                    const trashed = projectResolvedDs.trashedUpstreams ?? [];
+                    const detached = projectResolvedDs.detachedUpstreams ?? [];
+                    const releasedSystems = designSystems.filter((d) => d.currentVersion !== null);
+
+                    if (missing.length > 0) {
+                      const refsText = missing.map((r) => `${r.id}@${r.version}`).join(", ");
+                      const primaryRef = missing[0];
+                      return (
+                        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-destructive/25 bg-destructive/10 px-4 py-1.5 text-xs text-foreground">
+                          <div className="flex items-center gap-2">
+                            <AlertCircleIcon className="size-3.5 shrink-0 text-destructive" />
+                            <span>{t("project.dsMissingBanner", { refs: refsText })}</span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {primaryRef && releasedSystems.length > 0 && (
+                              <DropdownMenu>
+                                <DropdownMenuTrigger asChild>
+                                  <Button size="xs" variant="outline" disabled={busy}>
+                                    {t("project.rebindDsAction")}
+                                  </Button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end" className="w-56">
+                                  {releasedSystems.map((ds) => (
+                                    <DropdownMenuItem
+                                      key={ds.id}
+                                      onClick={() =>
+                                        void rebindProjectDesignSystem(primaryRef.id, ds.id)
+                                      }
+                                      className="justify-between"
+                                    >
+                                      <span className="truncate">{ds.name}</span>
+                                      <span className="font-mono text-[11px] text-muted-foreground">
+                                        v{ds.currentVersion}
+                                      </span>
+                                    </DropdownMenuItem>
+                                  ))}
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+                            )}
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={busy}
+                              onClick={() => {
+                                void (async () => {
+                                  for (const ref of missing) {
+                                    await unbindProjectDesignSystem(ref.id);
+                                  }
+                                })();
+                              }}
+                            >
+                              {t("project.unbindDsAction")}
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    if (trashed.length > 0) {
+                      const refsText = trashed.map((r) => `${r.id}@${r.version}`).join(", ");
+                      const primaryRef = trashed[0];
+                      return (
+                        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/25 bg-amber-500/10 px-4 py-1.5 text-xs text-foreground">
+                          <div className="flex items-center gap-2">
+                            <AlertCircleIcon className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                            <span>{t("project.dsTrashedBanner", { refs: refsText })}</span>
+                          </div>
+                          {primaryRef && (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={busy}
+                              onClick={() => void restoreDesignSystem(primaryRef.id)}
+                            >
+                              {t("project.restoreDsAction")}
+                            </Button>
+                          )}
+                        </div>
+                      );
+                    }
+
+                    const detachedKey = `${selectedProjectId ?? ""}:${detached
+                      .map((r) => `${r.id}@${r.version}`)
+                      .join(",")}`;
+                    if (detached.length > 0 && dismissedDetachedKey !== detachedKey) {
+                      const refsText = detached.map((r) => `${r.id}@${r.version}`).join(", ");
+                      const primaryRef = detached[0];
+                      return (
+                        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-muted/60 px-4 py-1.5 text-xs text-muted-foreground">
+                          <div className="flex items-center gap-2">
+                            <AlertCircleIcon className="size-3.5 shrink-0" />
+                            <span>{t("project.dsDetachedBanner", { refs: refsText })}</span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {primaryRef && releasedSystems.length > 0 && (
+                              <DropdownMenu>
+                                <DropdownMenuTrigger asChild>
+                                  <Button size="xs" variant="outline" disabled={busy}>
+                                    {t("project.rebindDsAction")}
+                                  </Button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end" className="w-56">
+                                  {releasedSystems.map((ds) => (
+                                    <DropdownMenuItem
+                                      key={ds.id}
+                                      onClick={() =>
+                                        void rebindProjectDesignSystem(primaryRef.id, ds.id)
+                                      }
+                                      className="justify-between"
+                                    >
+                                      <span className="truncate">{ds.name}</span>
+                                      <span className="font-mono text-[11px] text-muted-foreground">
+                                        v{ds.currentVersion}
+                                      </span>
+                                    </DropdownMenuItem>
+                                  ))}
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+                            )}
+                            {primaryRef && (
+                              <Button
+                                size="xs"
+                                variant="ghost"
+                                disabled={busy}
+                                onClick={() => void unbindProjectDesignSystem(primaryRef.id)}
+                              >
+                                {t("project.unbindDsAction")}
+                              </Button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setDismissedDetachedKey(detachedKey)}
+                              className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+                            >
+                              <XIcon className="size-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    return null;
+                  })()}
                 <ErrorBoundary
                   key={activeTab}
                   resetKey={activeTab}

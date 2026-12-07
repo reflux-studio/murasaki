@@ -112,12 +112,14 @@ interface WorkbenchState {
   commandPaletteOpen: boolean;
 
   designSystems: DesignSystemSummary[];
+  trashedDesignSystems: DesignSystemSummary[];
   selectedDsId: string | null;
   selectedDsVersion: string | undefined;
   dsVersions: ReleaseRecord[];
   dsInspection: InspectDesignSystemResult | null;
 
   projects: ProjectSummary[];
+  trashedProjects: ProjectSummary[];
   selectedProjectId: string | null;
   projectInspection: ProjectInspection | null;
   projectResolvedDs: ResolvedWorkspaceDesignSystem | null;
@@ -191,6 +193,7 @@ interface WorkbenchState {
   loadCanvas: () => Promise<void>;
 
   bootstrapAll: () => Promise<void>;
+  refreshTrash: () => Promise<void>;
   refreshDesignSystem: (dsId?: string, version?: string) => Promise<void>;
   refreshProjectAndDrafts: (projectId?: string) => Promise<void>;
   refreshProjectResolvedDs: () => Promise<void>;
@@ -206,12 +209,25 @@ interface WorkbenchState {
     bump: "patch" | "minor" | "major",
     notes: string,
   ) => Promise<boolean>;
+  trashDesignSystem: (id: string) => Promise<boolean>;
+  restoreDesignSystem: (id: string) => Promise<boolean>;
+  deleteDesignSystemPermanently: (id: string) => Promise<boolean>;
   exportTokens: (format: TokenExportFormat) => Promise<string>;
   exportProjectTokens: (format: TokenExportFormat) => Promise<string>;
   saveFoundation: (foundation: Foundation, principlesMarkdown?: string) => Promise<void>;
   saveComponentAndSync: (component: ProductComponent, tsxSource?: string) => Promise<void>;
 
   initProject: (input: InitProjectInput & { releaseInitialIfNeeded?: boolean }) => Promise<boolean>;
+  trashProject: (id: string) => Promise<boolean>;
+  restoreProject: (id: string) => Promise<boolean>;
+  deleteProjectPermanently: (id: string) => Promise<boolean>;
+  emptyTrash: () => Promise<boolean>;
+  unbindProjectDesignSystem: (designSystemId: string) => Promise<boolean>;
+  rebindProjectDesignSystem: (
+    oldDsId: string,
+    newDsId: string,
+    version?: string,
+  ) => Promise<boolean>;
   createDraft: (input: CreateDraftInput) => Promise<boolean>;
   switchDraft: (draftId: string) => Promise<void>;
   discardDraft: (draftId: string) => Promise<void>;
@@ -333,12 +349,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   commandPaletteOpen: false,
 
   designSystems: [],
+  trashedDesignSystems: [],
   selectedDsId: null,
   selectedDsVersion: undefined,
   dsVersions: [],
   dsInspection: null,
 
   projects: [],
+  trashedProjects: [],
   selectedProjectId: null,
   projectInspection: null,
   projectResolvedDs: null,
@@ -602,16 +620,27 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set({ busy: true, errorMessage: null });
     try {
       const wasInitialized = get().initialized;
-      const [designSystems, projects, servers, adapters, skills, systemInfo, settings] =
-        await Promise.all([
-          window.palladio.ds.list(),
-          window.palladio.project.list(),
-          window.palladio.runtime.status(),
-          window.palladio.acp.discoverAdapters(),
-          window.palladio.skills.list(),
-          window.palladio.system.getInfo(),
-          window.palladio.system.getSettings(),
-        ]);
+      const [
+        designSystems,
+        trashedDesignSystems,
+        projects,
+        trashedProjects,
+        servers,
+        adapters,
+        skills,
+        systemInfo,
+        settings,
+      ] = await Promise.all([
+        window.palladio.ds.list(),
+        window.palladio.ds.listTrashed(),
+        window.palladio.project.list(),
+        window.palladio.project.listTrashed(),
+        window.palladio.runtime.status(),
+        window.palladio.acp.discoverAdapters(),
+        window.palladio.skills.list(),
+        window.palladio.system.getInfo(),
+        window.palladio.system.getSettings(),
+      ]);
 
       applyLocalePreference(settings.locale);
       applyThemePreference(settings.theme);
@@ -642,7 +671,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       set({
         initialized: true,
         designSystems,
+        trashedDesignSystems,
         projects,
+        trashedProjects,
         servers,
         adapters,
         selectedAdapterId: wasInitialized ? get().selectedAdapterId : firstAvailable,
@@ -663,6 +694,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     } finally {
       set({ busy: false });
     }
+  },
+
+  refreshTrash: async () => {
+    const [trashedDesignSystems, trashedProjects] = await Promise.all([
+      window.palladio.ds.listTrashed(),
+      window.palladio.project.listTrashed(),
+    ]);
+    set({ trashedDesignSystems, trashedProjects });
   },
 
   refreshDesignSystem: async (dsIdArg, versionArg) => {
@@ -858,6 +897,95 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
+  trashDesignSystem: async (id) => {
+    set({ busy: true, errorMessage: null });
+    try {
+      await window.palladio.ds.trash(id);
+      const [designSystems, trashedDesignSystems, servers] = await Promise.all([
+        window.palladio.ds.list(),
+        window.palladio.ds.listTrashed(),
+        window.palladio.runtime.status(),
+      ]);
+      const isActiveStandalone =
+        get().workspaceMode === "design-system" && get().selectedDsId === id;
+      set({
+        designSystems,
+        trashedDesignSystems,
+        servers,
+        ...(isActiveStandalone
+          ? {
+              selectedDsId: null,
+              selectedDsVersion: undefined,
+              dsVersions: [],
+              dsInspection: null,
+              activeTab: "home" as const,
+              workspaceMode: "home" as const,
+            }
+          : {}),
+        statusBanner: tCurrent("store.dsTrashed", { id }),
+      });
+      if (get().workspaceMode === "project") {
+        await get().refreshProjectResolvedDs();
+      }
+      return true;
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+      return false;
+    } finally {
+      set({ busy: false });
+    }
+  },
+
+  restoreDesignSystem: async (id) => {
+    set({ busy: true, errorMessage: null });
+    try {
+      await window.palladio.ds.restore(id);
+      const [designSystems, trashedDesignSystems] = await Promise.all([
+        window.palladio.ds.list(),
+        window.palladio.ds.listTrashed(),
+      ]);
+      set({
+        designSystems,
+        trashedDesignSystems,
+        statusBanner: tCurrent("store.dsRestored", { id }),
+      });
+      if (get().workspaceMode === "project") {
+        await get().refreshProjectResolvedDs();
+      }
+      return true;
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+      return false;
+    } finally {
+      set({ busy: false });
+    }
+  },
+
+  deleteDesignSystemPermanently: async (id) => {
+    set({ busy: true, errorMessage: null });
+    try {
+      await window.palladio.ds.deletePermanently(id);
+      const [trashedDesignSystems, servers] = await Promise.all([
+        window.palladio.ds.listTrashed(),
+        window.palladio.runtime.status(),
+      ]);
+      set({
+        trashedDesignSystems,
+        servers,
+        statusBanner: tCurrent("store.dsDeleted", { id }),
+      });
+      if (get().workspaceMode === "project") {
+        await get().refreshProjectResolvedDs();
+      }
+      return true;
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+      return false;
+    } finally {
+      set({ busy: false });
+    }
+  },
+
   exportTokens: async (format) => {
     const { selectedDsId, selectedDsVersion } = get();
     if (!selectedDsId) {
@@ -966,6 +1094,192 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           dsVersion: primaryRef?.version ?? "0.0.0",
         }),
       });
+      return true;
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+      return false;
+    } finally {
+      set({ busy: false });
+    }
+  },
+
+  trashProject: async (id) => {
+    set({ busy: true, errorMessage: null });
+    try {
+      await window.palladio.project.trash(id);
+      const [projects, trashedProjects, servers] = await Promise.all([
+        window.palladio.project.list(),
+        window.palladio.project.listTrashed(),
+        window.palladio.runtime.status(),
+      ]);
+      const isSelected = get().selectedProjectId === id;
+      set({
+        projects,
+        trashedProjects,
+        servers,
+        ...(isSelected
+          ? {
+              selectedProjectId: null,
+              projectInspection: null,
+              projectResolvedDs: null,
+              exceptionsResult: null,
+              drafts: [],
+              activeDraftId: null,
+              canvasDoc: null,
+              canvasContextKey: null,
+              canvasPersisted: false,
+              discoveredModules: [],
+              activeCanvasPageId: null,
+              selectedFrameId: null,
+              selectedElement: null,
+              selectedElements: [],
+              comments: [],
+              checkedCommentIds: [],
+              activeCommentId: null,
+              variations: [],
+              auditReport: null,
+              reviewRefs: [],
+              reviewSession: null,
+              rightDrawer: null,
+              activeTab: "home" as const,
+              workspaceMode: "home" as const,
+            }
+          : {}),
+        statusBanner: tCurrent("store.projectTrashed", { id }),
+      });
+      return true;
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+      return false;
+    } finally {
+      set({ busy: false });
+    }
+  },
+
+  restoreProject: async (id) => {
+    set({ busy: true, errorMessage: null });
+    try {
+      await window.palladio.project.restore(id);
+      const [projects, trashedProjects] = await Promise.all([
+        window.palladio.project.list(),
+        window.palladio.project.listTrashed(),
+      ]);
+      set({
+        projects,
+        trashedProjects,
+        statusBanner: tCurrent("store.projectRestored", { id }),
+      });
+      return true;
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+      return false;
+    } finally {
+      set({ busy: false });
+    }
+  },
+
+  deleteProjectPermanently: async (id) => {
+    set({ busy: true, errorMessage: null });
+    try {
+      await window.palladio.project.deletePermanently(id);
+      const [trashedProjects, servers] = await Promise.all([
+        window.palladio.project.listTrashed(),
+        window.palladio.runtime.status(),
+      ]);
+      set({
+        trashedProjects,
+        servers,
+        statusBanner: tCurrent("store.projectDeleted", { id }),
+      });
+      return true;
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+      return false;
+    } finally {
+      set({ busy: false });
+    }
+  },
+
+  emptyTrash: async () => {
+    set({ busy: true, errorMessage: null });
+    try {
+      const res = await window.palladio.trash.empty();
+      const [trashedProjects, trashedDesignSystems, servers] = await Promise.all([
+        window.palladio.project.listTrashed(),
+        window.palladio.ds.listTrashed(),
+        window.palladio.runtime.status(),
+      ]);
+      set({
+        trashedProjects,
+        trashedDesignSystems,
+        servers,
+        statusBanner: tCurrent("store.trashEmptied", {
+          projects: res.deletedProjects,
+          designSystems: res.deletedDesignSystems,
+        }),
+      });
+      if (get().workspaceMode === "project") {
+        await get().refreshProjectResolvedDs();
+      }
+      return true;
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+      return false;
+    } finally {
+      set({ busy: false });
+    }
+  },
+
+  unbindProjectDesignSystem: async (designSystemId) => {
+    const projectId = get().selectedProjectId;
+    if (!projectId) return false;
+    set({ busy: true, errorMessage: null });
+    try {
+      await window.palladio.project.unbindDesignSystem(projectId, designSystemId);
+      const draftId = get().activeDraftId ?? undefined;
+      const running = get().servers.some(
+        (s) => s.alive && s.projectId === projectId && s.draftId === (draftId ?? null),
+      );
+      if (running) {
+        await window.palladio.runtime.stop(projectId, draftId).catch(() => undefined);
+        await window.palladio.runtime.start(projectId, draftId).catch(() => undefined);
+      }
+      const projects = await window.palladio.project.list();
+      set({
+        projects,
+        statusBanner: tCurrent("store.dsUnbound", { id: designSystemId }),
+      });
+      await Promise.all([get().refreshProjectAndDrafts(projectId), get().refreshServers()]);
+      return true;
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+      return false;
+    } finally {
+      set({ busy: false });
+    }
+  },
+
+  rebindProjectDesignSystem: async (oldDsId, newDsId, version) => {
+    const projectId = get().selectedProjectId;
+    if (!projectId) return false;
+    set({ busy: true, errorMessage: null });
+    try {
+      await window.palladio.project.unbindDesignSystem(projectId, oldDsId);
+      await window.palladio.project.bindDesignSystem(projectId, newDsId, version);
+      const draftId = get().activeDraftId ?? undefined;
+      const running = get().servers.some(
+        (s) => s.alive && s.projectId === projectId && s.draftId === (draftId ?? null),
+      );
+      if (running) {
+        await window.palladio.runtime.stop(projectId, draftId).catch(() => undefined);
+        await window.palladio.runtime.start(projectId, draftId).catch(() => undefined);
+      }
+      const projects = await window.palladio.project.list();
+      set({
+        projects,
+        statusBanner: tCurrent("store.dsRebound", { fromId: oldDsId, toId: newDsId }),
+      });
+      await Promise.all([get().refreshProjectAndDrafts(projectId), get().refreshServers()]);
       return true;
     } catch (error) {
       set({ errorMessage: toErrMessage(error) });

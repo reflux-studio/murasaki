@@ -8,7 +8,11 @@ import type {
 const palladioApi: PalladioDesktopApi = {
   ds: {
     list: () => ipcRenderer.invoke("palladio:ds:list"),
+    listTrashed: () => ipcRenderer.invoke("palladio:ds:listTrashed"),
     init: (input) => ipcRenderer.invoke("palladio:ds:init", input),
+    trash: (id) => ipcRenderer.invoke("palladio:ds:trash", id),
+    restore: (id) => ipcRenderer.invoke("palladio:ds:restore", id),
+    deletePermanently: (id) => ipcRenderer.invoke("palladio:ds:deletePermanently", id),
     inspect: (id, options) => ipcRenderer.invoke("palladio:ds:inspect", id, options),
     validate: (id) => ipcRenderer.invoke("palladio:ds:validate", id),
     listVersions: (id) => ipcRenderer.invoke("palladio:ds:listVersions", id),
@@ -22,7 +26,11 @@ const palladioApi: PalladioDesktopApi = {
   },
   project: {
     list: () => ipcRenderer.invoke("palladio:project:list"),
+    listTrashed: () => ipcRenderer.invoke("palladio:project:listTrashed"),
     init: (input) => ipcRenderer.invoke("palladio:project:init", input),
+    trash: (id) => ipcRenderer.invoke("palladio:project:trash", id),
+    restore: (id) => ipcRenderer.invoke("palladio:project:restore", id),
+    deletePermanently: (id) => ipcRenderer.invoke("palladio:project:deletePermanently", id),
     inspect: (id, targetDirOverride) =>
       ipcRenderer.invoke("palladio:project:inspect", id, targetDirOverride),
     inspectResolvedDs: (id, draftId) =>
@@ -172,6 +180,9 @@ const palladioApi: PalladioDesktopApi = {
   skills: {
     list: () => ipcRenderer.invoke("palladio:skills:list"),
     read: (id) => ipcRenderer.invoke("palladio:skills:read", id),
+  },
+  trash: {
+    empty: () => ipcRenderer.invoke("palladio:trash:empty"),
   },
   system: {
     getInfo: () => ipcRenderer.invoke("palladio:system:getInfo"),

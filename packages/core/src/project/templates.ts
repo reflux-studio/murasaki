@@ -35,6 +35,7 @@ function createProjectGitignore(): string {
     "node_modules",
     "dist/",
     ".palladio/dist/",
+    ".palladio/ds/",
     ".palladio/.entries/",
     ".DS_Store",
     "*.tsbuildinfo",

@@ -47,6 +47,8 @@ export const zhCN: Record<TranslationKey, string> = {
   "nav.isolatedDrafts": "隔离草案 ({{count}})",
   "nav.newDraftMenu": "新建草案工作树…",
   "nav.discardDraft": "丢弃 {{draftId}}",
+  "nav.trashCurrentProject": "将项目移入废纸篓…",
+  "nav.trashCurrentDs": "将设计体系移入废纸篓…",
 
   // Top-level Modals (App.tsx)
   "modals.initDs.title": "初始化设计体系",
@@ -124,11 +126,38 @@ export const zhCN: Record<TranslationKey, string> = {
   "home.step2": "第 2 步",
   "home.onboardProjTitle": "创建 Pure-UI 项目",
   "home.onboardProjDesc":
-    "绑定 DesignSystem 版本，开启由 Palladio 内置编译器与 @ui-sdk 运行时驱动的无限多态画布。",
+    "绑定 DesignSystem 版本，开启由 Murasaki 内置编译器与 @ui-sdk 运行时驱动的无限多态画布。",
   "home.onboardProjAction": "创建项目",
   "home.livingSystemSubtitle": "五层活体设计体系",
   "home.releaseCount": "{{count}} 个版本",
   "home.noMatches": "没有与“{{query}}”匹配的项目或设计体系。",
+  "home.trash": "废纸篓",
+  "home.trashEmptyTitle": "废纸篓为空",
+  "home.trashEmptyDesc": "移入废纸篓的项目与设计体系会保留在此，可随时还原或永久删除。",
+  "home.moveToTrash": "移入废纸篓",
+  "home.restore": "还原",
+  "home.deletePermanently": "永久删除",
+  "home.emptyTrash": "清空废纸篓",
+  "home.trashedAt": "移入时间 {{time}}",
+  "home.trashCountSummary": "废纸篓共 {{count}} 项",
+  "home.confirmDeleteTitle": "确认永久删除“{{name}}”？",
+  "home.confirmDeleteProjectDesc":
+    "此操作将永久删除该项目沙箱、本地快照、所有隔离草案 worktree、评论与 Agent 对话记录，且不可恢复。",
+  "home.confirmDeleteDsDesc": "此操作将永久删除该设计体系源码仓库及全局发布缓存，且不可恢复。",
+  "home.confirmDeleteDsDetachedHint":
+    "当前仍有 {{count}} 个项目绑定了此体系（{{projects}}）。永久删除后这些项目仍可依靠各自本地锁定快照正常运行。",
+  "home.confirmEmptyTrashTitle": "确认清空废纸篓？",
+  "home.confirmEmptyTrashDesc":
+    "此操作将永久删除废纸篓内的全部 {{count}} 个项目与设计体系及其磁盘数据，且不可恢复。",
+  "home.itemActionsAria": "{{name}} 的操作",
+
+  // Project Upstream DesignSystem Status Banners
+  "project.dsDetachedBanner": "上游设计体系已删除（{{refs}}）— 当前使用项目本地锁定快照正常运行。",
+  "project.dsMissingBanner": "设计体系已缺失（{{refs}}）— 上游与项目本地快照均不可用。",
+  "project.dsTrashedBanner": "当前绑定的设计体系位于废纸篓中（{{refs}}）。",
+  "project.unbindDsAction": "解除绑定",
+  "project.rebindDsAction": "更换设计体系…",
+  "project.restoreDsAction": "还原设计体系",
 
   // Canvas View
   "canvas.noProjectTitle": "尚未打开项目",
@@ -150,7 +179,7 @@ export const zhCN: Record<TranslationKey, string> = {
   "canvas.statusStarting": "启动中",
   "canvas.statusError": "错误",
   "canvas.statusPaused": "已暂停",
-  "canvas.runtimeTitle": "Palladio 内置运行时",
+  "canvas.runtimeTitle": "Murasaki 内置运行时",
   "canvas.askAgentToFix": "让 Agent 修复",
   "canvas.askAgentFixPrompt": "请修复当前草案中的以下编译错误：\n{{summary}}",
   "canvas.runtimeCompilesDesc": "进程内编译 TSX 与 @ui-sdk 为静态 HTML，无需 node_modules。",
@@ -428,7 +457,7 @@ export const zhCN: Record<TranslationKey, string> = {
   "acp.statusAutoConnecting": "后台自动连接中",
   "acp.title": "Agent",
   "acp.skillsCount": "技能 ({{count}})",
-  "acp.skillsTooltip": "配置附带的 Palladio Skills",
+  "acp.skillsTooltip": "配置附带的 Murasaki Skills",
   "acp.skillsPopoverTitle": "本轮对话附带的技能",
   "acp.noDraftTitle": "开启隔离草案",
   "acp.noDraftDesc":
@@ -532,7 +561,7 @@ export const zhCN: Record<TranslationKey, string> = {
   "settings.navRuntime": "环境与集成",
   "settings.appearance": "外观与语言",
   "settings.languageLabel": "界面语言",
-  "settings.languageDesc": "选择 Palladio 工作台的显示语言。",
+  "settings.languageDesc": "选择 Murasaki 工作台的显示语言。",
   "settings.languageZh": "简体中文",
   "settings.languageEn": "English",
   "settings.themeLabel": "主题外观",
@@ -644,7 +673,7 @@ export const zhCN: Record<TranslationKey, string> = {
 
   // ErrorBoundary & PreviewFrame
   "errorBoundary.defaultTitle": "视图渲染异常",
-  "errorBoundary.crashRecovery": "Palladio 工作台异常恢复",
+  "errorBoundary.crashRecovery": "Murasaki 工作台异常恢复",
   "errorBoundary.viewTitle": "{{view}} 视图",
   "errorBoundary.reloadView": "重新加载视图",
   "preview.timeoutSnapshot": "等待 Agent 快照超时。",
@@ -685,4 +714,13 @@ export const zhCN: Record<TranslationKey, string> = {
   "store.orphansNone": "未发现残留预览服务，已清理过期运行时记录。",
   "store.selectDraftForAcp": "请先选择或创建草案（ACP 会话与草案 1:1 绑定）。",
   "store.selectDraftFirst": "请先选择或激活一个草案。",
+  "store.projectTrashed": "已将项目“{{id}}”移入废纸篓。",
+  "store.projectRestored": "已还原项目“{{id}}”。",
+  "store.projectDeleted": "已永久删除项目“{{id}}”。",
+  "store.dsTrashed": "已将设计体系“{{id}}”移入废纸篓。",
+  "store.dsRestored": "已还原设计体系“{{id}}”。",
+  "store.dsDeleted": "已永久删除设计体系“{{id}}”。",
+  "store.trashEmptied": "已清空废纸篓（{{projects}} 个项目，{{designSystems}} 个设计体系）。",
+  "store.dsUnbound": "已从项目解除绑定设计体系“{{id}}”。",
+  "store.dsRebound": "已将项目设计体系从“{{fromId}}”切换为“{{toId}}”。",
 };

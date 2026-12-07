@@ -27,10 +27,14 @@ export class InvalidDesignSystemIdError extends PalladioError {
 }
 
 export class DesignSystemAlreadyExistsError extends PalladioError {
-  constructor(id: string) {
-    super("DESIGN_SYSTEM_EXISTS", `DesignSystem "${id}" already exists in the local registry.`, {
-      id,
-    });
+  constructor(id: string, options?: { inTrash?: boolean }) {
+    super(
+      "DESIGN_SYSTEM_EXISTS",
+      options?.inTrash
+        ? `DesignSystem "${id}" is currently in Trash. Restore it or delete it permanently before reusing this id.`
+        : `DesignSystem "${id}" already exists in the local registry.`,
+      options?.inTrash ? { id, inTrash: true } : { id },
+    );
   }
 }
 
@@ -97,8 +101,14 @@ export class InvalidProjectIdError extends PalladioError {
 }
 
 export class ProjectAlreadyExistsError extends PalladioError {
-  constructor(id: string) {
-    super("PROJECT_EXISTS", `Project "${id}" already exists in the local registry.`, { id });
+  constructor(id: string, options?: { inTrash?: boolean }) {
+    super(
+      "PROJECT_EXISTS",
+      options?.inTrash
+        ? `Project "${id}" is currently in Trash. Restore it or delete it permanently before reusing this id.`
+        : `Project "${id}" already exists in the local registry.`,
+      options?.inTrash ? { id, inTrash: true } : { id },
+    );
   }
 }
 

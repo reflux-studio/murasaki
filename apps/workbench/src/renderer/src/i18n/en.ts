@@ -45,6 +45,8 @@ export const en = {
   "nav.isolatedDrafts": "Isolated Drafts ({{count}})",
   "nav.newDraftMenu": "New Draft worktree…",
   "nav.discardDraft": "Discard {{draftId}}",
+  "nav.trashCurrentProject": "Move Project to Trash…",
+  "nav.trashCurrentDs": "Move Design System to Trash…",
 
   // Top-level Modals (App.tsx)
   "modals.initDs.title": "Initialize Design System",
@@ -125,11 +127,42 @@ export const en = {
   "home.step2": "Step 2",
   "home.onboardProjTitle": "Create a Pure-UI Project",
   "home.onboardProjDesc":
-    "Bind a DesignSystem version and open an infinite multi-state canvas backed by Palladio's in-process compiler and @ui-sdk runtime.",
+    "Bind a DesignSystem version and open an infinite multi-state canvas backed by Murasaki's in-process compiler and @ui-sdk runtime.",
   "home.onboardProjAction": "Create Project",
   "home.livingSystemSubtitle": "5-layer living system",
   "home.releaseCount": "{{count}} releases",
   "home.noMatches": "No matching projects or design systems for “{{query}}”.",
+  "home.trash": "Trash",
+  "home.trashEmptyTitle": "Trash is empty",
+  "home.trashEmptyDesc":
+    "Projects and Design Systems moved to Trash remain recoverable here until permanently deleted.",
+  "home.moveToTrash": "Move to Trash",
+  "home.restore": "Restore",
+  "home.deletePermanently": "Delete permanently",
+  "home.emptyTrash": "Empty Trash",
+  "home.trashedAt": "Moved to Trash {{time}}",
+  "home.trashCountSummary": "{{count}} item(s) in Trash",
+  "home.confirmDeleteTitle": "Delete “{{name}}” permanently?",
+  "home.confirmDeleteProjectDesc":
+    "This permanently deletes the Project sandbox, local snapshots, isolated Draft worktrees, comments, and agent chat history. This cannot be undone.",
+  "home.confirmDeleteDsDesc":
+    "This permanently deletes the Design System repository and global release cache. This cannot be undone.",
+  "home.confirmDeleteDsDetachedHint":
+    "Referenced by {{count}} Project(s): {{projects}}. They will keep running using their own project-local locked snapshots.",
+  "home.confirmEmptyTrashTitle": "Empty Trash?",
+  "home.confirmEmptyTrashDesc":
+    "This will permanently delete {{count}} item(s) from Trash along with their sandboxes and history. This cannot be undone.",
+  "home.itemActionsAria": "Actions for {{name}}",
+
+  // Project Upstream DesignSystem Status Banners
+  "project.dsDetachedBanner":
+    "Upstream Design System deleted ({{refs}}) — running on project-local locked snapshot.",
+  "project.dsMissingBanner":
+    "Design System missing ({{refs}}) — both upstream and project-local snapshot are unavailable.",
+  "project.dsTrashedBanner": "Bound Design System is currently in Trash ({{refs}}).",
+  "project.unbindDsAction": "Unbind",
+  "project.rebindDsAction": "Switch Design System…",
+  "project.restoreDsAction": "Restore Design System",
 
   // Canvas View
   "canvas.noProjectTitle": "No project open",
@@ -152,7 +185,7 @@ export const en = {
   "canvas.statusStarting": "Starting",
   "canvas.statusError": "Error",
   "canvas.statusPaused": "Paused",
-  "canvas.runtimeTitle": "Palladio Built-in Runtime",
+  "canvas.runtimeTitle": "Murasaki Built-in Runtime",
   "canvas.askAgentToFix": "Ask Agent to Fix",
   "canvas.askAgentFixPrompt":
     "Please fix the following compile error(s) in the active Draft:\n{{summary}}",
@@ -438,7 +471,7 @@ export const en = {
   "acp.statusAutoConnecting": "Auto-connecting in background",
   "acp.title": "Agent",
   "acp.skillsCount": "Skills ({{count}})",
-  "acp.skillsTooltip": "Configure attached Palladio Skills",
+  "acp.skillsTooltip": "Configure attached Murasaki Skills",
   "acp.skillsPopoverTitle": "Attached skills for this turn",
   "acp.noDraftTitle": "Start an isolated Draft",
   "acp.noDraftDesc":
@@ -545,7 +578,7 @@ export const en = {
   "settings.navRuntime": "Environment",
   "settings.appearance": "Appearance",
   "settings.languageLabel": "Language",
-  "settings.languageDesc": "Choose the display language for Palladio Workbench.",
+  "settings.languageDesc": "Choose the display language for Murasaki Workbench.",
   "settings.languageZh": "简体中文",
   "settings.languageEn": "English",
   "settings.themeLabel": "Theme",
@@ -639,7 +672,7 @@ export const en = {
   "settings.desc.gemini":
     "Google's Gemini command-line assistant with large context and multimodal support.",
   "settings.skillsHeader":
-    "These built-in design skills (alongside Palladio MCP) are automatically injected into every AI assistant session with zero configuration.",
+    "These built-in design skills (alongside Murasaki MCP) are automatically injected into every AI assistant session with zero configuration.",
   "settings.skillAutoInjected": "Auto-injected",
   "settings.readSkill": "Read",
   "settings.runtimeStorageHeader": "Local storage & processes",
@@ -666,7 +699,7 @@ export const en = {
 
   // ErrorBoundary & PreviewFrame
   "errorBoundary.defaultTitle": "View Rendering Error",
-  "errorBoundary.crashRecovery": "Palladio Workbench Crash Recovery",
+  "errorBoundary.crashRecovery": "Murasaki Workbench Crash Recovery",
   "errorBoundary.viewTitle": "{{view}} view",
   "errorBoundary.reloadView": "Reload View",
   "preview.timeoutSnapshot": "Timed out waiting for agent snapshot.",
@@ -708,6 +741,16 @@ export const en = {
   "store.orphansNone": "No orphaned preview servers found; cleared stale runtime records.",
   "store.selectDraftForAcp": "Select or create a Draft first (ACP sessions bind 1:1 to a Draft).",
   "store.selectDraftFirst": "Select or create an active Draft first.",
+  "store.projectTrashed": "Moved Project “{{id}}” to Trash.",
+  "store.projectRestored": "Restored Project “{{id}}” from Trash.",
+  "store.projectDeleted": "Permanently deleted Project “{{id}}”.",
+  "store.dsTrashed": "Moved DesignSystem “{{id}}” to Trash.",
+  "store.dsRestored": "Restored DesignSystem “{{id}}” from Trash.",
+  "store.dsDeleted": "Permanently deleted DesignSystem “{{id}}”.",
+  "store.trashEmptied":
+    "Emptied Trash ({{projects}} Project(s), {{designSystems}} DesignSystem(s)).",
+  "store.dsUnbound": "Unbound DesignSystem “{{id}}” from Project.",
+  "store.dsRebound": "Switched Project DesignSystem from “{{fromId}}” to “{{toId}}”.",
 } as const;
 
 export type TranslationKey = keyof typeof en;
