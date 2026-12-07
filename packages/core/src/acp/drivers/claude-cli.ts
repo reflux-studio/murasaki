@@ -86,7 +86,7 @@ export class ClaudeCliDriverSession implements AgentDriverSession {
     if (context.mcpServer) {
       const cfgPath = path.join(
         os.tmpdir(),
-        `palladio-claude-mcp-${randomUUID().slice(0, 8)}.json`,
+        `murasaki-claude-mcp-${randomUUID().slice(0, 8)}.json`,
       );
       const serverEntry =
         context.mcpServer.transport === "http"

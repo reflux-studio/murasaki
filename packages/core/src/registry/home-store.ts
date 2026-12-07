@@ -43,14 +43,14 @@ export const RegistrySchema = z.object({
 export type RegistryData = z.infer<typeof RegistrySchema>;
 
 /**
- * Resolve the Palladio home directory from explicit option, PALLADIO_HOME env var, or ~/.palladio.
+ * Resolve the Murasaki home directory from explicit option, MURASAKI_HOME env var, or ~/.murasaki.
  */
-export function resolvePalladioHome(explicitHomeDir?: string): string {
-  const configured = explicitHomeDir ?? process.env.PALLADIO_HOME;
+export function resolveMurasakiHome(explicitHomeDir?: string): string {
+  const configured = explicitHomeDir ?? process.env.MURASAKI_HOME;
   if (configured && configured.trim().length > 0) {
     return path.resolve(configured);
   }
-  return path.join(os.homedir(), ".palladio");
+  return path.join(os.homedir(), ".murasaki");
 }
 
 function emptyRegistry(): RegistryData {
@@ -62,14 +62,14 @@ function emptyRegistry(): RegistryData {
 }
 
 /**
- * Persistent store managing the local Palladio registry under <homeDir>/registry.json.
+ * Persistent store managing the local Murasaki registry under <homeDir>/registry.json.
  */
 export class HomeStore {
   readonly homeDir: string;
   readonly registryPath: string;
 
   constructor(explicitHomeDir?: string) {
-    this.homeDir = resolvePalladioHome(explicitHomeDir);
+    this.homeDir = resolveMurasakiHome(explicitHomeDir);
     this.registryPath = path.join(this.homeDir, "registry.json");
   }
 
@@ -142,7 +142,7 @@ export class HomeStore {
   }
 
   getStateDbPath(): string {
-    return path.join(this.homeDir, "state", "palladio.db");
+    return path.join(this.homeDir, "state", "murasaki.db");
   }
 
   async readRegistry(): Promise<RegistryData> {

@@ -131,7 +131,7 @@ export function ReviewDiffView() {
         v1Ref.current.collectDomSnapshot(),
         v2Ref.current.collectDomSnapshot(),
       ]);
-      const diff = await window.palladio.review.computeDomDiff(v1Nodes, v2Nodes);
+      const diff = await window.murasaki.review.computeDomDiff(v1Nodes, v2Nodes);
       setDomDiff(diff);
 
       if (highlightDiff) {

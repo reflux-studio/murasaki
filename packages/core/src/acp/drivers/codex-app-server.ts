@@ -133,8 +133,8 @@ export class SharedCodexAppServer {
       const result = asRecord(
         await this.request("initialize", {
           clientInfo: {
-            name: "palladio-workbench",
-            title: "Palladio Workbench",
+            name: "murasaki-workbench",
+            title: "Murasaki Workbench",
             version: "0.1.0",
           },
           capabilities: {

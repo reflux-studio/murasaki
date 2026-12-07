@@ -140,7 +140,7 @@ function buildRenderUrl(
   if (label) params.set("label", label);
   if (title) params.set("title", title);
   if (source) params.set("source", source);
-  return `${serverUrl.replace(/\/+$/, "")}/__palladio/render?${params.toString()}`;
+  return `${serverUrl.replace(/\/+$/, "")}/__murasaki/render?${params.toString()}`;
 }
 
 /**
@@ -268,7 +268,7 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
       (payload: Record<string, unknown>) => {
         const targetWindow = iframeRef.current?.contentWindow;
         if (!targetWindow || !expectedOrigin) return;
-        targetWindow.postMessage({ source: "palladio-host", ...payload }, expectedOrigin);
+        targetWindow.postMessage({ source: "murasaki-host", ...payload }, expectedOrigin);
       },
       [expectedOrigin],
     );
@@ -312,7 +312,7 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
               resolve(nodes);
             });
             targetWindow.postMessage(
-              { source: "palladio-host", type: "collect-dom-snapshot", requestId },
+              { source: "murasaki-host", type: "collect-dom-snapshot", requestId },
               expectedOrigin,
             );
           });
@@ -338,7 +338,7 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
               resolve(res);
             });
             targetWindow.postMessage(
-              { source: "palladio-host", type: "agent-snapshot", requestId },
+              { source: "murasaki-host", type: "agent-snapshot", requestId },
               expectedOrigin,
             );
           });
@@ -360,7 +360,7 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
               resolve(res);
             });
             targetWindow.postMessage(
-              { source: "palladio-host", type: "agent-act", requestId, steps },
+              { source: "murasaki-host", type: "agent-act", requestId, steps },
               expectedOrigin,
             );
           });
@@ -426,7 +426,7 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
           return;
         }
         const data = event.data as Record<string, unknown> | null;
-        if (!data || typeof data !== "object" || data.source !== "palladio-preview") {
+        if (!data || typeof data !== "object" || data.source !== "murasaki-preview") {
           return;
         }
 

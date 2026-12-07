@@ -2,16 +2,16 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { type CreatePalladioMcpServerOptions, createPalladioMcpServer } from "./server.js";
+import { type CreateMurasakiMcpServerOptions, createMurasakiMcpServer } from "./server.js";
 
 const MAX_MCP_BODY_BYTES = 4 * 1024 * 1024;
 
-export interface StartPalladioLoopbackMcpServerOptions extends CreatePalladioMcpServerOptions {
+export interface StartMurasakiLoopbackMcpServerOptions extends CreateMurasakiMcpServerOptions {
   port?: number;
   bearerToken?: string;
 }
 
-export interface PalladioLoopbackMcpServer {
+export interface MurasakiLoopbackMcpServer {
   url: string;
   port: number;
   bearerToken: string;
@@ -59,9 +59,9 @@ function sendJson(res: ServerResponse, statusCode: number, body: unknown): void 
  * Start a stateless Streamable HTTP MCP server bound strictly to 127.0.0.1 with
  * per-session random Bearer token authentication, sharing Workbench singleton services.
  */
-export async function startPalladioLoopbackMcpServer(
-  options: StartPalladioLoopbackMcpServerOptions = {},
-): Promise<PalladioLoopbackMcpServer> {
+export async function startMurasakiLoopbackMcpServer(
+  options: StartMurasakiLoopbackMcpServerOptions = {},
+): Promise<MurasakiLoopbackMcpServer> {
   const bearerToken = options.bearerToken ?? randomBytes(32).toString("hex");
   const { port: requestedPort = 0, bearerToken: _ignoredToken, ...serverOptions } = options;
 
@@ -106,7 +106,7 @@ export async function startPalladioLoopbackMcpServer(
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
     });
-    const mcpServer = createPalladioMcpServer(serverOptions);
+    const mcpServer = createMurasakiMcpServer(serverOptions);
 
     res.on("close", () => {
       void transport.close().catch(() => undefined);
@@ -138,7 +138,7 @@ export async function startPalladioLoopbackMcpServer(
 
   const addr = httpServer.address() as AddressInfo | null;
   if (!addr) {
-    throw new Error("Failed to resolve loopback address for Palladio HTTP MCP server.");
+    throw new Error("Failed to resolve loopback address for Murasaki HTTP MCP server.");
   }
 
   return {

@@ -5,14 +5,14 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { CommentService, DesignSystemService, DraftService, ProjectService } from "@palladio/core";
+import { CommentService, DesignSystemService, DraftService, ProjectService } from "@murasaki/core";
 import { afterEach, describe, expect, it } from "vitest";
-import { createPalladioMcpServer, startPalladioLoopbackMcpServer } from "../src/index.js";
+import { createMurasakiMcpServer, startMurasakiLoopbackMcpServer } from "../src/index.js";
 
 const tempHomes: string[] = [];
 
 async function createTempHome(): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "palladio-mcp-test-"));
+  const dir = await mkdtemp(path.join(os.tmpdir(), "murasaki-mcp-test-"));
   tempHomes.push(dir);
   return dir;
 }
@@ -26,7 +26,7 @@ afterEach(async () => {
   }
 });
 
-describe("Unified Palladio MCP Server (Governance + Live Preview + Comments)", () => {
+describe("Unified Murasaki MCP Server (Governance + Live Preview + Comments)", () => {
   async function setupConnectedMcp() {
     const homeDir = await createTempHome();
     const dsService = new DesignSystemService({ homeDir });
@@ -46,9 +46,9 @@ describe("Unified Palladio MCP Server (Governance + Live Preview + Comments)", (
       title: "Requirement 11",
     });
 
-    const server = createPalladioMcpServer({ homeDir });
+    const server = createMurasakiMcpServer({ homeDir });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    const client = new Client({ name: "palladio-test-client", version: "0.1.0" });
+    const client = new Client({ name: "murasaki-test-client", version: "0.1.0" });
 
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
 
@@ -64,7 +64,7 @@ describe("Unified Palladio MCP Server (Governance + Live Preview + Comments)", (
     };
   }
 
-  it("exposes live preview, comments, inspect, audit, and propose tools without palladio_edit_draft or raw Git", async () => {
+  it("exposes live preview, comments, inspect, audit, and propose tools without murasaki_edit_draft or raw Git", async () => {
     const ctx = await setupConnectedMcp();
     try {
       const { tools } = await ctx.client.listTools();
@@ -73,15 +73,15 @@ describe("Unified Palladio MCP Server (Governance + Live Preview + Comments)", (
         "comment_close",
         "comment_list",
         "comment_reply",
-        "palladio_inspect",
-        "palladio_propose_governance",
-        "palladio_run_audit",
+        "murasaki_inspect",
+        "murasaki_propose_governance",
+        "murasaki_run_audit",
         "preview_console",
         "preview_inspect",
         "preview_interact",
         "preview_screenshot",
       ]);
-      expect(names).not.toContain("palladio_edit_draft");
+      expect(names).not.toContain("murasaki_edit_draft");
     } finally {
       await ctx.close();
     }
@@ -92,7 +92,7 @@ describe("Unified Palladio MCP Server (Governance + Live Preview + Comments)", (
     try {
       // 1. Inspect DesignSystem
       const dsRes = await ctx.client.callTool({
-        name: "palladio_inspect",
+        name: "murasaki_inspect",
         arguments: { kind: "design-system", designSystemId: "acme-ds", version: "0.1.0" },
       });
       expect(dsRes.isError).not.toBe(true);
@@ -101,7 +101,7 @@ describe("Unified Palladio MCP Server (Governance + Live Preview + Comments)", (
 
       // 2. Worktree file reading uses Agent native Read; "file" kind is rejected
       const fileInspectRes = await ctx.client.callTool({
-        name: "palladio_inspect",
+        name: "murasaki_inspect",
         arguments: {
           kind: "file" as never,
           projectId: "admin-app",
@@ -129,7 +129,7 @@ describe("Unified Palladio MCP Server (Governance + Live Preview + Comments)", (
 
       // 4. Run Audit on active Draft
       const auditRes = await ctx.client.callTool({
-        name: "palladio_run_audit",
+        name: "murasaki_run_audit",
         arguments: { projectId: "admin-app", draftId: "req-11" },
       });
       expect(auditRes.isError).not.toBe(true);
@@ -143,7 +143,7 @@ describe("Unified Palladio MCP Server (Governance + Live Preview + Comments)", (
 
       // 5. Submit Proposed governance change (must remain Proposed, not Accepted)
       const propRes = await ctx.client.callTool({
-        name: "palladio_propose_governance",
+        name: "murasaki_propose_governance",
         arguments: {
           projectId: "admin-app",
           draftId: "req-11",
@@ -166,7 +166,7 @@ describe("Unified Palladio MCP Server (Governance + Live Preview + Comments)", (
       expect(propJson.proposal.status).toBe("Proposed");
 
       const ddrRaw = await readFile(
-        path.join(ctx.draft.worktreePath, ".palladio", "ddr.json"),
+        path.join(ctx.draft.worktreePath, ".murasaki", "ddr.json"),
         "utf8",
       );
       expect(JSON.parse(ddrRaw).ddrs).toEqual([]);
@@ -201,7 +201,7 @@ describe("Unified Palladio MCP Server (Governance + Live Preview + Comments)", (
     });
 
     const events: Array<{ projectId: string; draftId: string; commentId?: string }> = [];
-    const loopback = await startPalladioLoopbackMcpServer({
+    const loopback = await startMurasakiLoopbackMcpServer({
       homeDir,
       commentService,
       onCommentsChanged: (ev) => events.push(ev),

@@ -1,4 +1,4 @@
-# ADR-0004: Single Pure-UI Project with Native `.scenes.tsx` & Declarative `palladio.canvas.json`
+# ADR-0004: Single Pure-UI Project with Native `.scenes.tsx` & Declarative `murasaki.canvas.json`
 
 - **Status:** Accepted
 - **Date:** 2026-11-23
@@ -20,13 +20,13 @@ We also evaluated rendering multiple frames via **Web Components / Shadow DOM** 
 
 2. **Author multi-state entry points in plain native `.scenes.tsx` (zero proprietary SDK)**:
    - Under `src/scenes/*.scenes.tsx` (or any `src/**/*.scenes.{tsx,jsx}`), developers and AI Agents export plain React function components representing distinct pages or states (e.g., `OrderListDefault`, `EditDrawerError`, `SubmitResultFailed`).
-   - Palladio's external runtime Vite plugin serves `/__palladio/scene?scene=<slug>/<ExportName>` backed by a virtual module using standard Vite `import.meta.glob('/src/**/*.scenes.{tsx,jsx,ts,js}', { eager: true })` (matching Storybook / Ladle / React Cosmos).
+   - Murasaki's external runtime Vite plugin serves `/__murasaki/scene?scene=<slug>/<ExportName>` backed by a virtual module using standard Vite `import.meta.glob('/src/**/*.scenes.{tsx,jsx,ts,js}', { eager: true })` (matching Storybook / Ladle / React Cosmos).
    - Standard SPA routes (`target.kind = "route"`) remain supported alongside scene exports (`target.kind = "scene"`).
 
-3. **Keep spatial layout and flow narrative strictly declarative in `palladio.canvas.json`**:
-   - `palladio.canvas.json` lives inside the Project/Draft repo (naturally versioned by Git worktrees) and stores only spatial metadata: `pages`, `groups`, `frames` (`x, y, w, h, title, stateTag, target`), `edges` (flow connectors between frames), and `notes` (headings / sticky notes).
+3. **Keep spatial layout and flow narrative strictly declarative in `murasaki.canvas.json`**:
+   - `murasaki.canvas.json` lives inside the Project/Draft repo (naturally versioned by Git worktrees) and stores only spatial metadata: `pages`, `groups`, `frames` (`x, y, w, h, title, stateTag, target`), `edges` (flow connectors between frames), and `notes` (headings / sticky notes).
    - No runtime business props are serialized into JSON, and canvas drags/edits never mutate React JSX ASTs.
-   - Projects without `palladio.canvas.json` automatically receive a synthesized default canvas for full backwards compatibility.
+   - Projects without `murasaki.canvas.json` automatically receive a synthesized default canvas for full backwards compatibility.
 
 4. **Render each Frame inside a same-origin `<iframe>` on a CSS-transformed Pan & Zoom canvas**:
    - Shadow DOM / Web Components are explicitly rejected for page frames because Tailwind CSS v4 `@property` declarations do not work inside Shadow Roots, Radix/shadcn/AntD portals escape to `document.body`, and `@media` / `position: fixed` evaluate against the host workbench window rather than the frame viewport.

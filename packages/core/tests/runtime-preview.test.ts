@@ -19,7 +19,7 @@ const tempHomes: string[] = [];
 const managersToCleanup: PreviewRuntimeManager[] = [];
 
 async function createTempHome(): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "palladio-runtime-test-"));
+  const dir = await mkdtemp(path.join(os.tmpdir(), "murasaki-runtime-test-"));
   tempHomes.push(dir);
   return dir;
 }
@@ -78,8 +78,8 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
           [
             'const [newTitle, setNewTitle] = useState("");',
             "useEffect(() => {",
-            '  console.error("palladio-console-boom");',
-            '  setTimeout(() => { throw new Error("palladio-runtime-boom"); }, 10);',
+            '  console.error("murasaki-console-boom");',
+            '  setTimeout(() => { throw new Error("murasaki-runtime-boom"); }, 10);',
             "}, []);",
           ].join("\n"),
         ),
@@ -130,10 +130,10 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
       outputDir: draftOutDir,
       settleMs: 350,
     });
-    expect(draftCapture.consoleErrors.some((msg) => msg.includes("palladio-console-boom"))).toBe(
+    expect(draftCapture.consoleErrors.some((msg) => msg.includes("murasaki-console-boom"))).toBe(
       true,
     );
-    expect(draftCapture.pageErrors.some((msg) => msg.includes("palladio-runtime-boom"))).toBe(true);
+    expect(draftCapture.pageErrors.some((msg) => msg.includes("murasaki-runtime-boom"))).toBe(true);
 
     const stopMain = await manager.stop({ projectId: "preview-app" });
     expect(stopMain.stopped).toBe(true);
@@ -174,7 +174,7 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
 
     const server = await manager.start({ projectId: "static-app", draftId: "req-static" });
 
-    // Git working tree remains completely clean (no .palladio/dist or .entries written during preview!)
+    // Git working tree remains completely clean (no .murasaki/dist or .entries written during preview!)
     const { stdout: gitStatusOut } = await execFileAsync("git", ["status", "--short"], {
       cwd: draft.worktreePath,
     });
@@ -188,8 +188,8 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
     );
 
     const [brokenModRes, healthyModRes] = await Promise.all([
-      fetch(`${server.url}/__palladio/module/src/pages/BrokenPage.tsx`),
-      fetch(`${server.url}/__palladio/module/src/pages/HomePage.tsx`),
+      fetch(`${server.url}/__murasaki/module/src/pages/BrokenPage.tsx`),
+      fetch(`${server.url}/__murasaki/module/src/pages/HomePage.tsx`),
     ]);
     expect(brokenModRes.status).toBe(200);
     expect(await brokenModRes.text()).toContain("throw new SyntaxError");
@@ -204,24 +204,24 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
       "export function Radio() { return <div>Radio</div>; }\n",
       "utf8",
     );
-    const dirRes = await fetch(`${server.url}/__palladio/module/src/components/radio`, {
+    const dirRes = await fetch(`${server.url}/__murasaki/module/src/components/radio`, {
       redirect: "manual",
     });
     expect(dirRes.status).toBe(302);
     const dirLocation = dirRes.headers.get("location") ?? "";
     expect(dirLocation.startsWith("/s/")).toBe(true);
-    expect(dirLocation.endsWith("/__palladio/module/src/components/radio/index.tsx")).toBe(true);
+    expect(dirLocation.endsWith("/__murasaki/module/src/components/radio/index.tsx")).toBe(true);
 
     // Out-of-tree DesignSystem store & explicit namespaced `@ds/<source>/<comp>` resolution
     expect(
-      existsSync(path.join(homeDir, "store", "ds", "static-ds@0.1.0", ".palladio-store-ready")),
+      existsSync(path.join(homeDir, "store", "ds", "static-ds@0.1.0", ".murasaki-store-ready")),
     ).toBe(true);
-    const dsRes = await fetch(`${server.url}/__palladio/ds/static-ds/code/react/button`, {
+    const dsRes = await fetch(`${server.url}/__murasaki/ds/static-ds/code/react/button`, {
       redirect: "manual",
     });
     expect(dsRes.status).toBe(302);
     expect(dsRes.headers.get("location") ?? "").toContain(
-      "/__palladio/ds/static-ds/code/react/Button.tsx",
+      "/__murasaki/ds/static-ds/code/react/Button.tsx",
     );
 
     const localOverrideDir = path.join(draft.worktreePath, "design-system", "code", "react");
@@ -231,12 +231,12 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
       "export function Button() { return <button>Local</button>; }\n",
       "utf8",
     );
-    const localRes = await fetch(`${server.url}/__palladio/ds/local/code/react/button`, {
+    const localRes = await fetch(`${server.url}/__murasaki/ds/local/code/react/button`, {
       redirect: "manual",
     });
     expect(localRes.status).toBe(302);
     expect(localRes.headers.get("location") ?? "").toContain(
-      "/__palladio/ds/local/code/react/Button.tsx",
+      "/__murasaki/ds/local/code/react/Button.tsx",
     );
 
     // Offline static HTML export bundles runtime.js + styles.css + frames/*.html + HANDOFF.json

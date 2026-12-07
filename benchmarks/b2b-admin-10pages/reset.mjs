@@ -90,7 +90,7 @@ function renderBenchmarkPage(page) {
     "",
     `export function ${page.file.replace(/\.tsx$/, "")}() {`,
     "  return (",
-    `    <main data-palladio-page="${page.file.replace(/\.tsx$/, "")}" data-palladio-pattern="${page.pattern}" style={{ padding: "var(--primitive-space-6)", background: "var(--semantic-bg-canvas)", color: "var(--semantic-text-primary)", minHeight: "100vh" }}>`,
+    `    <main data-murasaki-page="${page.file.replace(/\.tsx$/, "")}" data-murasaki-pattern="${page.pattern}" style={{ padding: "var(--primitive-space-6)", background: "var(--semantic-bg-canvas)", color: "var(--semantic-text-primary)", minHeight: "100vh" }}>`,
     '      <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "var(--primitive-space-6)" }}>',
     `        <h1 style={{ margin: 0 }}>${page.title}</h1>`,
     `        <Button variant="primary">${page.action}</Button>`,
@@ -255,7 +255,7 @@ export async function resetBenchmark(homeDir) {
 
 const entryUrl = new URL(import.meta.url).href;
 if (process.argv[1] && new URL(`file://${path.resolve(process.argv[1])}`).href === entryUrl) {
-  const targetHome = process.argv[2] ?? "/tmp/palladio-b2b-benchmark";
+  const targetHome = process.argv[2] ?? "/tmp/murasaki-b2b-benchmark";
   const result = await resetBenchmark(targetHome);
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 }

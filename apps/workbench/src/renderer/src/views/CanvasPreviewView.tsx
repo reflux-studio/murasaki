@@ -694,11 +694,11 @@ export function CanvasPreviewView() {
       if (
         !selectedProjectId ||
         !activeDraftId ||
-        typeof window.palladio.canvas.captureCrop !== "function"
+        typeof window.murasaki.canvas.captureCrop !== "function"
       ) {
         return;
       }
-      const captured = await window.palladio.canvas
+      const captured = await window.murasaki.canvas
         .captureCrop({
           projectId: selectedProjectId,
           draftId: activeDraftId,
@@ -742,9 +742,9 @@ export function CanvasPreviewView() {
       if (
         selectedProjectId &&
         activeDraftId &&
-        typeof window.palladio.canvas.resolveElement === "function"
+        typeof window.murasaki.canvas.resolveElement === "function"
       ) {
-        resolved = await window.palladio.canvas
+        resolved = await window.murasaki.canvas
           .resolveElement({
             projectId: selectedProjectId,
             draftId: activeDraftId,
@@ -1521,7 +1521,7 @@ export function CanvasPreviewView() {
             >
               <defs>
                 <marker
-                  id="palladio-arrow"
+                  id="murasaki-arrow"
                   viewBox="0 0 10 10"
                   refX="8"
                   refY="5"
@@ -1552,7 +1552,7 @@ export function CanvasPreviewView() {
                       stroke="currentColor"
                       strokeWidth={2}
                       strokeDasharray="6 4"
-                      markerEnd="url(#palladio-arrow)"
+                      markerEnd="url(#murasaki-arrow)"
                     />
                     {edge.label && (
                       <g transform={`translate(${midX}, ${(y1 + y2) / 2 - 14})`}>
@@ -2056,7 +2056,7 @@ export function CanvasPreviewView() {
           </div>
         )}
 
-        {/* Full-Viewport Present Prototype Mode Overlay (Multi-page @palladio/runtime Router + History + AI Walkthrough) */}
+        {/* Full-Viewport Present Prototype Mode Overlay (Multi-page @murasaki/runtime Router + History + AI Walkthrough) */}
         {presentTargetId && activeServer && presentRenderTarget && (
           <div
             data-canvas-chrome
@@ -2287,7 +2287,7 @@ export function CanvasPreviewView() {
                   height={resolvedPresentH}
                   rotated={presentRotated}
                   showFrame={presentShowFrame}
-                  urlLabel={`palladio.local/${presentTargetId}`}
+                  urlLabel={`murasaki.local/${presentTargetId}`}
                 >
                   <SandboxRenderer
                     key={`${presentTargetId}::${presentRenderTarget.file}::${presentRenderTarget.export ?? ""}`}

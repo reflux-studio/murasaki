@@ -91,8 +91,8 @@ import type {
   UpstreamDesignSystemStatus,
   ValidationResult,
   VariationSetRecord,
-} from "@palladio/core";
-import type { PalladioSkillEntry, PalladioSkillId } from "@palladio/skills";
+} from "@murasaki/core";
+import type { MurasakiSkillEntry, MurasakiSkillId } from "@murasaki/skills";
 
 export type {
   AcpChatMessage,
@@ -147,8 +147,8 @@ export type {
   ListExceptionsResult,
   LoadedCanvasResult,
   ManagedServerRecord,
-  PalladioSkillEntry,
-  PalladioSkillId,
+  MurasakiSkillEntry,
+  MurasakiSkillId,
   PresentationFlow,
   PresentationFlowStep,
   PresentationFlowsDocument,
@@ -203,7 +203,7 @@ export interface WorkbenchSettings {
   defaultExpandWorkSteps: boolean;
   sendShortcut: "enter" | "cmd-enter";
   defaultAdapterId: string;
-  defaultSkillIds: PalladioSkillId[];
+  defaultSkillIds: MurasakiSkillId[];
   customAdapters: AgentAdapterSpec[];
   providerOverrides: Record<string, AgentProviderOverride>;
 }
@@ -224,7 +224,7 @@ export interface CommentsChangedEvent {
   commentId?: string;
 }
 
-export interface PalladioDesktopApi {
+export interface MurasakiDesktopApi {
   ds: {
     list: () => Promise<DesignSystemSummary[]>;
     listTrashed: () => Promise<DesignSystemSummary[]>;
@@ -508,8 +508,8 @@ export interface PalladioDesktopApi {
     onEvent: (listener: (event: AcpSessionEvent) => void) => () => void;
   };
   skills: {
-    list: () => Promise<PalladioSkillEntry[]>;
-    read: (id: PalladioSkillId) => Promise<string>;
+    list: () => Promise<MurasakiSkillEntry[]>;
+    read: (id: MurasakiSkillId) => Promise<string>;
   };
   trash: {
     empty: () => Promise<{ deletedProjects: number; deletedDesignSystems: number }>;
@@ -524,6 +524,6 @@ export interface PalladioDesktopApi {
 
 declare global {
   interface Window {
-    palladio: PalladioDesktopApi;
+    murasaki: MurasakiDesktopApi;
   }
 }

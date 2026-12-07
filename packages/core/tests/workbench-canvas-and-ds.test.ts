@@ -25,7 +25,7 @@ const tempHomes: string[] = [];
 const managersToCleanup: PreviewRuntimeManager[] = [];
 
 async function createTempHome(): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "palladio-wb-canvas-"));
+  const dir = await mkdtemp(path.join(os.tmpdir(), "murasaki-wb-canvas-"));
   tempHomes.push(dir);
   return dir;
 }
@@ -105,11 +105,11 @@ describe("Seam 2: Workbench Canvas Selection, Comments, Multi-Variant Bar & Live
       await page.evaluate(createInspectorOverlayScript({ selectionEnabled: true }));
 
       // Click rendered DS Button inside live Vite app
-      await page.click('[data-palladio-component="button"]');
+      await page.click('[data-murasaki-component="button"]');
       selectedFromBrowser = await page.evaluate(
         () =>
-          (window as unknown as { __palladioLastSelection?: typeof selectedFromBrowser })
-            .__palladioLastSelection ?? null,
+          (window as unknown as { __murasakiLastSelection?: typeof selectedFromBrowser })
+            .__murasakiLastSelection ?? null,
       );
 
       if (!selectedFromBrowser) {
@@ -169,7 +169,7 @@ describe("Seam 2: Workbench Canvas Selection, Comments, Multi-Variant Bar & Live
       await page.waitForFunction(
         () =>
           document
-            .querySelector('[data-palladio-component="button"]')
+            .querySelector('[data-murasaki-component="button"]')
             ?.textContent?.includes("Variant B Launch"),
         { timeout: 10000 },
       );
@@ -179,7 +179,7 @@ describe("Seam 2: Workbench Canvas Selection, Comments, Multi-Variant Bar & Live
       await page.waitForFunction(
         () =>
           document
-            .querySelector('[data-palladio-component="button"]')
+            .querySelector('[data-murasaki-component="button"]')
             ?.textContent?.includes("Create Record"),
         { timeout: 10000 },
       );
@@ -202,7 +202,7 @@ describe("Seam 2: Workbench Canvas Selection, Comments, Multi-Variant Bar & Live
       await page.waitForFunction(
         () =>
           document
-            .querySelector('[data-palladio-component="button"]')
+            .querySelector('[data-murasaki-component="button"]')
             ?.textContent?.includes("Variant A Save"),
         { timeout: 10000 },
       );
@@ -328,7 +328,7 @@ describe("Seam 2: Workbench Canvas Selection, Comments, Multi-Variant Bar & Live
         "}",
         "",
         'export function Button({ variant = "primary", children, ...rest }: ButtonProps) {',
-        '  return <button type="button" data-palladio-component="button" data-variant={variant} data-synced="true" {...rest}>{children}</button>;',
+        '  return <button type="button" data-murasaki-component="button" data-variant={variant} data-synced="true" {...rest}>{children}</button>;',
         "}",
         "",
       ].join("\n");
@@ -355,19 +355,19 @@ describe("Seam 2: Workbench Canvas Selection, Comments, Multi-Variant Bar & Live
         await readFile(path.join(draftB.worktreePath, "src", "components", "Button.tsx"), "utf8"),
       ).toContain('data-synced="true"');
 
-      // 4. Verify unique selector resolution when clicking repeated data-palladio-component siblings
+      // 4. Verify unique selector resolution when clicking repeated data-murasaki-component siblings
       const selectorPage = await browser.newPage({ viewport: { width: 960, height: 480 } });
       await selectorPage.setContent(`
         <html>
           <body style="margin:0;padding:24px;">
             <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:16px;">
-              <div data-palladio-component="kpi-card" style="padding:16px;border:1px solid #ddd;">
+              <div data-murasaki-component="kpi-card" style="padding:16px;border:1px solid #ddd;">
                 <span>Active</span><strong>128</strong>
               </div>
-              <div data-palladio-component="kpi-card" style="padding:16px;border:1px solid #ddd;">
+              <div data-murasaki-component="kpi-card" style="padding:16px;border:1px solid #ddd;">
                 <span>Revenue</span><strong>1480000</strong>
               </div>
-              <div data-palladio-component="kpi-card" style="padding:16px;border:1px solid #ddd;">
+              <div data-murasaki-component="kpi-card" style="padding:16px;border:1px solid #ddd;">
                 <span>Renewal</span><strong>6</strong>
               </div>
             </div>
@@ -377,19 +377,19 @@ describe("Seam 2: Workbench Canvas Selection, Comments, Multi-Variant Bar & Live
       await selectorPage.evaluate(createInspectorOverlayScript({ selectionEnabled: false }));
       await selectorPage.evaluate(() => {
         const w = window as unknown as {
-          __palladioInspector: {
+          __murasakiInspector: {
             setInteractionMode: (mode: string) => void;
             setCommentSelectedSelector: (sel: string | null) => void;
           };
           __lastCommentPayload?: { selector: string; textSnippet?: string };
         };
-        window.addEventListener("palladio:comment-element", (e: Event) => {
+        window.addEventListener("murasaki:comment-element", (e: Event) => {
           w.__lastCommentPayload = (e as CustomEvent).detail;
         });
-        w.__palladioInspector.setInteractionMode("comment");
+        w.__murasakiInspector.setInteractionMode("comment");
       });
 
-      const cards = selectorPage.locator('[data-palladio-component="kpi-card"]');
+      const cards = selectorPage.locator('[data-murasaki-component="kpi-card"]');
       const card2Box = await cards.nth(1).boundingBox();
       if (!card2Box) {
         throw new Error("Expected boundingBox for card 2");
@@ -400,19 +400,19 @@ describe("Seam 2: Workbench Canvas Selection, Comments, Multi-Variant Bar & Live
       const selResult = await selectorPage.evaluate(() => {
         const w = window as unknown as {
           __lastCommentPayload?: { selector: string; textSnippet?: string };
-          __palladioInspector: {
+          __murasakiInspector: {
             setCommentSelectedSelector: (sel: string | null) => void;
           };
         };
         const payload = w.__lastCommentPayload;
         if (!payload) return null;
-        w.__palladioInspector.setCommentSelectedSelector(payload.selector);
+        w.__murasakiInspector.setCommentSelectedSelector(payload.selector);
         const matches = document.querySelectorAll(payload.selector);
         const matchedCard = document.querySelector(payload.selector);
         const allCards = Array.from(
-          document.querySelectorAll('[data-palladio-component="kpi-card"]'),
+          document.querySelectorAll('[data-murasaki-component="kpi-card"]'),
         );
-        const overlay = document.querySelector('[data-palladio-overlay="comment-selected-item"]');
+        const overlay = document.querySelector('[data-murasaki-overlay="comment-selected-item"]');
         const overlayRect = overlay?.getBoundingClientRect();
         return {
           selector: payload.selector,

@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-export type PalladioSkillId =
+export type MurasakiSkillId =
   | "ds-extract"
   | "ds-author"
   | "design-page"
@@ -10,8 +10,8 @@ export type PalladioSkillId =
   | "design-promote"
   | "design-handoff";
 
-export interface PalladioSkillEntry {
-  id: PalladioSkillId;
+export interface MurasakiSkillEntry {
+  id: MurasakiSkillId;
   title: string;
   stage: "extract" | "author" | "design" | "audit" | "promote" | "handoff";
   description: string;
@@ -20,7 +20,7 @@ export interface PalladioSkillEntry {
 
 const SKILLS_ROOT = path.resolve(import.meta.dirname, "../skills");
 
-export const BUNDLED_SKILLS: PalladioSkillEntry[] = [
+export const BUNDLED_SKILLS: MurasakiSkillEntry[] = [
   {
     id: "ds-extract",
     title: "Design System Extraction",
@@ -66,19 +66,19 @@ export const BUNDLED_SKILLS: PalladioSkillEntry[] = [
     title: "Production Repo Handoff",
     stage: "handoff",
     description:
-      "Guide production coding agents via Palladio MCP and exported HANDOFF.json to wire pure-UI pages to real APIs, stores, and target platform primitives.",
+      "Guide production coding agents via Murasaki MCP and exported HANDOFF.json to wire pure-UI pages to real APIs, stores, and target platform primitives.",
     skillFilePath: path.join(SKILLS_ROOT, "design-handoff", "SKILL.md"),
   },
 ];
 
-export function listBundledSkills(): PalladioSkillEntry[] {
+export function listBundledSkills(): MurasakiSkillEntry[] {
   return BUNDLED_SKILLS;
 }
 
-export async function readBundledSkill(id: PalladioSkillId): Promise<string> {
+export async function readBundledSkill(id: MurasakiSkillId): Promise<string> {
   const entry = BUNDLED_SKILLS.find((skill) => skill.id === id);
   if (!entry || !existsSync(entry.skillFilePath)) {
-    throw new Error(`Bundled Palladio skill "${id}" was not found.`);
+    throw new Error(`Bundled Murasaki skill "${id}" was not found.`);
   }
   return readFile(entry.skillFilePath, "utf8");
 }

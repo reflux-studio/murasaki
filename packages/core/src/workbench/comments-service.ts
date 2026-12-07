@@ -5,7 +5,7 @@ import { DraftService } from "../draft/service.js";
 import { GovernanceError } from "../errors.js";
 import { readJsonFile } from "../infra/atomic-file.js";
 import { persistAttachmentImage } from "../infra/image-utils.js";
-import { PalladioStateDb, type PersistedCommentThreadRow } from "../infra/state-db.js";
+import { MurasakiStateDb, type PersistedCommentThreadRow } from "../infra/state-db.js";
 import { HomeStore } from "../registry/home-store.js";
 
 export const ElementBoundsSchema = z.object({
@@ -169,7 +169,7 @@ export interface UpdateCommentInput {
 export interface CommentServiceOptions {
   homeDir?: string;
   draftService?: DraftService;
-  stateDb?: PalladioStateDb;
+  stateDb?: MurasakiStateDb;
 }
 
 function makeDraftKey(projectId: string, draftId: string): string {
@@ -198,12 +198,12 @@ function normalizeStatusInput(status: string | undefined): DesignCommentStatus {
 
 /**
  * Core service persisting 4-anchor design review comment threads, multi-turn human/agent
- * messages, and standard status lifecycle in WAL-backed SQLite (`palladio.db`).
+ * messages, and standard status lifecycle in WAL-backed SQLite (`murasaki.db`).
  */
 export class CommentService {
   readonly homeStore: HomeStore;
   readonly draftService: DraftService;
-  readonly stateDb: PalladioStateDb;
+  readonly stateDb: MurasakiStateDb;
   private readonly ownsStateDb: boolean;
   private readonly migratedDrafts = new Set<string>();
 
@@ -214,7 +214,7 @@ export class CommentService {
       this.stateDb = options.stateDb;
       this.ownsStateDb = false;
     } else {
-      this.stateDb = new PalladioStateDb(this.homeStore.homeDir);
+      this.stateDb = new MurasakiStateDb(this.homeStore.homeDir);
       this.ownsStateDb = true;
     }
   }

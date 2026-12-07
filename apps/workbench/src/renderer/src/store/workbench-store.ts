@@ -24,8 +24,8 @@ import type {
   InitProjectInput,
   InspectDesignSystemResult,
   ListExceptionsResult,
-  PalladioSkillEntry,
-  PalladioSkillId,
+  MurasakiSkillEntry,
+  MurasakiSkillId,
   PresentationFlow,
   PreviewServerStatusItem,
   ProductComponent,
@@ -161,8 +161,8 @@ interface WorkbenchState {
   selectedEffortByAdapter: Record<string, string>;
   acpSessions: Record<string, AcpDraftSessionSnapshot>;
   acpThreads: Record<string, AcpThreadSummary[]>;
-  skills: PalladioSkillEntry[];
-  activeSkillIds: PalladioSkillId[];
+  skills: MurasakiSkillEntry[];
+  activeSkillIds: MurasakiSkillId[];
 
   systemInfo: WorkbenchSystemInfo | null;
   settings: WorkbenchSettings;
@@ -186,7 +186,7 @@ interface WorkbenchState {
   clearSelectedElements: () => void;
   setSelectedAdapterId: (adapterId: string) => void;
   switchAcpAdapter: (adapterId: string) => Promise<void>;
-  toggleSkill: (skillId: PalladioSkillId) => void;
+  toggleSkill: (skillId: MurasakiSkillId) => void;
 
   openProjectWorkspace: (projectId: string, draftId?: string) => Promise<void>;
   openDesignSystemWorkspace: (dsId: string) => Promise<void>;
@@ -493,7 +493,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         : state.selectedEffortByAdapter,
     }));
     if (selectedProjectId && activeDraftId) {
-      const snapshot = await window.palladio.acp
+      const snapshot = await window.murasaki.acp
         .selectPreference({
           projectId: selectedProjectId,
           draftId: activeDraftId,
@@ -516,7 +516,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set({ activeSkillIds: nextSkillIds });
     const { selectedProjectId, activeDraftId, selectedAdapterId } = get();
     if (selectedProjectId && activeDraftId) {
-      void window.palladio.acp
+      void window.murasaki.acp
         .syncSkills({
           projectId: selectedProjectId,
           draftId: activeDraftId,
@@ -554,7 +554,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     });
 
     if (draftId) {
-      await window.palladio.draft.switchDraft(projectId, draftId).catch(() => undefined);
+      await window.murasaki.draft.switchDraft(projectId, draftId).catch(() => undefined);
     }
     await get().refreshProjectAndDrafts(projectId);
     void get().ensureServerRunning(undefined, { silent: true });
@@ -593,8 +593,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const contextChanged = get().canvasContextKey !== nextContextKey;
     try {
       const [loaded, flowsDoc] = await Promise.all([
-        window.palladio.canvas.load(selectedProjectId, activeDraftId ?? undefined),
-        window.palladio.canvas
+        window.murasaki.canvas.load(selectedProjectId, activeDraftId ?? undefined),
+        window.murasaki.canvas
           .loadFlows(selectedProjectId, activeDraftId ?? undefined)
           .catch(() => ({ schemaVersion: "1" as const, flows: [] })),
       ]);
@@ -631,15 +631,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         systemInfo,
         settings,
       ] = await Promise.all([
-        window.palladio.ds.list(),
-        window.palladio.ds.listTrashed(),
-        window.palladio.project.list(),
-        window.palladio.project.listTrashed(),
-        window.palladio.runtime.status(),
-        window.palladio.acp.discoverAdapters(),
-        window.palladio.skills.list(),
-        window.palladio.system.getInfo(),
-        window.palladio.system.getSettings(),
+        window.murasaki.ds.list(),
+        window.murasaki.ds.listTrashed(),
+        window.murasaki.project.list(),
+        window.murasaki.project.listTrashed(),
+        window.murasaki.runtime.status(),
+        window.murasaki.acp.discoverAdapters(),
+        window.murasaki.skills.list(),
+        window.murasaki.system.getInfo(),
+        window.murasaki.system.getSettings(),
       ]);
 
       applyLocalePreference(settings.locale);
@@ -698,8 +698,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   refreshTrash: async () => {
     const [trashedDesignSystems, trashedProjects] = await Promise.all([
-      window.palladio.ds.listTrashed(),
-      window.palladio.project.listTrashed(),
+      window.murasaki.ds.listTrashed(),
+      window.murasaki.project.listTrashed(),
     ]);
     set({ trashedDesignSystems, trashedProjects });
   },
@@ -712,8 +712,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
     try {
       const [versions, inspection] = await Promise.all([
-        window.palladio.ds.listVersions(dsId),
-        window.palladio.ds.inspect(dsId, versionArg ? { version: versionArg } : undefined),
+        window.murasaki.ds.listVersions(dsId),
+        window.murasaki.ds.inspect(dsId, versionArg ? { version: versionArg } : undefined),
       ]);
       set({
         selectedDsId: dsId,
@@ -734,11 +734,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
     try {
       const [projectInspection, draftList] = await Promise.all([
-        window.palladio.project.inspect(projectId),
-        window.palladio.draft.list(projectId),
+        window.murasaki.project.inspect(projectId),
+        window.murasaki.draft.list(projectId),
       ]);
       const activeDraftId = draftList.activeDraftId ?? draftList.drafts[0]?.id ?? null;
-      const exceptionsResult = await window.palladio.audit.listExceptions(
+      const exceptionsResult = await window.murasaki.audit.listExceptions(
         projectId,
         activeDraftId ?? undefined,
       );
@@ -769,7 +769,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return;
     }
     try {
-      const projectResolvedDs = await window.palladio.project.inspectResolvedDs(
+      const projectResolvedDs = await window.murasaki.project.inspectResolvedDs(
         selectedProjectId,
         activeDraftId ?? undefined,
       );
@@ -788,11 +788,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
     try {
       const [comments, variations, acpSession, threadList] = await Promise.all([
-        window.palladio.comments.list(selectedProjectId, activeDraftId),
-        window.palladio.variations.list(selectedProjectId, activeDraftId),
-        window.palladio.acp.loadSession(selectedProjectId, activeDraftId),
-        typeof window.palladio.acp.listThreads === "function"
-          ? window.palladio.acp.listThreads(selectedProjectId, activeDraftId).catch(() => [])
+        window.murasaki.comments.list(selectedProjectId, activeDraftId),
+        window.murasaki.variations.list(selectedProjectId, activeDraftId),
+        window.murasaki.acp.loadSession(selectedProjectId, activeDraftId),
+        typeof window.murasaki.acp.listThreads === "function"
+          ? window.murasaki.acp.listThreads(selectedProjectId, activeDraftId).catch(() => [])
           : Promise.resolve([]),
       ]);
       const key = getDraftKey(selectedProjectId, activeDraftId);
@@ -847,23 +847,23 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   refreshServers: async () => {
-    const servers = await window.palladio.runtime.status();
+    const servers = await window.murasaki.runtime.status();
     set({ servers });
   },
 
   initDesignSystem: async (input, options = { autoReleaseInitial: true }) => {
     set({ busy: true, errorMessage: null });
     try {
-      await window.palladio.ds.init(input);
+      await window.murasaki.ds.init(input);
       let releasedTag: string | undefined;
       if (options.autoReleaseInitial !== false) {
-        const rel = await window.palladio.ds.release(input.id, {
+        const rel = await window.murasaki.ds.release(input.id, {
           version: "0.1.0",
           notes: "Initial DesignSystem release",
         });
         releasedTag = rel.tag;
       }
-      const designSystems = await window.palladio.ds.list();
+      const designSystems = await window.murasaki.ds.list();
       const targetVersion = releasedTag ? "0.1.0" : undefined;
       set({ designSystems, selectedDsId: input.id, selectedDsVersion: targetVersion });
       await get().refreshDesignSystem(input.id, targetVersion);
@@ -884,8 +884,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   releaseDesignSystem: async (id, bump, notes) => {
     set({ busy: true, errorMessage: null });
     try {
-      const res = await window.palladio.ds.release(id, { bump, notes });
-      const designSystems = await window.palladio.ds.list();
+      const res = await window.murasaki.ds.release(id, { bump, notes });
+      const designSystems = await window.murasaki.ds.list();
       set({ designSystems, statusBanner: tCurrent("store.dsReleased", { id, tag: res.tag }) });
       await get().refreshDesignSystem(id, res.version);
       return true;
@@ -900,11 +900,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   trashDesignSystem: async (id) => {
     set({ busy: true, errorMessage: null });
     try {
-      await window.palladio.ds.trash(id);
+      await window.murasaki.ds.trash(id);
       const [designSystems, trashedDesignSystems, servers] = await Promise.all([
-        window.palladio.ds.list(),
-        window.palladio.ds.listTrashed(),
-        window.palladio.runtime.status(),
+        window.murasaki.ds.list(),
+        window.murasaki.ds.listTrashed(),
+        window.murasaki.runtime.status(),
       ]);
       const isActiveStandalone =
         get().workspaceMode === "design-system" && get().selectedDsId === id;
@@ -939,10 +939,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   restoreDesignSystem: async (id) => {
     set({ busy: true, errorMessage: null });
     try {
-      await window.palladio.ds.restore(id);
+      await window.murasaki.ds.restore(id);
       const [designSystems, trashedDesignSystems] = await Promise.all([
-        window.palladio.ds.list(),
-        window.palladio.ds.listTrashed(),
+        window.murasaki.ds.list(),
+        window.murasaki.ds.listTrashed(),
       ]);
       set({
         designSystems,
@@ -964,10 +964,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   deleteDesignSystemPermanently: async (id) => {
     set({ busy: true, errorMessage: null });
     try {
-      await window.palladio.ds.deletePermanently(id);
+      await window.murasaki.ds.deletePermanently(id);
       const [trashedDesignSystems, servers] = await Promise.all([
-        window.palladio.ds.listTrashed(),
-        window.palladio.runtime.status(),
+        window.murasaki.ds.listTrashed(),
+        window.murasaki.runtime.status(),
       ]);
       set({
         trashedDesignSystems,
@@ -991,7 +991,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!selectedDsId) {
       return "";
     }
-    const res = await window.palladio.ds.exportTokens(selectedDsId, format, selectedDsVersion);
+    const res = await window.murasaki.ds.exportTokens(selectedDsId, format, selectedDsVersion);
     return res.output;
   },
 
@@ -1000,7 +1000,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!selectedProjectId) {
       return "";
     }
-    const res = await window.palladio.project.exportResolvedTokens(
+    const res = await window.murasaki.project.exportResolvedTokens(
       selectedProjectId,
       format,
       activeDraftId ?? undefined,
@@ -1013,7 +1013,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!dsId) return;
     set({ busy: true, errorMessage: null });
     try {
-      await window.palladio.ds.saveFoundation({
+      await window.murasaki.ds.saveFoundation({
         designSystemId: dsId,
         foundation,
         principlesMarkdown,
@@ -1032,7 +1032,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!dsId) return;
     set({ busy: true, errorMessage: null });
     try {
-      const result = await window.palladio.ds.saveComponentAndSync({
+      const result = await window.murasaki.ds.saveComponentAndSync({
         designSystemId: dsId,
         component,
         tsxSource,
@@ -1055,24 +1055,24 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   initProject: async ({ releaseInitialIfNeeded, ...input }) => {
     set({ busy: true, errorMessage: null });
     try {
-      let currentSystems = await window.palladio.ds.list();
+      let currentSystems = await window.murasaki.ds.list();
       const targetDs = currentSystems.find((item) => item.id === input.designSystemId);
       let resolvedVersion = input.designSystemVersion;
 
       if (targetDs && targetDs.currentVersion === null && releaseInitialIfNeeded) {
-        const rel = await window.palladio.ds.release(targetDs.id, {
+        const rel = await window.murasaki.ds.release(targetDs.id, {
           version: "0.1.0",
           notes: "Initial SemVer release for Project binding",
         });
         resolvedVersion = rel.version;
-        currentSystems = await window.palladio.ds.list();
+        currentSystems = await window.murasaki.ds.list();
       }
 
-      const created = await window.palladio.project.init({
+      const created = await window.murasaki.project.init({
         ...input,
         designSystemVersion: resolvedVersion,
       });
-      const projects = await window.palladio.project.list();
+      const projects = await window.murasaki.project.list();
       const primaryRef = created.designSystems[0] ?? created.designSystem;
       set({
         designSystems: currentSystems,
@@ -1106,11 +1106,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   trashProject: async (id) => {
     set({ busy: true, errorMessage: null });
     try {
-      await window.palladio.project.trash(id);
+      await window.murasaki.project.trash(id);
       const [projects, trashedProjects, servers] = await Promise.all([
-        window.palladio.project.list(),
-        window.palladio.project.listTrashed(),
-        window.palladio.runtime.status(),
+        window.murasaki.project.list(),
+        window.murasaki.project.listTrashed(),
+        window.murasaki.runtime.status(),
       ]);
       const isSelected = get().selectedProjectId === id;
       set({
@@ -1159,10 +1159,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   restoreProject: async (id) => {
     set({ busy: true, errorMessage: null });
     try {
-      await window.palladio.project.restore(id);
+      await window.murasaki.project.restore(id);
       const [projects, trashedProjects] = await Promise.all([
-        window.palladio.project.list(),
-        window.palladio.project.listTrashed(),
+        window.murasaki.project.list(),
+        window.murasaki.project.listTrashed(),
       ]);
       set({
         projects,
@@ -1181,10 +1181,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   deleteProjectPermanently: async (id) => {
     set({ busy: true, errorMessage: null });
     try {
-      await window.palladio.project.deletePermanently(id);
+      await window.murasaki.project.deletePermanently(id);
       const [trashedProjects, servers] = await Promise.all([
-        window.palladio.project.listTrashed(),
-        window.palladio.runtime.status(),
+        window.murasaki.project.listTrashed(),
+        window.murasaki.runtime.status(),
       ]);
       set({
         trashedProjects,
@@ -1203,11 +1203,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   emptyTrash: async () => {
     set({ busy: true, errorMessage: null });
     try {
-      const res = await window.palladio.trash.empty();
+      const res = await window.murasaki.trash.empty();
       const [trashedProjects, trashedDesignSystems, servers] = await Promise.all([
-        window.palladio.project.listTrashed(),
-        window.palladio.ds.listTrashed(),
-        window.palladio.runtime.status(),
+        window.murasaki.project.listTrashed(),
+        window.murasaki.ds.listTrashed(),
+        window.murasaki.runtime.status(),
       ]);
       set({
         trashedProjects,
@@ -1235,16 +1235,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!projectId) return false;
     set({ busy: true, errorMessage: null });
     try {
-      await window.palladio.project.unbindDesignSystem(projectId, designSystemId);
+      await window.murasaki.project.unbindDesignSystem(projectId, designSystemId);
       const draftId = get().activeDraftId ?? undefined;
       const running = get().servers.some(
         (s) => s.alive && s.projectId === projectId && s.draftId === (draftId ?? null),
       );
       if (running) {
-        await window.palladio.runtime.stop(projectId, draftId).catch(() => undefined);
-        await window.palladio.runtime.start(projectId, draftId).catch(() => undefined);
+        await window.murasaki.runtime.stop(projectId, draftId).catch(() => undefined);
+        await window.murasaki.runtime.start(projectId, draftId).catch(() => undefined);
       }
-      const projects = await window.palladio.project.list();
+      const projects = await window.murasaki.project.list();
       set({
         projects,
         statusBanner: tCurrent("store.dsUnbound", { id: designSystemId }),
@@ -1264,17 +1264,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!projectId) return false;
     set({ busy: true, errorMessage: null });
     try {
-      await window.palladio.project.unbindDesignSystem(projectId, oldDsId);
-      await window.palladio.project.bindDesignSystem(projectId, newDsId, version);
+      await window.murasaki.project.unbindDesignSystem(projectId, oldDsId);
+      await window.murasaki.project.bindDesignSystem(projectId, newDsId, version);
       const draftId = get().activeDraftId ?? undefined;
       const running = get().servers.some(
         (s) => s.alive && s.projectId === projectId && s.draftId === (draftId ?? null),
       );
       if (running) {
-        await window.palladio.runtime.stop(projectId, draftId).catch(() => undefined);
-        await window.palladio.runtime.start(projectId, draftId).catch(() => undefined);
+        await window.murasaki.runtime.stop(projectId, draftId).catch(() => undefined);
+        await window.murasaki.runtime.start(projectId, draftId).catch(() => undefined);
       }
-      const projects = await window.palladio.project.list();
+      const projects = await window.murasaki.project.list();
       set({
         projects,
         statusBanner: tCurrent("store.dsRebound", { fromId: oldDsId, toId: newDsId }),
@@ -1294,7 +1294,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!projectId) return false;
     set({ busy: true, errorMessage: null });
     try {
-      await window.palladio.draft.create(projectId, input);
+      await window.murasaki.draft.create(projectId, input);
       await get().refreshProjectAndDrafts(projectId);
       set({ statusBanner: tCurrent("store.draftCreated", { id: input.id }) });
       if (get().activeTab === "canvas") {
@@ -1314,7 +1314,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!projectId) return;
     set({ busy: true, errorMessage: null });
     try {
-      await window.palladio.draft.switchDraft(projectId, draftId);
+      await window.murasaki.draft.switchDraft(projectId, draftId);
       await get().refreshProjectAndDrafts(projectId);
       set({ statusBanner: tCurrent("store.draftSwitched", { id: draftId }) });
       if (get().activeTab === "canvas") {
@@ -1332,7 +1332,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!projectId) return;
     set({ busy: true, errorMessage: null });
     try {
-      await window.palladio.draft.discard(projectId, draftId);
+      await window.murasaki.draft.discard(projectId, draftId);
       await Promise.all([get().refreshProjectAndDrafts(projectId), get().refreshServers()]);
       set({ statusBanner: tCurrent("store.draftDiscarded", { id: draftId }) });
     } catch (error) {
@@ -1364,7 +1364,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const startTask = (async () => {
       set({ serverBusy: true, serverError: null });
       try {
-        const server = await window.palladio.runtime.start(projectId, draftId);
+        const server = await window.murasaki.runtime.start(projectId, draftId);
         await get().refreshServers();
         if (!options.silent) {
           set({ statusBanner: tCurrent("store.serverReady", { port: server.port }) });
@@ -1403,7 +1403,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
     const startTask = (async () => {
       try {
-        await window.palladio.runtime.startDesignSystem(dsId);
+        await window.murasaki.runtime.startDesignSystem(dsId);
         await get().refreshServers();
       } catch {
         // Silent background start
@@ -1421,7 +1421,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!selectedProjectId) return;
     set({ serverBusy: true, errorMessage: null });
     try {
-      const capture = await window.palladio.runtime.captureRoute({
+      const capture = await window.murasaki.runtime.captureRoute({
         projectId: selectedProjectId,
         draftId: activeDraftId ?? undefined,
         route: activeRoute,
@@ -1450,9 +1450,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       clientBounds &&
       clientBounds.width >= 4 &&
       clientBounds.height >= 4 &&
-      typeof window.palladio.canvas.captureCrop === "function"
+      typeof window.murasaki.canvas.captureCrop === "function"
     ) {
-      const cropped = await window.palladio.canvas
+      const cropped = await window.murasaki.canvas
         .captureCrop({
           projectId: selectedProjectId,
           draftId: activeDraftId,
@@ -1467,7 +1467,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         .catch(() => null);
       cropImagePath = cropped?.path;
     }
-    const resolved = await window.palladio.canvas.resolveElement({
+    const resolved = await window.murasaki.canvas.resolveElement({
       projectId: selectedProjectId,
       draftId: activeDraftId ?? undefined,
       ...resolveInput,
@@ -1488,7 +1488,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return;
     }
     try {
-      const comments = await window.palladio.comments.list(selectedProjectId, activeDraftId);
+      const comments = await window.murasaki.comments.list(selectedProjectId, activeDraftId);
       const activeIds = new Set(comments.filter((c) => c.status !== "closed").map((c) => c.id));
       set((state) => ({
         comments,
@@ -1527,7 +1527,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return undefined;
     }
     try {
-      const created = await window.palladio.comments.create(selectedProjectId, activeDraftId, {
+      const created = await window.murasaki.comments.create(selectedProjectId, activeDraftId, {
         route: activeRoute,
         anchor: input.anchor,
         body: input.body,
@@ -1551,7 +1551,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const { selectedProjectId, activeDraftId } = get();
     if (!selectedProjectId || !activeDraftId) return;
     try {
-      await window.palladio.comments.reply(selectedProjectId, activeDraftId, commentId, {
+      await window.murasaki.comments.reply(selectedProjectId, activeDraftId, commentId, {
         authorRole: "human",
         body: input.body,
         attachments: input.attachments,
@@ -1566,14 +1566,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   editComment: async (commentId, body) => {
     const { selectedProjectId, activeDraftId } = get();
     if (!selectedProjectId || !activeDraftId) return;
-    await window.palladio.comments.update(selectedProjectId, activeDraftId, commentId, { body });
+    await window.murasaki.comments.update(selectedProjectId, activeDraftId, commentId, { body });
     await get().refreshComments(selectedProjectId, activeDraftId);
   },
 
   setCommentStatus: async (commentId, status) => {
     const { selectedProjectId, activeDraftId } = get();
     if (!selectedProjectId || !activeDraftId) return;
-    await window.palladio.comments.updateStatus(
+    await window.murasaki.comments.updateStatus(
       selectedProjectId,
       activeDraftId,
       commentId,
@@ -1586,9 +1586,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const { selectedProjectId, activeDraftId } = get();
     if (!selectedProjectId || !activeDraftId) return;
     if (comment.status === "closed") {
-      await window.palladio.comments.reopen(selectedProjectId, activeDraftId, comment.id);
+      await window.murasaki.comments.reopen(selectedProjectId, activeDraftId, comment.id);
     } else {
-      await window.palladio.comments.resolve(selectedProjectId, activeDraftId, comment.id);
+      await window.murasaki.comments.resolve(selectedProjectId, activeDraftId, comment.id);
     }
     await get().refreshComments(selectedProjectId, activeDraftId);
   },
@@ -1596,21 +1596,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   deleteComment: async (commentId) => {
     const { selectedProjectId, activeDraftId } = get();
     if (!selectedProjectId || !activeDraftId) return;
-    await window.palladio.comments.remove(selectedProjectId, activeDraftId, commentId);
+    await window.murasaki.comments.remove(selectedProjectId, activeDraftId, commentId);
     await get().refreshComments(selectedProjectId, activeDraftId);
   },
 
   activateVariation: async (setId, variantId) => {
     const { selectedProjectId, activeDraftId } = get();
     if (!selectedProjectId || !activeDraftId) return;
-    await window.palladio.variations.activate(selectedProjectId, activeDraftId, setId, variantId);
+    await window.murasaki.variations.activate(selectedProjectId, activeDraftId, setId, variantId);
     await get().refreshDraftScopedAssets();
   },
 
   keepVariation: async (setId, variantId) => {
     const { selectedProjectId, activeDraftId } = get();
     if (!selectedProjectId || !activeDraftId) return;
-    const res = await window.palladio.variations.keep(
+    const res = await window.murasaki.variations.keep(
       selectedProjectId,
       activeDraftId,
       setId,
@@ -1628,7 +1628,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   discardVariation: async (setId) => {
     const { selectedProjectId, activeDraftId } = get();
     if (!selectedProjectId || !activeDraftId) return;
-    const res = await window.palladio.variations.discard(selectedProjectId, activeDraftId, setId);
+    const res = await window.murasaki.variations.discard(selectedProjectId, activeDraftId, setId);
     await get().refreshDraftScopedAssets();
     set({
       statusBanner: tCurrent("store.variationDiscarded", { targetFile: res.restoredTargetFile }),
@@ -1640,7 +1640,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!selectedProjectId) return;
     set({ auditBusy: true, errorMessage: null });
     try {
-      const report = await window.palladio.audit.runAudit(selectedProjectId, {
+      const report = await window.murasaki.audit.runAudit(selectedProjectId, {
         draftId: activeDraftId ?? undefined,
         runTypecheck: true,
       });
@@ -1664,7 +1664,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return;
     }
     try {
-      const refs = await window.palladio.review.listRefs(selectedProjectId);
+      const refs = await window.murasaki.review.listRefs(selectedProjectId);
       set({ reviewRefs: refs });
     } catch {
       // ignore transient errors
@@ -1676,7 +1676,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!selectedProjectId) return;
     set({ busy: true, errorMessage: null });
     try {
-      const session = await window.palladio.review.startSession({
+      const session = await window.murasaki.review.startSession({
         projectId: selectedProjectId,
         draftId: activeDraftId ?? undefined,
         baseRefId: options?.baseRefId,
@@ -1701,7 +1701,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!reviewSession) return;
     set({ busy: true });
     try {
-      await window.palladio.review.stopSession({
+      await window.murasaki.review.stopSession({
         projectId: reviewSession.projectId,
         draftId: reviewSession.draftId,
         stopDraftServer,
@@ -1719,11 +1719,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const { selectedProjectId, activeDraftId } = get();
     if (!selectedProjectId) return undefined;
     try {
-      const record = await window.palladio.audit.recordException(selectedProjectId, {
+      const record = await window.murasaki.audit.recordException(selectedProjectId, {
         ...input,
         draftId: activeDraftId ?? undefined,
       });
-      const report = await window.palladio.audit.runAudit(selectedProjectId, {
+      const report = await window.murasaki.audit.runAudit(selectedProjectId, {
         draftId: activeDraftId ?? undefined,
         runTypecheck: true,
       });
@@ -1745,7 +1745,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!selectedProjectId || !activeDraftId) return;
     set({ busy: true, errorMessage: null });
     try {
-      const result = await window.palladio.review.completeAndMerge({
+      const result = await window.murasaki.review.completeAndMerge({
         projectId: selectedProjectId,
         draftId: activeDraftId,
         promotions,
@@ -1772,14 +1772,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   discoverAdapters: async () => {
-    const adapters = await window.palladio.acp.discoverAdapters();
+    const adapters = await window.murasaki.acp.discoverAdapters();
     set({ adapters });
   },
 
   probeAdapters: async (options) => {
     set({ probingAdapters: true });
     try {
-      const adapters = await window.palladio.acp.probeAdapters(options);
+      const adapters = await window.murasaki.acp.probeAdapters(options);
       set((state) => {
         const nextModels = { ...state.selectedModelByAdapter };
         const nextEfforts = { ...state.selectedEffortByAdapter };
@@ -1813,8 +1813,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set({ probingAdapters: true });
     try {
       const [adapters, settings] = await Promise.all([
-        window.palladio.acp.updateProviderOverride(adapterId, patch),
-        window.palladio.system.getSettings(),
+        window.murasaki.acp.updateProviderOverride(adapterId, patch),
+        window.murasaki.system.getSettings(),
       ]);
       set((state) => {
         const nextModels = { ...state.selectedModelByAdapter };
@@ -1847,8 +1847,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   registerCustomAdapter: async (spec) => {
     const [adapters, settings] = await Promise.all([
-      window.palladio.acp.registerAdapter(spec),
-      window.palladio.system.getSettings(),
+      window.murasaki.acp.registerAdapter(spec),
+      window.murasaki.system.getSettings(),
     ]);
     set({
       adapters,
@@ -1860,8 +1860,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   removeCustomAdapter: async (id) => {
     const [adapters, settings] = await Promise.all([
-      window.palladio.acp.removeAdapter(id),
-      window.palladio.system.getSettings(),
+      window.murasaki.acp.removeAdapter(id),
+      window.murasaki.system.getSettings(),
     ]);
     set((state) => ({
       adapters,
@@ -1874,7 +1874,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   updateSettings: async (patch) => {
     try {
-      const settings = await window.palladio.system.saveSettings(patch);
+      const settings = await window.murasaki.system.saveSettings(patch);
       applyLocalePreference(settings.locale);
       applyThemePreference(settings.theme);
       set((state) => ({
@@ -1896,7 +1896,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   cleanupOrphanServers: async () => {
     set({ serverBusy: true, errorMessage: null });
     try {
-      const res = await window.palladio.system.cleanupOrphans();
+      const res = await window.murasaki.system.cleanupOrphans();
       await get().refreshServers();
       set({
         statusBanner:
@@ -1936,7 +1936,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const task = (async () => {
       set({ acpConnecting: true, acpError: null });
       try {
-        const snapshot = await window.palladio.acp.ensureSession({
+        const snapshot = await window.murasaki.acp.ensureSession({
           projectId: selectedProjectId,
           draftId: activeDraftId,
           adapterId: targetAdapterId,
@@ -2022,7 +2022,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
     if (!selectedProjectId || !activeDraftId) return;
     try {
-      const snapshot = await window.palladio.acp.selectPreference({
+      const snapshot = await window.murasaki.acp.selectPreference({
         projectId: selectedProjectId,
         draftId: activeDraftId,
         adapterId: selectedAdapterId,
@@ -2044,9 +2044,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const activeDraftId = draftIdOverride ?? get().activeDraftId;
     const key = getDraftKey(selectedProjectId, activeDraftId);
     if (!selectedProjectId || !activeDraftId || !key) return;
-    if (typeof window.palladio.acp.listThreads !== "function") return;
+    if (typeof window.murasaki.acp.listThreads !== "function") return;
     try {
-      const threads = await window.palladio.acp.listThreads(selectedProjectId, activeDraftId);
+      const threads = await window.murasaki.acp.listThreads(selectedProjectId, activeDraftId);
       set((state) => ({
         acpThreads: { ...state.acpThreads, [key]: threads },
       }));
@@ -2066,7 +2066,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const key = getDraftKey(selectedProjectId, activeDraftId);
     if (!selectedProjectId || !activeDraftId || !key) return;
     try {
-      const res = await window.palladio.acp.createThread({
+      const res = await window.murasaki.acp.createThread({
         projectId: selectedProjectId,
         draftId: activeDraftId,
         title,
@@ -2097,7 +2097,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const key = getDraftKey(selectedProjectId, activeDraftId);
     if (!selectedProjectId || !activeDraftId || !key) return;
     try {
-      const res = await window.palladio.acp.switchThread({
+      const res = await window.murasaki.acp.switchThread({
         projectId: selectedProjectId,
         draftId: activeDraftId,
         threadId,
@@ -2143,7 +2143,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const key = getDraftKey(selectedProjectId, activeDraftId);
     if (!selectedProjectId || !activeDraftId || !key) return;
     try {
-      const res = await window.palladio.acp.deleteThread({
+      const res = await window.murasaki.acp.deleteThread({
         projectId: selectedProjectId,
         draftId: activeDraftId,
         threadId,
@@ -2220,7 +2220,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     });
 
     try {
-      const res = await window.palladio.acp.sendPrompt(userText, context);
+      const res = await window.murasaki.acp.sendPrompt(userText, context);
       if (!res.queued) {
         await get().refreshDraftScopedAssets();
       } else {
@@ -2241,7 +2241,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const { selectedProjectId, activeDraftId } = get();
     const key = getDraftKey(selectedProjectId, activeDraftId);
     if (!selectedProjectId || !activeDraftId || !key) return;
-    const snap = await window.palladio.acp.removeQueuedPrompt(
+    const snap = await window.murasaki.acp.removeQueuedPrompt(
       selectedProjectId,
       activeDraftId,
       queueId,
@@ -2257,7 +2257,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const { selectedProjectId, activeDraftId } = get();
     const key = getDraftKey(selectedProjectId, activeDraftId);
     if (!selectedProjectId || !activeDraftId || !key) return;
-    const snap = await window.palladio.acp.promoteQueuedPrompt(
+    const snap = await window.murasaki.acp.promoteQueuedPrompt(
       selectedProjectId,
       activeDraftId,
       queueId,
@@ -2272,7 +2272,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   resolveAcpPermission: async (requestId, decision) => {
     const { selectedProjectId, activeDraftId } = get();
     if (!selectedProjectId || !activeDraftId) return;
-    await window.palladio.acp.resolvePermission(
+    await window.murasaki.acp.resolvePermission(
       selectedProjectId,
       activeDraftId,
       requestId,
@@ -2284,14 +2284,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const { selectedProjectId, activeDraftId } = get();
     set({ acpConnecting: false, connectingAdapterId: null });
     if (!selectedProjectId || !activeDraftId) return;
-    await window.palladio.acp.cancelTurn(selectedProjectId, activeDraftId);
+    await window.murasaki.acp.cancelTurn(selectedProjectId, activeDraftId);
   },
 
   rollbackAcpToMessage: async (messageId) => {
     const { selectedProjectId, activeDraftId } = get();
     if (!selectedProjectId || !activeDraftId) return "";
     try {
-      const res = await window.palladio.acp.rollbackToMessage(
+      const res = await window.murasaki.acp.rollbackToMessage(
         selectedProjectId,
         activeDraftId,
         messageId,

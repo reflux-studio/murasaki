@@ -34,7 +34,7 @@ async function sendTextChunk(client, sessionId, text) {
 }
 
 acp
-  .agent({ name: "palladio-fake-agent" })
+  .agent({ name: "murasaki-fake-agent" })
   .onRequest(acp.methods.agent.initialize, async () => ({
     protocolVersion: acp.PROTOCOL_VERSION,
     agentCapabilities: { loadSession: false },
@@ -124,7 +124,7 @@ acp
         update: {
           sessionUpdate: "tool_call",
           toolCallId,
-          title: "Apply Palladio draft edit",
+          title: "Apply Murasaki draft edit",
           kind: "edit",
           status: "pending",
           rawInput: { target: "src/pages/HomePage.tsx" },
@@ -135,7 +135,7 @@ acp
         sessionId: ctx.params.sessionId,
         toolCall: {
           toolCallId,
-          title: "Apply Palladio draft edit",
+          title: "Apply Murasaki draft edit",
           kind: "edit",
           status: "pending",
         },
@@ -180,7 +180,7 @@ acp
           "",
           "export function Req11Page() {",
           "  return (",
-          '    <main data-palladio-page="req11" style={{ padding: "var(--primitive-space-6)" }}>',
+          '    <main data-murasaki-page="req11" style={{ padding: "var(--primitive-space-6)" }}>',
           '      <Button variant="primary">Generated Req 11 Action</Button>',
           "    </main>",
           "  );",

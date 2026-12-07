@@ -1,5 +1,5 @@
-appId: studio.reflux.palladio
-productName: Palladio
+appId: studio.reflux.murasaki
+productName: Murasaki
 asar: false
 directories:
   buildResources: build
@@ -12,7 +12,7 @@ extraResources:
 publish:
   provider: github
   owner: reflux-studio
-  repo: Palladio
+  repo: murasaki
 mac:
   icon: build/icon.icns
   category: public.app-category.developer-tools
@@ -33,7 +33,7 @@ win:
   artifactName: ${productName}-${version}-${arch}-setup.${ext}
 linux:
   icon: build/icon.png
-  executableName: Palladio
+  executableName: Murasaki
   target:
     - target: AppImage
       arch: x64

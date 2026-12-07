@@ -21,9 +21,9 @@ import { HomeStore } from "../registry/home-store.js";
 import { CanvasDocumentSchema } from "../schemas/canvas.js";
 import type { RenderMode } from "../schemas/render-target.js";
 import {
-  ensurePalladioEsmRuntime,
-  getPalladioCorePackageDir,
-  type PalladioEsmRuntimeBundle,
+  ensureMurasakiEsmRuntime,
+  getMurasakiCorePackageDir,
+  type MurasakiEsmRuntimeBundle,
 } from "./runtime-bundle.js";
 
 const ManagedServerSchema = z.object({
@@ -89,7 +89,7 @@ interface ActiveSandbox {
   closed: boolean;
 }
 
-const IGNORED_DIRS = new Set(["node_modules", "dist", ".git", ".vite", ".palladio"]);
+const IGNORED_DIRS = new Set(["node_modules", "dist", ".git", ".vite", ".murasaki"]);
 const RESOLVE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js"];
 const SOURCE_CODE_RE = /\.(?:tsx|jsx|ts|js)$/;
 const CSS_FILE_RE = /\.css$/;
@@ -137,7 +137,7 @@ function isPathInsideRoot(rootDir: string, candidatePath: string): boolean {
     return false;
   }
   const firstSegment = rel.split(path.sep)[0];
-  return firstSegment !== ".git" && firstSegment !== ".palladio";
+  return firstSegment !== ".git" && firstSegment !== ".murasaki";
 }
 
 function resolveModuleFile(
@@ -244,7 +244,7 @@ let sharedTailwindCompilerPromise: Promise<Awaited<ReturnType<typeof compileTail
 
 function getSharedTailwindCompiler() {
   if (!sharedTailwindCompilerPromise) {
-    const corePkgDir = getPalladioCorePackageDir();
+    const corePkgDir = getMurasakiCorePackageDir();
     sharedTailwindCompilerPromise = compileTailwind('@import "tailwindcss";', {
       base: corePkgDir,
       onDependency: () => undefined,
@@ -255,7 +255,7 @@ function getSharedTailwindCompiler() {
 
 async function buildWorkspaceStylesCss(
   rootDir: string,
-  runtime: PalladioEsmRuntimeBundle,
+  runtime: MurasakiEsmRuntimeBundle,
   resolvedDs: ResolvedWorkspaceDesignSystem | null,
 ): Promise<string> {
   const scanPairs: Array<{ base: string; dir: string }> = [
@@ -333,19 +333,19 @@ async function buildWorkspaceStylesCss(
 }
 
 function buildSandboxImportMap(
-  runtime: PalladioEsmRuntimeBundle,
+  runtime: MurasakiEsmRuntimeBundle,
   basePrefix: string,
   resolvedDs: ResolvedWorkspaceDesignSystem | null,
 ): { imports: Record<string, string> } {
   const imports: Record<string, string> = {
     ...runtime.importMap.imports,
-    "@ds/local/": `${basePrefix}/__palladio/ds/local/code/react/`,
+    "@ds/local/": `${basePrefix}/__murasaki/ds/local/code/react/`,
   };
 
   if (resolvedDs) {
     for (const up of resolvedDs.upstreams) {
       imports[`@ds/${up.id}/`] =
-        `${basePrefix}/__palladio/ds/${encodeURIComponent(up.id)}/code/react/`;
+        `${basePrefix}/__murasaki/ds/${encodeURIComponent(up.id)}/code/react/`;
     }
   }
 
@@ -353,7 +353,7 @@ function buildSandboxImportMap(
 }
 
 function renderStageHtml(input: {
-  runtime: PalladioEsmRuntimeBundle;
+  runtime: MurasakiEsmRuntimeBundle;
   basePrefix: string;
   resolvedDs: ResolvedWorkspaceDesignSystem | null;
   file: string;
@@ -384,14 +384,14 @@ function renderStageHtml(input: {
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" href="data:," />
     <title>${escapeHtmlAttr(input.title ?? input.file)}</title>
-    <link rel="stylesheet" href="${escapeHtmlAttr(input.basePrefix)}/__palladio/styles.css" />
+    <link rel="stylesheet" href="${escapeHtmlAttr(input.basePrefix)}/__murasaki/styles.css" />
     <script type="importmap">${JSON.stringify(importMap)}</script>
   </head>
   <body>
     <div id="root"></div>
-    <script src="/__palladio/runtime/bridge.js"></script>
+    <script src="/__murasaki/runtime/bridge.js"></script>
     <script type="module">
-      import { mount } from "@palladio/runtime";
+      import { mount } from "@murasaki/runtime";
       mount(${JSON.stringify(mountConfig)});
     </script>
   </body>
@@ -402,7 +402,7 @@ function renderStageHtml(input: {
 async function resolveDefaultWorkspaceEntry(
   rootDir: string,
 ): Promise<{ file: string; exportName?: string; props?: Record<string, unknown> } | null> {
-  const canvasPath = path.join(rootDir, "palladio.canvas.json");
+  const canvasPath = path.join(rootDir, "murasaki.canvas.json");
   if (existsSync(canvasPath)) {
     try {
       const parsed = CanvasDocumentSchema.parse(await readJsonFile(canvasPath));
@@ -435,8 +435,8 @@ async function resolveDefaultWorkspaceEntry(
  *
  * Hosts ONE shared HTTP server per process on an internal loopback port and multiplexes
  * every Project, Draft worktree, DesignSystem, and Review baseline under `/s/<sandboxKey>/*`,
- * sharing `/__palladio/runtime/*` across all tabs and resolving `@ds/*` / `@ds/<id>/*` directly
- * from local `design-system/` layers and `~/.palladio/store/ds/<id>@<version>/` read-only snapshots.
+ * sharing `/__murasaki/runtime/*` across all tabs and resolving `@ds/*` / `@ds/<id>/*` directly
+ * from local `design-system/` layers and `~/.murasaki/store/ds/<id>@<version>/` read-only snapshots.
  */
 export class PreviewRuntimeManager {
   readonly homeStore: HomeStore;
@@ -446,7 +446,7 @@ export class PreviewRuntimeManager {
   private opQueue: Promise<unknown> = Promise.resolve();
   private sharedServer: Server | null = null;
   private sharedPort: number | null = null;
-  private sharedRuntime: PalladioEsmRuntimeBundle | null = null;
+  private sharedRuntime: MurasakiEsmRuntimeBundle | null = null;
   private readonly sandboxes = new Map<string, ActiveSandbox>();
   private readonly storeTransformCache = new Map<string, TransformCacheEntry>();
 
@@ -493,14 +493,14 @@ export class PreviewRuntimeManager {
 
   private async ensureSharedServer(): Promise<{
     port: number;
-    runtime: PalladioEsmRuntimeBundle;
+    runtime: MurasakiEsmRuntimeBundle;
   }> {
     if (this.sharedServer && this.sharedPort !== null && this.sharedRuntime) {
       return { port: this.sharedPort, runtime: this.sharedRuntime };
     }
 
     await mkdir(this.getRuntimeCacheDir(), { recursive: true });
-    const runtime = await ensurePalladioEsmRuntime(this.getRuntimeCacheDir());
+    const runtime = await ensureMurasakiEsmRuntime(this.getRuntimeCacheDir());
     const port = await getPort({ host: "127.0.0.1" });
 
     const httpServer = createServer((req, res) => {
@@ -622,10 +622,10 @@ export class PreviewRuntimeManager {
         "",
       );
       const cssJs = `const id = ${JSON.stringify(`${cacheKeyPrefix}:${resolved.canonicalRel}`)};
-let el = document.querySelector('style[data-palladio-css="' + id + '"]');
+let el = document.querySelector('style[data-murasaki-css="' + id + '"]');
 if (!el) {
   el = document.createElement("style");
-  el.setAttribute("data-palladio-css", id);
+  el.setAttribute("data-murasaki-css", id);
   document.head.appendChild(el);
 }
 el.textContent = ${JSON.stringify(rawCss)};
@@ -696,7 +696,7 @@ export default ${JSON.stringify(rawCss)};
   }
 
   private async handleRootRequest(
-    runtime: PalladioEsmRuntimeBundle,
+    runtime: MurasakiEsmRuntimeBundle,
     port: number,
     req: IncomingMessage,
     res: ServerResponse,
@@ -706,7 +706,7 @@ export default ${JSON.stringify(rawCss)};
     const pathname = decodeURIComponent(rawPathname);
 
     // 1. Global pre-bundled ESM runtime files + bridge (shared across all workspaces)
-    if (pathname === "/__palladio/runtime/bridge.js") {
+    if (pathname === "/__murasaki/runtime/bridge.js") {
       res.writeHead(200, {
         "Content-Type": "application/javascript; charset=utf-8",
         "Cache-Control": "no-cache",
@@ -715,8 +715,8 @@ export default ${JSON.stringify(rawCss)};
       return;
     }
 
-    if (pathname.startsWith("/__palladio/runtime/")) {
-      const relRuntime = pathname.slice("/__palladio/runtime/".length);
+    if (pathname.startsWith("/__murasaki/runtime/")) {
+      const relRuntime = pathname.slice("/__murasaki/runtime/".length);
       const code = runtime.files.get(relRuntime);
       if (code === undefined) {
         res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
@@ -756,7 +756,7 @@ export default ${JSON.stringify(rawCss)};
 
   private async handleSandboxRequest(
     sandbox: ActiveSandbox,
-    runtime: PalladioEsmRuntimeBundle,
+    runtime: MurasakiEsmRuntimeBundle,
     reqUrl: URL,
     subpath: string,
     req: IncomingMessage,
@@ -765,7 +765,7 @@ export default ${JSON.stringify(rawCss)};
     const basePrefix = sandbox.basePrefix;
 
     // 1. SSE file change stream
-    if (subpath === "/__palladio/events") {
+    if (subpath === "/__murasaki/events") {
       const since = Number(reqUrl.searchParams.get("since") ?? "0");
       res.writeHead(200, {
         "Content-Type": "text/event-stream",
@@ -786,7 +786,7 @@ export default ${JSON.stringify(rawCss)};
     }
 
     // 2. Shared workspace stylesheet (Tailwind v4 + @ui-sdk/core/web.css + merged DTCG tokens)
-    if (subpath === "/__palladio/styles.css") {
+    if (subpath === "/__murasaki/styles.css") {
       if (sandbox.cachedStylesCss === null) {
         const resolvedDs = await this.getResolvedDsForSandbox(sandbox);
         sandbox.cachedStylesCss = await buildWorkspaceStylesCss(
@@ -803,8 +803,8 @@ export default ${JSON.stringify(rawCss)};
       return;
     }
 
-    // 3. Unified HTML render shell (`/__palladio/render?file=...&export=...&mode=...&props=...&source=...`)
-    if (subpath === "/__palladio/render") {
+    // 3. Unified HTML render shell (`/__murasaki/render?file=...&export=...&mode=...&props=...&source=...`)
+    if (subpath === "/__murasaki/render") {
       const fileParam = reqUrl.searchParams.get("file")?.trim();
       if (!fileParam) {
         res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
@@ -840,9 +840,9 @@ export default ${JSON.stringify(rawCss)};
       let moduleUrl: string | undefined;
       const cleanFile = fileParam.replace(/^\/+/, "");
       if (sourceParam && sourceParam !== "local") {
-        moduleUrl = `${basePrefix}/__palladio/ds/${encodeURIComponent(sourceParam)}/${encodeURI(cleanFile)}`;
+        moduleUrl = `${basePrefix}/__murasaki/ds/${encodeURIComponent(sourceParam)}/${encodeURI(cleanFile)}`;
       } else if (sourceParam === "local" && !cleanFile.startsWith("design-system/")) {
-        moduleUrl = `${basePrefix}/__palladio/module/design-system/${encodeURI(cleanFile)}`;
+        moduleUrl = `${basePrefix}/__murasaki/module/design-system/${encodeURI(cleanFile)}`;
       }
 
       res.writeHead(200, {
@@ -867,9 +867,9 @@ export default ${JSON.stringify(rawCss)};
       return;
     }
 
-    // 4. Namespaced DesignSystem modules (`/__palladio/ds/<dsId>/<relPath>`, including `local` and bound upstreams)
-    if (subpath.startsWith("/__palladio/ds/")) {
-      const rest = subpath.slice("/__palladio/ds/".length);
+    // 4. Namespaced DesignSystem modules (`/__murasaki/ds/<dsId>/<relPath>`, including `local` and bound upstreams)
+    if (subpath.startsWith("/__murasaki/ds/")) {
+      const rest = subpath.slice("/__murasaki/ds/".length);
       const slashIdx = rest.indexOf("/");
       if (slashIdx === -1) {
         res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
@@ -920,7 +920,7 @@ export default ${JSON.stringify(rawCss)};
         }
         if (`code/react/${hit.relFromCodeReact}` !== relPath) {
           res.writeHead(302, {
-            Location: `${basePrefix}/__palladio/ds/${encodeURIComponent(dsId)}/code/react/${encodeURI(hit.relFromCodeReact)}`,
+            Location: `${basePrefix}/__murasaki/ds/${encodeURIComponent(dsId)}/code/react/${encodeURI(hit.relFromCodeReact)}`,
             "Cache-Control": "no-cache",
           });
           res.end();
@@ -931,7 +931,7 @@ export default ${JSON.stringify(rawCss)};
       await this.serveTransformedFile({
         rootDir: targetRootDir,
         relPath,
-        redirectBasePrefix: `${basePrefix}/__palladio/ds/${encodeURIComponent(dsId)}`,
+        redirectBasePrefix: `${basePrefix}/__murasaki/ds/${encodeURIComponent(dsId)}`,
         cache: targetCache,
         cacheKeyPrefix: targetCacheKeyPrefix,
         res,
@@ -939,13 +939,13 @@ export default ${JSON.stringify(rawCss)};
       return;
     }
 
-    // 6. On-demand single-file ESM module transform (`/__palladio/module/<relPath>`)
-    if (subpath.startsWith("/__palladio/module/")) {
-      const relPath = subpath.slice("/__palladio/module/".length);
+    // 6. On-demand single-file ESM module transform (`/__murasaki/module/<relPath>`)
+    if (subpath.startsWith("/__murasaki/module/")) {
+      const relPath = subpath.slice("/__murasaki/module/".length);
       await this.serveTransformedFile({
         rootDir: sandbox.record.dir,
         relPath,
-        redirectBasePrefix: `${basePrefix}/__palladio/module`,
+        redirectBasePrefix: `${basePrefix}/__murasaki/module`,
         cache: sandbox.transformCache,
         cacheKeyPrefix: sandbox.record.key,
         res,
@@ -1140,7 +1140,7 @@ export default ${JSON.stringify(rawCss)};
 
           sandbox.transformCache.delete(`${record.key}:${rel}`);
           sandbox.cachedStylesCss = null;
-          if (rel === "palladio.project.json" || rel.startsWith("design-system/")) {
+          if (rel === "murasaki.project.json" || rel.startsWith("design-system/")) {
             sandbox.cachedResolvedDs = null;
           }
 

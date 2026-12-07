@@ -1,46 +1,32 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none">
-  <title>Palladio</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <title>Murasaki</title>
   <defs>
-    <linearGradient id="palladio-bg" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#2B2723" />
-      <stop offset="55%" stop-color="#1E1B18" />
-      <stop offset="100%" stop-color="#141210" />
+    <linearGradient id="murasaki-bg" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FAF6EE" />
+      <stop offset="100%" stop-color="#F3EDE0" />
     </linearGradient>
-    <linearGradient id="palladio-rim" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22" />
-      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.06" />
-      <stop offset="100%" stop-color="#000000" stop-opacity="0.25" />
+    <linearGradient id="murasaki-violet" x1="420" y1="420" x2="610" y2="610" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7C3AED" />
+      <stop offset="100%" stop-color="#6D28D9" />
     </linearGradient>
-    <linearGradient id="palladio-ivory" x1="340" y1="260" x2="684" y2="764" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FCFAF7" />
-      <stop offset="100%" stop-color="#E7DFD3" />
-    </linearGradient>
-    <linearGradient id="palladio-accent" x1="480" y1="392" x2="568" y2="480" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#EC6A45" />
-      <stop offset="100%" stop-color="#D44E2A" />
-    </linearGradient>
-    <filter id="dock-shadow" x="60" y="76" width="904" height="908" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000000" flood-opacity="0.32" />
-    </filter>
+    <clipPath id="murasaki-tile-clip">
+      <rect x="100" y="100" width="824" height="824" rx="185" />
+    </clipPath>
+    <clipPath id="murasaki-ao-clip">
+      <circle cx="434" cy="480" r="194" />
+    </clipPath>
   </defs>
 
-  <!-- Apple macOS HIG 824x824 continuous squircle centered in 1024x1024 transparent canvas -->
-  <g filter="url(#dock-shadow)">
-    <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#palladio-bg)" />
-    <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" stroke="url(#palladio-rim)" stroke-width="3" />
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#murasaki-bg)" />
+
+  <g clip-path="url(#murasaki-tile-clip)">
+    <circle cx="434" cy="480" r="194" fill="#1F44F5" />
+    <circle cx="590" cy="544" r="194" fill="#FF3D33" />
+
+    <g clip-path="url(#murasaki-ao-clip)">
+      <circle cx="590" cy="544" r="194" fill="url(#murasaki-violet)" />
+    </g>
   </g>
 
-  <!-- Architectural drafting cornice bar -->
-  <rect x="332" y="272" width="360" height="34" rx="17" fill="#FAF7F2" fill-opacity="0.94" />
-
-  <!-- Architectural P-arch monogram centered inside the squircle -->
-  <path
-    fill-rule="evenodd"
-    clip-rule="evenodd"
-    d="M348 342C348 332.059 356.059 324 366 324H528C617.47 324 690 393.844 690 480C690 566.156 617.47 636 528 636H426V726C426 735.941 417.941 744 408 744H366C356.059 744 348 735.941 348 726V342ZM426 396V564H524C573.706 564 614 526.392 614 480C614 433.608 573.706 396 524 396H426Z"
-    fill="url(#palladio-ivory)"
-  />
-
-  <!-- Terracotta keystone anchor -->
-  <circle cx="522" cy="480" r="38" fill="url(#palladio-accent)" />
+  <rect x="100.75" y="100.75" width="822.5" height="822.5" rx="184.25" stroke="#1C1917" stroke-opacity="0.08" stroke-width="1.5" />
 </svg>

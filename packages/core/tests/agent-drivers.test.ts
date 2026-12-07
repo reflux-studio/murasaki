@@ -18,7 +18,7 @@ const tempHomes: string[] = [];
 const managersToCleanup: AcpSessionManager[] = [];
 
 async function createTempHome(): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "palladio-drivers-"));
+  const dir = await mkdtemp(path.join(os.tmpdir(), "murasaki-drivers-"));
   tempHomes.push(dir);
   return dir;
 }
@@ -68,7 +68,7 @@ process.stdin.on("data", (chunk) => {
     if (!line) continue;
     const msg = JSON.parse(line);
     if (msg.method === "initialize") {
-      send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "palladio/0.167.1 (Mac OS; arm64)" } });
+      send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "murasaki/0.167.1 (Mac OS; arm64)" } });
     } else if (msg.method === "account/read") {
       send({ jsonrpc: "2.0", id: msg.id, result: { account: { type: "chatgpt", email: "dev@example.com", planType: "plus" }, requiresOpenaiAuth: true } });
     } else if (msg.method === "model/list") {

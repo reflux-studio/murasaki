@@ -20,7 +20,7 @@ import {
 } from "../errors.js";
 import { readJsonFile, writeFileAtomic, writeJsonAtomic } from "../infra/atomic-file.js";
 import { commitAll, getHeadSha, initRepo, resetMixed } from "../infra/git-sandbox.js";
-import { PalladioStateDb } from "../infra/state-db.js";
+import { MurasakiStateDb } from "../infra/state-db.js";
 import { HomeStore, type TrashFilter } from "../registry/home-store.js";
 import { exportStaticHtmlBundle } from "../runtime/static-exporter.js";
 import { type Ddr, DdrIndexSchema, type DesignSystemSnapshot } from "../schemas/design-system.js";
@@ -64,7 +64,7 @@ export interface ProjectSummary {
   name: string;
   description: string;
   sandboxPath: string;
-  runtime: "palladio-ui-sdk";
+  runtime: "murasaki-ui-sdk";
   designSystems: DesignSystemRef[];
   designSystem?: DesignSystemRef;
   hasLocalDesignSystem: boolean;
@@ -145,7 +145,7 @@ export class ProjectService {
   }
 
   async readManifest(sandboxPath: string): Promise<ProjectManifest> {
-    const raw = await readJsonFile(path.join(sandboxPath, "palladio.project.json"));
+    const raw = await readJsonFile(path.join(sandboxPath, "murasaki.project.json"));
     return ProjectManifestSchema.parse(raw);
   }
 
@@ -234,7 +234,7 @@ export class ProjectService {
         name: input.name,
         description,
         sandboxPath,
-        runtime: "palladio-ui-sdk",
+        runtime: "murasaki-ui-sdk",
         designSystems: refs,
         ...(primary ? { designSystem: primary } : {}),
         hasLocalDesignSystem: false,
@@ -266,7 +266,7 @@ export class ProjectService {
         name: manifest.name,
         description: manifest.description,
         sandboxPath: entry.sandboxPath,
-        runtime: manifest.runtime ?? "palladio-ui-sdk",
+        runtime: manifest.runtime ?? "murasaki-ui-sdk",
         designSystems: refs,
         ...(primary ? { designSystem: primary } : {}),
         hasLocalDesignSystem: existsSync(path.join(entry.sandboxPath, "design-system")),
@@ -291,7 +291,7 @@ export class ProjectService {
         name: entry.name,
         description: "",
         sandboxPath: entry.sandboxPath,
-        runtime: "palladio-ui-sdk",
+        runtime: "murasaki-ui-sdk",
         designSystems: fallbackRef ? [fallbackRef] : [],
         ...(fallbackRef ? { designSystem: fallbackRef } : {}),
         hasLocalDesignSystem: false,
@@ -380,7 +380,7 @@ export class ProjectService {
 
     const stateDbPath = this.homeStore.getStateDbPath();
     if (existsSync(stateDbPath)) {
-      const stateDb = new PalladioStateDb(this.homeStore.homeDir);
+      const stateDb = new MurasakiStateDb(this.homeStore.homeDir);
       try {
         stateDb.deleteProjectData(id);
       } finally {
@@ -401,15 +401,15 @@ export class ProjectService {
       homeDir: this.homeStore.homeDir,
       designSystemService: this.designSystemService,
     });
-    const ddrPath = path.join(rootDir, ".palladio", "ddr.json");
+    const ddrPath = path.join(rootDir, ".murasaki", "ddr.json");
     const localDdrs = existsSync(ddrPath)
       ? DdrIndexSchema.parse(await readJsonFile(ddrPath)).ddrs
       : [];
-    const exceptionsPath = path.join(rootDir, ".palladio", "exceptions.json");
+    const exceptionsPath = path.join(rootDir, ".murasaki", "exceptions.json");
     const exceptions = existsSync(exceptionsPath)
       ? ExceptionLedgerSchema.parse(await readJsonFile(exceptionsPath)).exceptions
       : [];
-    const proposalsPath = path.join(rootDir, ".palladio", "proposals.json");
+    const proposalsPath = path.join(rootDir, ".murasaki", "proposals.json");
     const proposals = existsSync(proposalsPath)
       ? ProposalsIndexSchema.parse(await readJsonFile(proposalsPath)).proposals
       : [];
@@ -440,7 +440,7 @@ export class ProjectService {
   }
 
   /**
-   * Bind or update an external DesignSystem reference in `palladio.project.json` (zero file copy).
+   * Bind or update an external DesignSystem reference in `murasaki.project.json` (zero file copy).
    */
   async bindDesignSystem(
     id: string,
@@ -448,7 +448,7 @@ export class ProjectService {
     version?: string,
   ): Promise<{ projectId: string; designSystems: DesignSystemRef[]; commitSha: string }> {
     const entry = await this.requireProjectEntry(id);
-    const manifestPath = path.join(entry.sandboxPath, "palladio.project.json");
+    const manifestPath = path.join(entry.sandboxPath, "murasaki.project.json");
     const manifest = await this.readManifest(entry.sandboxPath);
     const ref = await this.resolveAndMaterializeRef(designSystemId, version);
     const existingRefs = getProjectDesignSystemRefs(manifest);
@@ -477,14 +477,14 @@ export class ProjectService {
   }
 
   /**
-   * Unbind an external DesignSystem reference from `palladio.project.json`.
+   * Unbind an external DesignSystem reference from `murasaki.project.json`.
    */
   async unbindDesignSystem(
     id: string,
     designSystemId: string,
   ): Promise<{ projectId: string; designSystems: DesignSystemRef[]; commitSha: string }> {
     const entry = await this.requireProjectEntry(id);
-    const manifestPath = path.join(entry.sandboxPath, "palladio.project.json");
+    const manifestPath = path.join(entry.sandboxPath, "murasaki.project.json");
     const manifest = await this.readManifest(entry.sandboxPath);
     const nextRefs = getProjectDesignSystemRefs(manifest).filter((r) => r.id !== designSystemId);
     const nextManifest: ProjectManifest = {
@@ -606,7 +606,7 @@ export class ProjectService {
     designSystemId?: string,
   ): Promise<ProjectUpgradeResult> {
     const entry = await this.requireProjectEntry(id);
-    const manifestPath = path.join(entry.sandboxPath, "palladio.project.json");
+    const manifestPath = path.join(entry.sandboxPath, "murasaki.project.json");
     const originalManifestRaw = await readFile(manifestPath, "utf8");
     const manifest = ProjectManifestSchema.parse(JSON.parse(originalManifestRaw));
     const refs = getProjectDesignSystemRefs(manifest);
@@ -694,7 +694,7 @@ export class ProjectService {
     await rm(resolvedOut, { recursive: true, force: true });
     await mkdir(resolvedOut, { recursive: true });
 
-    const excluded = new Set([".git", ".palladio", "node_modules", "dist"]);
+    const excluded = new Set([".git", ".murasaki", "node_modules", "dist"]);
     const entries = await readdir(inspection.sandboxPath);
     for (const item of entries) {
       if (excluded.has(item)) {
@@ -725,7 +725,7 @@ export class ProjectService {
       project: {
         id: inspection.manifest.id,
         name: inspection.manifest.name,
-        runtime: inspection.manifest.runtime ?? "palladio-ui-sdk",
+        runtime: inspection.manifest.runtime ?? "murasaki-ui-sdk",
         pages: inspection.pages,
       },
       designSystems: refs,

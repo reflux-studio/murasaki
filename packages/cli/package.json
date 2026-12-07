@@ -1,23 +1,23 @@
 {
-  "name": "@palladio/cli",
+  "name": "@murasaki/cli",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "bin": {
-    "palladio": "./dist/bin.js"
+    "murasaki": "./dist/bin.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && chmod +x dist/bin.js",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit"
   },
   "dependencies": {
-    "@palladio/core": "workspace:*",
+    "@murasaki/core": "workspace:*",
     "commander": "^15.1.0"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "@palladio/mcp": "workspace:*",
-    "@palladio/skills": "workspace:*",
+    "@murasaki/mcp": "workspace:*",
+    "@murasaki/skills": "workspace:*",
     "@types/node": "^26.6.6"
   }
 }

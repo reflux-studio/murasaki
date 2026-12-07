@@ -400,7 +400,7 @@ export class LivePreviewDiagnostics {
             htmlEl.getAttribute("title") ||
             textPreview ||
             undefined;
-          const sourceHint = htmlEl.getAttribute("data-palladio-source") || undefined;
+          const sourceHint = htmlEl.getAttribute("data-murasaki-source") || undefined;
 
           return {
             tagName: htmlEl.tagName.toLowerCase(),

@@ -51,7 +51,7 @@ import type {
   CanvasViewportPreference,
   DiscoveredAgentAdapter,
   LocalePreference,
-  PalladioSkillEntry,
+  MurasakiSkillEntry,
   ThemePreference,
 } from "../../../shared/ipc-types";
 
@@ -166,7 +166,7 @@ export function SettingsView() {
   const [customArgs, setCustomArgs] = useState("");
   const [customDesc, setCustomDesc] = useState("");
 
-  const [inspectSkill, setInspectSkill] = useState<PalladioSkillEntry | null>(null);
+  const [inspectSkill, setInspectSkill] = useState<MurasakiSkillEntry | null>(null);
   const [skillContent, setSkillContent] = useState("");
   const [skillLoading, setSkillLoading] = useState(false);
   const [copiedMcp, setCopiedMcp] = useState(false);
@@ -212,11 +212,11 @@ export function SettingsView() {
     }
     const config = {
       mcpServers: {
-        palladio: {
+        murasaki: {
           command: "node",
-          args: [systemInfo?.mcpBinPath ?? "<path-to-palladio-mcp-dist-bin.js>"],
+          args: [systemInfo?.mcpBinPath ?? "<path-to-murasaki-mcp-dist-bin.js>"],
           env: {
-            PALLADIO_HOME: systemInfo?.homeDir ?? "~/.palladio",
+            MURASAKI_HOME: systemInfo?.homeDir ?? "~/.murasaki",
           },
         },
       },
@@ -248,11 +248,11 @@ export function SettingsView() {
     setCustomDesc("");
   };
 
-  const handleOpenSkillDoc = async (entry: PalladioSkillEntry) => {
+  const handleOpenSkillDoc = async (entry: MurasakiSkillEntry) => {
     setInspectSkill(entry);
     setSkillLoading(true);
     try {
-      const content = await window.palladio.skills.read(entry.id);
+      const content = await window.murasaki.skills.read(entry.id);
       setSkillContent(content);
     } finally {
       setSkillLoading(false);
@@ -323,7 +323,7 @@ export function SettingsView() {
     { id: "runtime", label: t("settings.navRuntime"), icon: FolderCogIcon },
   ];
 
-  const homeDir = systemInfo?.homeDir ?? "~/.palladio";
+  const homeDir = systemInfo?.homeDir ?? "~/.murasaki";
   const shortHomeDir = shortenHomePath(homeDir);
 
   return (
@@ -1117,7 +1117,7 @@ export function SettingsView() {
                         desc={`${t("settings.builtinRuntimeDescPre")} @ui-sdk + esbuild + Tailwind v4 ${t("settings.builtinRuntimeDescPost")}`}
                       >
                         <Badge variant="outline" className="font-mono text-[11px]">
-                          palladio-ui-sdk
+                          murasaki-ui-sdk
                         </Badge>
                       </ConfigRow>
 
@@ -1172,7 +1172,7 @@ export function SettingsView() {
                   <PageHead title={t("settings.navRuntime")} />
                   <div className="flex flex-col gap-5">
                     <SetCard className="py-1.5">
-                      <ConfigRow label="PALLADIO_HOME">
+                      <ConfigRow label="MURASAKI_HOME">
                         <code
                           title={homeDir}
                           className="block max-w-sm truncate rounded-md bg-muted/70 px-2.5 py-1 font-mono text-xs text-foreground"

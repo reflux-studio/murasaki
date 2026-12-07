@@ -3,12 +3,12 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { PalladioStateDb } from "../src/index.js";
+import { MurasakiStateDb } from "../src/index.js";
 
 const tempDirs: string[] = [];
 
 async function makeTempHome(): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "palladio-state-db-"));
+  const dir = await mkdtemp(path.join(os.tmpdir(), "murasaki-state-db-"));
   tempDirs.push(dir);
   return dir;
 }
@@ -22,10 +22,10 @@ afterEach(async () => {
   }
 });
 
-describe("PalladioStateDb (node:sqlite WAL persistence)", () => {
+describe("MurasakiStateDb (node:sqlite WAL persistence)", () => {
   it("persists sessions, messages, per-harness threads, provider cache, and handoff transcripts across reopens", async () => {
     const homeDir = await makeTempHome();
-    const db1 = new PalladioStateDb(homeDir);
+    const db1 = new MurasakiStateDb(homeDir);
 
     db1.upsertSessionMeta({
       draftKey: "proj-1::draft-1",
@@ -87,7 +87,7 @@ describe("PalladioStateDb (node:sqlite WAL persistence)", () => {
     db1.close();
 
     // Reopen fresh instance against the same SQLite DB
-    const db2 = new PalladioStateDb(homeDir);
+    const db2 = new MurasakiStateDb(homeDir);
     const meta = db2.getSessionMeta("proj-1::draft-1");
     expect(meta?.activeAdapterId).toBe("codex");
     expect(meta?.activeModel).toBe("gpt-6.1-sol");

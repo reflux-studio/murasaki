@@ -109,12 +109,12 @@ export class AuditService {
     const refs = getProjectDesignSystemRefs(manifest);
     const primaryRef = refs[0];
 
-    const exceptionsPath = path.join(targetDir, ".palladio", "exceptions.json");
+    const exceptionsPath = path.join(targetDir, ".murasaki", "exceptions.json");
     const exceptions = existsSync(exceptionsPath)
       ? ExceptionLedgerSchema.parse(await readJsonFile(exceptionsPath)).exceptions
       : [];
 
-    const proposalsPath = path.join(targetDir, ".palladio", "proposals.json");
+    const proposalsPath = path.join(targetDir, ".murasaki", "proposals.json");
     const allProposals = existsSync(proposalsPath)
       ? ProposalsIndexSchema.parse(await readJsonFile(proposalsPath)).proposals
       : [];
@@ -144,7 +144,7 @@ export class AuditService {
 
     const shouldRunTypecheck =
       options.runTypecheck === true ||
-      (options.runTypecheck !== false && manifest.runtime !== "palladio-ui-sdk");
+      (options.runTypecheck !== false && manifest.runtime !== "murasaki-ui-sdk");
     if (shouldRunTypecheck) {
       rawIssues.push(...(await runOptionalTypecheck(targetDir)));
     }

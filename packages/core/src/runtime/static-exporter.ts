@@ -7,9 +7,9 @@ import { resolveCodeReactFile, resolveWorkspaceDesignSystem } from "../design-sy
 import { exportDtcgTokens } from "../design-system/token-exporter.js";
 import { readJsonFile } from "../infra/atomic-file.js";
 import { CanvasDocumentSchema } from "../schemas/canvas.js";
-import { getPalladioCorePackageDir, getUiSdkReactSubpaths } from "./runtime-bundle.js";
+import { getMurasakiCorePackageDir, getUiSdkReactSubpaths } from "./runtime-bundle.js";
 
-const IGNORED_DIRS = new Set(["node_modules", "dist", ".git", ".vite", ".palladio"]);
+const IGNORED_DIRS = new Set(["node_modules", "dist", ".git", ".vite", ".murasaki"]);
 const SOURCE_CODE_RE = /\.(?:tsx|jsx|ts|js)$/;
 const CSS_FILE_RE = /\.css$/;
 
@@ -59,7 +59,7 @@ export interface StaticExportResult {
  *
  * Daily preview uses zero-bundler Native ESM; bundling happens ONLY here when exporting a
  * self-contained folder that can be double-clicked over `file://` without any HTTP server.
- * Injects `window.__PALLADIO_ROUTES__` so `@palladio/runtime`'s `useRouter()` navigates
+ * Injects `window.__MURASAKI_ROUTES__` so `@murasaki/runtime`'s `useRouter()` navigates
  * across exported pages identically to Present Mode.
  */
 export async function exportStaticHtmlBundle(options: {
@@ -69,8 +69,8 @@ export async function exportStaticHtmlBundle(options: {
 }): Promise<StaticExportResult> {
   const workspaceDir = path.resolve(options.workspaceDir);
   const outDir = path.resolve(options.outDir);
-  const corePkgDir = getPalladioCorePackageDir();
-  const runtimeSourcePath = path.join(corePkgDir, "runtime-src", "palladio-runtime.tsx");
+  const corePkgDir = getMurasakiCorePackageDir();
+  const runtimeSourcePath = path.join(corePkgDir, "runtime-src", "murasaki-runtime.tsx");
   const subpaths = getUiSdkReactSubpaths();
   const resolvedDs = await resolveWorkspaceDesignSystem({
     workspaceDir,
@@ -83,8 +83,8 @@ export async function exportStaticHtmlBundle(options: {
   const stagingDir = path.join(outDir, ".staging");
   await mkdir(stagingDir, { recursive: true });
 
-  // 1. Collect frames from palladio.canvas.json (or fall back to src/App.tsx)
-  const canvasPath = path.join(workspaceDir, "palladio.canvas.json");
+  // 1. Collect frames from murasaki.canvas.json (or fall back to src/App.tsx)
+  const canvasPath = path.join(workspaceDir, "murasaki.canvas.json");
   const targets: Array<{
     id: string;
     title: string;
@@ -119,7 +119,7 @@ export async function exportStaticHtmlBundle(options: {
     }
   }
 
-  // 2. Build single offline IIFE runtime exposing window.__PALLADIO_RUNTIME__
+  // 2. Build single offline IIFE runtime exposing window.__MURASAKI_RUNTIME__
   const runtimeExternals = new Set([
     "react",
     "react/jsx-runtime",
@@ -129,7 +129,7 @@ export async function exportStaticHtmlBundle(options: {
     "@ui-sdk/core",
     ...subpaths.map((s) => `@ui-sdk/react/${s}`),
     "lucide-react",
-    "@palladio/runtime",
+    "@murasaki/runtime",
   ]);
 
   const runtimeEntryLines = [
@@ -139,9 +139,9 @@ export async function exportStaticHtmlBundle(options: {
     'import * as ReactDomClient from "react-dom/client";',
     'import * as UiSdkCore from "@ui-sdk/core";',
     'import * as LucideReact from "lucide-react";',
-    `import * as PalladioRuntime from ${JSON.stringify(runtimeSourcePath)};`,
+    `import * as MurasakiRuntime from ${JSON.stringify(runtimeSourcePath)};`,
     ...subpaths.map((s, i) => `import * as UiSdk_${i} from "@ui-sdk/react/${s}";`),
-    "window.__PALLADIO_RUNTIME__ = {",
+    "window.__MURASAKI_RUNTIME__ = {",
     '  "react": React,',
     '  "react/jsx-runtime": ReactJsx,',
     '  "react/jsx-dev-runtime": ReactJsx,',
@@ -149,7 +149,7 @@ export async function exportStaticHtmlBundle(options: {
     '  "react-dom/client": ReactDomClient,',
     '  "@ui-sdk/core": UiSdkCore,',
     '  "lucide-react": LucideReact,',
-    '  "@palladio/runtime": PalladioRuntime,',
+    '  "@murasaki/runtime": MurasakiRuntime,',
     ...subpaths.map((s, i) => `  "@ui-sdk/react/${s}": UiSdk_${i},`),
     "};",
   ];
@@ -236,7 +236,7 @@ export async function exportStaticHtmlBundle(options: {
   }
 
   const runtimePlugin: esbuild.Plugin = {
-    name: "palladio-offline-runtime",
+    name: "murasaki-offline-runtime",
     setup(build) {
       build.onResolve({ filter: /^@ds\// }, (args) => {
         const sub = args.path.slice("@ds/".length);
@@ -263,12 +263,12 @@ export async function exportStaticHtmlBundle(options: {
       });
       build.onResolve({ filter: /^[^./]/ }, (args) => {
         if (runtimeExternals.has(args.path)) {
-          return { path: args.path, namespace: "palladio-rt" };
+          return { path: args.path, namespace: "murasaki-rt" };
         }
         return null;
       });
-      build.onLoad({ filter: /.*/, namespace: "palladio-rt" }, (args) => ({
-        contents: `module.exports = window.__PALLADIO_RUNTIME__[${JSON.stringify(args.path)}];`,
+      build.onLoad({ filter: /.*/, namespace: "murasaki-rt" }, (args) => ({
+        contents: `module.exports = window.__MURASAKI_RUNTIME__[${JSON.stringify(args.path)}];`,
         loader: "js",
       }));
     },
@@ -283,7 +283,7 @@ export async function exportStaticHtmlBundle(options: {
     const relImport = path.relative(stagingDir, absTarget).replace(/\\/g, "/");
     const importSpec = relImport.startsWith(".") ? relImport : `./${relImport}`;
     const entryCode = `import * as Mod from ${JSON.stringify(importSpec)};
-import { mountDirect } from "@palladio/runtime";
+import { mountDirect } from "@murasaki/runtime";
 const exportName = ${JSON.stringify(target.exportName ?? null)};
 const Target = exportName
   ? (exportName === "default" ? Mod.default : Mod[exportName])
@@ -323,7 +323,7 @@ if (Target) {
   </head>
   <body>
     <div id="root"></div>
-    <script>window.__PALLADIO_ROUTES__ = ${JSON.stringify(routes)};</script>
+    <script>window.__MURASAKI_ROUTES__ = ${JSON.stringify(routes)};</script>
     <script src="../runtime.js"></script>
     <script src="./${slug}.js"></script>
   </body>

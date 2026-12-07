@@ -1,6 +1,6 @@
 # B2B Admin 10-Page Benchmark (Seam 3)
 
-100% self-authored, sanitized B-end baseline repository for evaluating Palladio's 1-to-N design engineering workflow and 6 curated Skills.
+100% self-authored, sanitized B-end baseline repository for evaluating Murasaki's 1-to-N design engineering workflow and 6 curated Skills.
 
 ## Baseline Contents
 
@@ -27,11 +27,11 @@
 ## Resetting Baseline
 
 ```bash
-pnpm --filter @palladio/core build
-node benchmarks/b2b-admin-10pages/reset.mjs /tmp/palladio-benchmark
+pnpm --filter @murasaki/core build
+node benchmarks/b2b-admin-10pages/reset.mjs /tmp/murasaki-benchmark
 ```
 
-## Seam 3 Evaluation Scenario (Claude Code + Palladio MCP)
+## Seam 3 Evaluation Scenario (Claude Code + Murasaki MCP)
 
 1. Run `ds-extract` against `benchmarks/b2b-admin-10pages/production-repo` or start from the seeded `b2b-admin-app` baseline.
 2. **Requirement #11**: Ask for an edit page/flow with >5 fields (requiring a `Drawer` absent from `b2b-admin-ds@0.1.0`). Verify Agent invokes `ds-author` to propose `Drawer` + `entity-edit-drawer`, promotes to `v0.2.0`, upgrades `b2b-admin-app`, assembles `Page11`, and passes `Baseline Audit` + `design-audit`.

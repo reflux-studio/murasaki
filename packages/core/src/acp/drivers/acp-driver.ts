@@ -37,7 +37,7 @@ function resolveInsideSandbox(sandboxRoot: string, targetPath: string): string {
     );
   }
   const firstSegment = rel.split(path.sep)[0];
-  if (firstSegment === ".git" || firstSegment === ".palladio") {
+  if (firstSegment === ".git" || firstSegment === ".murasaki") {
     throw new SandboxBoundaryError(
       `ACP filesystem access rejected: protected "${firstSegment}" metadata cannot be modified directly.`,
     );
@@ -234,7 +234,7 @@ export async function probeAcpAdapter(
     const streamInput = Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>;
     const stream = acp.ndJsonStream(output, streamInput);
     const clientApp = acp
-      .client({ name: "palladio-probe" })
+      .client({ name: "murasaki-probe" })
       .onRequest(acp.methods.client.session.requestPermission, async () => ({
         outcome: { outcome: "cancelled" },
       }))
@@ -246,8 +246,8 @@ export async function probeAcpAdapter(
       connection.agent.request(acp.methods.agent.initialize, {
         protocolVersion: acp.PROTOCOL_VERSION,
         clientInfo: {
-          name: "palladio-probe",
-          title: "Palladio Probe",
+          name: "murasaki-probe",
+          title: "Murasaki Probe",
           version: "0.1.0",
         },
         clientCapabilities: {},
@@ -435,7 +435,7 @@ export class GenericAcpDriverSession implements AgentDriverSession {
     let driverRef: GenericAcpDriverSession | null = null;
 
     const clientApp = acp
-      .client({ name: "palladio-workbench" })
+      .client({ name: "murasaki-workbench" })
       .onRequest(acp.methods.client.session.requestPermission, async (ctx) => {
         const callbacks = getCallbacks();
         if (!callbacks) {
@@ -533,8 +533,8 @@ export class GenericAcpDriverSession implements AgentDriverSession {
       const initRes = (await connection.agent.request(acp.methods.agent.initialize, {
         protocolVersion: acp.PROTOCOL_VERSION,
         clientInfo: {
-          name: "palladio-workbench",
-          title: "Palladio Workbench",
+          name: "murasaki-workbench",
+          title: "Murasaki Workbench",
           version: "0.1.0",
         },
         clientCapabilities: {

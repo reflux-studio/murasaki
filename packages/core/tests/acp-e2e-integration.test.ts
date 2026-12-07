@@ -24,7 +24,7 @@ const tempHomes: string[] = [];
 const acpManagersToCleanup: AcpSessionManager[] = [];
 
 async function createTempHome(): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "palladio-acp-e2e-"));
+  const dir = await mkdtemp(path.join(os.tmpdir(), "murasaki-acp-e2e-"));
   tempHomes.push(dir);
   return dir;
 }
@@ -66,7 +66,7 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
     const openComment = await commentService.create("acp-app", "draft-a", {
       route: "/",
       anchor: {
-        selector: '[data-palladio-component="button"]',
+        selector: '[data-murasaki-component="button"]',
         componentName: "Button",
         productComponentId: "button",
         sourceFile: "src/pages/HomePage.tsx",
@@ -97,10 +97,10 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
       draftService,
       adapterRegistry: registry,
       defaultMcpServer: {
-        name: "palladio",
+        name: "murasaki",
         command: process.execPath,
         args: [MCP_BIN_PATH],
-        env: { PALLADIO_HOME: homeDir },
+        env: { MURASAKI_HOME: homeDir },
       },
     });
     acpManagersToCleanup.push(acpManager);
@@ -157,7 +157,7 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
       route: "/",
       selectedElements: [
         {
-          selector: '[data-palladio-component="button"]',
+          selector: '[data-murasaki-component="button"]',
           tagName: "button",
           componentName: "Button",
           productComponentId: "button",
@@ -186,7 +186,7 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
       contextPayload,
     );
     expect(resContext.stopReason).toBe("end_turn");
-    expect(resContext.message?.text).toContain("mcp=palladio");
+    expect(resContext.message?.text).toContain("mcp=murasaki");
     expect(resContext.message?.text).toContain("attachments=1");
     expect(resContext.message?.text).toContain("Selected Elements (2)");
     expect(resContext.message?.text).toContain("src/pages/HomePage.tsx:14");

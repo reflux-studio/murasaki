@@ -6,8 +6,8 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createPalladioMcpServer } from "@palladio/mcp";
-import { listBundledSkills, readBundledSkill } from "@palladio/skills";
+import { createMurasakiMcpServer } from "@murasaki/mcp";
+import { listBundledSkills, readBundledSkill } from "@murasaki/skills";
 import { afterEach, describe, expect, it } from "vitest";
 import { resetBenchmark } from "../../../benchmarks/b2b-admin-10pages/reset.mjs";
 
@@ -17,7 +17,7 @@ const CLI_BIN = path.resolve(import.meta.dirname, "../dist/bin.js");
 async function runCliCommand(homeDir: string, args: string[]) {
   try {
     const { stdout, stderr } = await execFileAsync(process.execPath, [CLI_BIN, ...args], {
-      env: { ...process.env, PALLADIO_HOME: homeDir },
+      env: { ...process.env, MURASAKI_HOME: homeDir },
     });
     return { exitCode: 0, stdout, stderr };
   } catch (error) {
@@ -66,10 +66,10 @@ describe("Ticket 08: Curated Skills, Token/Workspace Export & 10-Page B-End 1-to
     }
   });
 
-  it("exports multi-platform W3C DTCG tokens and clean pure-UI workspace packages without .git or .palladio", async () => {
-    const homeDir = await createTempDir("palladio-export-home-");
-    const tokensOutDir = await createTempDir("palladio-tokens-out-");
-    const projectOutDir = await createTempDir("palladio-proj-out-");
+  it("exports multi-platform W3C DTCG tokens and clean pure-UI workspace packages without .git or .murasaki", async () => {
+    const homeDir = await createTempDir("murasaki-export-home-");
+    const tokensOutDir = await createTempDir("murasaki-tokens-out-");
+    const projectOutDir = await createTempDir("murasaki-proj-out-");
 
     await resetBenchmark(homeDir);
 
@@ -93,11 +93,11 @@ describe("Ticket 08: Curated Skills, Token/Workspace Export & 10-Page B-End 1-to
     expect(await readFile(path.join(tokensOutDir, "tokens.tailwind.css"), "utf8")).toContain(
       "@theme {",
     );
-    expect(await readFile(path.join(tokensOutDir, "PalladioTokens.swift"), "utf8")).toContain(
-      "public enum PalladioTokens",
+    expect(await readFile(path.join(tokensOutDir, "MurasakiTokens.swift"), "utf8")).toContain(
+      "public enum MurasakiTokens",
     );
-    expect(await readFile(path.join(tokensOutDir, "PalladioTokens.kt"), "utf8")).toContain(
-      "object PalladioTokens",
+    expect(await readFile(path.join(tokensOutDir, "MurasakiTokens.kt"), "utf8")).toContain(
+      "object MurasakiTokens",
     );
     expect(await readFile(path.join(tokensOutDir, "tokens.qss"), "utf8")).toContain(
       'QPushButton[variant="primary"]',
@@ -114,7 +114,7 @@ describe("Ticket 08: Curated Skills, Token/Workspace Export & 10-Page B-End 1-to
     expect(exportProjRes.exitCode).toBe(0);
 
     expect(existsSync(path.join(projectOutDir, ".git"))).toBe(false);
-    expect(existsSync(path.join(projectOutDir, ".palladio"))).toBe(false);
+    expect(existsSync(path.join(projectOutDir, ".murasaki"))).toBe(false);
     expect(existsSync(path.join(projectOutDir, "src/pages/OrdersListPage.tsx"))).toBe(true);
 
     const handoff = JSON.parse(
@@ -132,13 +132,13 @@ describe("Ticket 08: Curated Skills, Token/Workspace Export & 10-Page B-End 1-to
   });
 
   it("completes the 10-page benchmark 1-to-N loop: Req #11 extends Drawer -> audit -> Promote DDR/Pattern -> Req #12 inherits them via MCP", async () => {
-    const homeDir = await createTempDir("palladio-bench-loop-");
+    const homeDir = await createTempDir("murasaki-bench-loop-");
     const seeded = await resetBenchmark(homeDir);
     expect(seeded.pageCount).toBe(10);
     expect(seeded.auditPassed).toBe(true);
 
     // Connect an MCP client mirroring a local Coding Agent (Claude Code)
-    const server = createPalladioMcpServer({ homeDir });
+    const server = createMurasakiMcpServer({ homeDir });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const mcpClient = new Client({ name: "claude-code-sim", version: "0.1.0" });
     await Promise.all([server.connect(serverTransport), mcpClient.connect(clientTransport)]);
@@ -161,7 +161,7 @@ describe("Ticket 08: Curated Skills, Token/Workspace Export & 10-Page B-End 1-to
 
       // Agent inspects DesignSystem via MCP and discovers Drawer is missing
       const inspectV1 = await mcpClient.callTool({
-        name: "palladio_inspect",
+        name: "murasaki_inspect",
         arguments: { kind: "design-system", designSystemId: "b2b-admin-ds", version: "0.1.0" },
       });
       const v1Snapshot = JSON.parse(
@@ -171,7 +171,7 @@ describe("Ticket 08: Curated Skills, Token/Workspace Export & 10-Page B-End 1-to
 
       // 2. Agent invokes ds-author flow: propose Drawer Product Component + entity-edit-drawer Pattern
       const propDrawerRes = await mcpClient.callTool({
-        name: "palladio_propose_governance",
+        name: "murasaki_propose_governance",
         arguments: {
           projectId: "b2b-admin-app",
           draftId: "req-11",
@@ -195,7 +195,7 @@ describe("Ticket 08: Curated Skills, Token/Workspace Export & 10-Page B-End 1-to
       expect(propDrawerRes.isError).not.toBe(true);
 
       const propPatternRes = await mcpClient.callTool({
-        name: "palladio_propose_governance",
+        name: "murasaki_propose_governance",
         arguments: {
           projectId: "b2b-admin-app",
           draftId: "req-11",
@@ -284,7 +284,7 @@ describe("Ticket 08: Curated Skills, Token/Workspace Export & 10-Page B-End 1-to
         [
           'import type { ReactNode } from "react";',
           "export function Drawer({ title, children }: { title: string; width?: string; children: ReactNode }) {",
-          '  return <aside data-palladio-component="drawer" style={{ background: "var(--semantic-bg-surface)", padding: "var(--primitive-space-6)" }}><h2>{title}</h2>{children}</aside>;',
+          '  return <aside data-murasaki-component="drawer" style={{ background: "var(--semantic-bg-surface)", padding: "var(--primitive-space-6)" }}><h2>{title}</h2>{children}</aside>;',
           "}",
         ].join("\n"),
         "utf8",
@@ -299,7 +299,7 @@ describe("Ticket 08: Curated Skills, Token/Workspace Export & 10-Page B-End 1-to
           'import { Drawer } from "../components/Drawer";',
           "export function CustomerDirectoryPage() {",
           "  return (",
-          '    <main data-palladio-page="CustomerDirectoryPage" data-palladio-pattern="entity-edit-drawer" style={{ padding: "var(--primitive-space-6)", background: "var(--semantic-bg-canvas)" }}>',
+          '    <main data-murasaki-page="CustomerDirectoryPage" data-murasaki-pattern="entity-edit-drawer" style={{ padding: "var(--primitive-space-6)", background: "var(--semantic-bg-canvas)" }}>',
           '      <Button variant="primary">Edit Customer</Button>',
           '      <Drawer title="Edit Customer" width="640px"><Button variant="primary">Save</Button></Drawer>',
           "    </main>",
@@ -311,7 +311,7 @@ describe("Ticket 08: Curated Skills, Token/Workspace Export & 10-Page B-End 1-to
 
       // Baseline Audit passes and DS Delta captures both Button & Drawer + entity-edit-drawer
       const auditRes = await mcpClient.callTool({
-        name: "palladio_run_audit",
+        name: "murasaki_run_audit",
         arguments: { projectId: "b2b-admin-app", draftId: "req-11-impl" },
       });
       const auditJson = JSON.parse(
@@ -333,7 +333,7 @@ describe("Ticket 08: Curated Skills, Token/Workspace Export & 10-Page B-End 1-to
 
       // Propose new DDR during Req #11 review, Promote upstream to v0.4.0, merge Req #11, upgrade Project
       await mcpClient.callTool({
-        name: "palladio_propose_governance",
+        name: "murasaki_propose_governance",
         arguments: {
           projectId: "b2b-admin-app",
           draftId: "req-11-impl",
@@ -389,7 +389,7 @@ describe("Ticket 08: Curated Skills, Token/Workspace Export & 10-Page B-End 1-to
       ).toBe(0);
 
       const proj12 = await mcpClient.callTool({
-        name: "palladio_inspect",
+        name: "murasaki_inspect",
         arguments: { kind: "project", projectId: "b2b-admin-app", draftId: "req-12" },
       });
       const proj12Json = JSON.parse(

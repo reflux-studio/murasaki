@@ -2,10 +2,10 @@ import { execa } from "execa";
 import { GitSandboxError } from "../errors.js";
 
 const GIT_IDENTITY_ENV = {
-  GIT_AUTHOR_NAME: "Palladio Core",
-  GIT_AUTHOR_EMAIL: "core@palladio.local",
-  GIT_COMMITTER_NAME: "Palladio Core",
-  GIT_COMMITTER_EMAIL: "core@palladio.local",
+  GIT_AUTHOR_NAME: "Murasaki Core",
+  GIT_AUTHOR_EMAIL: "core@murasaki.local",
+  GIT_COMMITTER_NAME: "Murasaki Core",
+  GIT_COMMITTER_EMAIL: "core@murasaki.local",
 };
 
 async function runGit(dir: string, args: string[]): Promise<string> {

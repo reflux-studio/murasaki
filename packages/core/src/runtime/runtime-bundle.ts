@@ -8,7 +8,7 @@ import { createPreviewBridgeScript } from "../workbench/source-resolver.js";
 
 const nodeRequire = createRequire(import.meta.url);
 
-export interface PalladioEsmRuntimeBundle {
+export interface MurasakiEsmRuntimeBundle {
   versionHash: string;
   bundleDir: string;
   files: Map<string, string>;
@@ -33,7 +33,7 @@ let cachedMeta: {
   versionHash: string;
 } | null = null;
 
-let cachedEsmBundlePromise: Promise<PalladioEsmRuntimeBundle> | null = null;
+let cachedEsmBundlePromise: Promise<MurasakiEsmRuntimeBundle> | null = null;
 
 function sanitizeEntryKey(subpath: string): string {
   return subpath.replace(/[^a-zA-Z0-9_-]+/g, "--");
@@ -46,7 +46,7 @@ function resolveRuntimeMeta() {
 
   const corePkgJsonPath = path.resolve(import.meta.dirname, "../../package.json");
   const corePkgDir = path.dirname(corePkgJsonPath);
-  const runtimeSourcePath = path.join(corePkgDir, "runtime-src", "palladio-runtime.tsx");
+  const runtimeSourcePath = path.join(corePkgDir, "runtime-src", "murasaki-runtime.tsx");
 
   const uiSdkReactPkgPath = nodeRequire.resolve("@ui-sdk/react/package.json");
   const uiSdkReactPkg = nodeRequire(uiSdkReactPkgPath) as PackageJsonWithExports;
@@ -72,7 +72,7 @@ function resolveRuntimeMeta() {
     "@ui-sdk/core",
     ...uiSdkReactSubpaths.map((sub) => `@ui-sdk/react/${sub}`),
     "lucide-react",
-    "@palladio/runtime",
+    "@murasaki/runtime",
   ];
 
   const bridgeHash = createHash("sha256")
@@ -104,11 +104,11 @@ function resolveRuntimeMeta() {
   return cachedMeta;
 }
 
-export function getPalladioCorePackageDir(): string {
+export function getMurasakiCorePackageDir(): string {
   return resolveRuntimeMeta().corePkgDir;
 }
 
-export function getPalladioRuntimeExternals(): string[] {
+export function getMurasakiRuntimeExternals(): string[] {
   return resolveRuntimeMeta().externals;
 }
 
@@ -133,18 +133,18 @@ async function readUiSdkWebCss(uiSdkCorePkgDir: string): Promise<string> {
 
 function buildImportMap(uiSdkReactSubpaths: string[]): { imports: Record<string, string> } {
   const imports: Record<string, string> = {
-    react: "/__palladio/runtime/react.js",
-    "react/jsx-runtime": "/__palladio/runtime/react-jsx-runtime.js",
-    "react/jsx-dev-runtime": "/__palladio/runtime/react-jsx-runtime.js",
-    "react-dom": "/__palladio/runtime/react-dom.js",
-    "react-dom/client": "/__palladio/runtime/react-dom-client.js",
-    "@ui-sdk/core": "/__palladio/runtime/ui-sdk-core.js",
-    "lucide-react": "/__palladio/runtime/lucide-react.js",
-    "@palladio/runtime": "/__palladio/runtime/palladio-runtime.js",
+    react: "/__murasaki/runtime/react.js",
+    "react/jsx-runtime": "/__murasaki/runtime/react-jsx-runtime.js",
+    "react/jsx-dev-runtime": "/__murasaki/runtime/react-jsx-runtime.js",
+    "react-dom": "/__murasaki/runtime/react-dom.js",
+    "react-dom/client": "/__murasaki/runtime/react-dom-client.js",
+    "@ui-sdk/core": "/__murasaki/runtime/ui-sdk-core.js",
+    "lucide-react": "/__murasaki/runtime/lucide-react.js",
+    "@murasaki/runtime": "/__murasaki/runtime/murasaki-runtime.js",
   };
   for (const sub of uiSdkReactSubpaths) {
     imports[`@ui-sdk/react/${sub}`] =
-      `/__palladio/runtime/ui-sdk-react--${sanitizeEntryKey(sub)}.js`;
+      `/__murasaki/runtime/ui-sdk-react--${sanitizeEntryKey(sub)}.js`;
   }
   return { imports };
 }
@@ -181,14 +181,14 @@ async function readJsTree(dir: string, prefix = ""): Promise<Map<string, string>
 
 /**
  * Build (or load from disk cache) the shared-chunk Native ESM runtime bundle:
- * React 19 + ReactDOM 19 + @ui-sdk/core + all @ui-sdk/react/* + lucide-react + @palladio/runtime.
+ * React 19 + ReactDOM 19 + @ui-sdk/core + all @ui-sdk/react/* + lucide-react + @murasaki/runtime.
  *
  * Uses `splitting: true` + `format: "esm"` so React is guaranteed to be a single shared chunk
  * across every module loaded by the browser via `<script type="importmap">`.
  */
-export async function ensurePalladioEsmRuntime(
+export async function ensureMurasakiEsmRuntime(
   cacheRootDir?: string,
-): Promise<PalladioEsmRuntimeBundle> {
+): Promise<MurasakiEsmRuntimeBundle> {
   const meta = resolveRuntimeMeta();
   const runtimeSource = await readFile(meta.runtimeSourcePath, "utf8");
   const sourceHash = createHash("sha256").update(runtimeSource).digest("hex").slice(0, 12);
@@ -203,7 +203,7 @@ export async function ensurePalladioEsmRuntime(
   }
 
   cachedEsmBundlePromise = (async () => {
-    const baseCacheDir = cacheRootDir ?? path.join(meta.corePkgDir, ".palladio-runtime-cache");
+    const baseCacheDir = cacheRootDir ?? path.join(meta.corePkgDir, ".murasaki-runtime-cache");
     const bundleDir = path.join(baseCacheDir, "esm-runtime", fullVersionHash);
     const readyMarker = path.join(bundleDir, ".ready.json");
     const uiSdkCssPath = path.join(bundleDir, "ui-sdk-web.css");
@@ -253,7 +253,7 @@ export async function ensurePalladioEsmRuntime(
     }
 
     const entryPoints: Record<string, string> = {
-      "palladio-runtime": meta.runtimeSourcePath,
+      "murasaki-runtime": meta.runtimeSourcePath,
     };
     await Promise.all(
       Object.entries(virtualEntries).map(async ([key, code]) => {

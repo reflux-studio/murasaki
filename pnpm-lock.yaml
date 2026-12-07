@@ -38,13 +38,13 @@ importers:
 
   apps/workbench:
     dependencies:
-      '@palladio/core':
+      '@murasaki/core':
         specifier: workspace:*
         version: link:../../packages/core
-      '@palladio/mcp':
+      '@murasaki/mcp':
         specifier: workspace:*
         version: link:../../packages/mcp
-      '@palladio/skills':
+      '@murasaki/skills':
         specifier: workspace:*
         version: link:../../packages/skills
       class-variance-authority:
@@ -123,7 +123,7 @@ importers:
 
   packages/cli:
     dependencies:
-      '@palladio/core':
+      '@murasaki/core':
         specifier: workspace:*
         version: link:../core
       commander:
@@ -133,10 +133,10 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.2
         version: 1.32.2(supports-color@7.2.0)(zod@4.6.7)
-      '@palladio/mcp':
+      '@murasaki/mcp':
         specifier: workspace:*
         version: link:../mcp
-      '@palladio/skills':
+      '@murasaki/skills':
         specifier: workspace:*
         version: link:../skills
       '@types/node':
@@ -218,7 +218,7 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.2
         version: 1.32.2(supports-color@7.2.0)(zod@4.6.7)
-      '@palladio/core':
+      '@murasaki/core':
         specifier: workspace:*
         version: link:../core
       zod:

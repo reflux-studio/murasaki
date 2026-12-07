@@ -91,14 +91,14 @@ function sanitizeKeyForFilename(value: string): string {
  * Owns durable Draft agent chat history, per-harness native thread handles, provider
  * capability/model caches, and schema-ready comment tables.
  */
-export class PalladioStateDb {
+export class MurasakiStateDb {
   readonly homeDir: string;
   readonly dbPath: string;
   private db: DatabaseSync | null = null;
 
   constructor(homeDir: string) {
     this.homeDir = path.resolve(homeDir);
-    this.dbPath = path.join(this.homeDir, "state", "palladio.db");
+    this.dbPath = path.join(this.homeDir, "state", "murasaki.db");
   }
 
   private getDb(): DatabaseSync {

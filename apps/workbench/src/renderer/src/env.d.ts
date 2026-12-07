@@ -1,7 +1,7 @@
-import type { PalladioDesktopApi } from "../../shared/ipc-types.js";
+import type { MurasakiDesktopApi } from "../../shared/ipc-types.js";
 
 declare global {
   interface Window {
-    palladio: PalladioDesktopApi;
+    murasaki: MurasakiDesktopApi;
   }
 }

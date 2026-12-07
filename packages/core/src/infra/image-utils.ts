@@ -47,7 +47,7 @@ export interface PersistedAttachmentImage {
 
 /**
  * Persist an image attachment (`dataUrl` or local `sourcePath`) strictly under
- * `~/.palladio/state/attachments/<projectId>/<draftId>/`, enforcing a < 3.5MB payload limit.
+ * `~/.murasaki/state/attachments/<projectId>/<draftId>/`, enforcing a < 3.5MB payload limit.
  */
 export async function persistAttachmentImage(
   input: PersistAttachmentImageInput,

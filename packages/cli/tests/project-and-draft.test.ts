@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { DesignSystemService, ProjectService } from "@palladio/core";
+import { DesignSystemService, ProjectService } from "@murasaki/core";
 import { afterEach, describe, expect, it } from "vitest";
 
 const execFileAsync = promisify(execFile);
@@ -21,7 +21,7 @@ async function runCliCommand(homeDir: string, args: string[]): Promise<CliResult
     const { stdout, stderr } = await execFileAsync(process.execPath, [CLI_BIN, ...args], {
       env: {
         ...process.env,
-        PALLADIO_HOME: homeDir,
+        MURASAKI_HOME: homeDir,
       },
     });
     return { exitCode: 0, stdout, stderr };
@@ -43,7 +43,7 @@ async function runGit(cwd: string, args: string[]): Promise<string> {
 const tempHomes: string[] = [];
 
 async function createTempHome(): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "palladio-proj-draft-"));
+  const dir = await mkdtemp(path.join(os.tmpdir(), "murasaki-proj-draft-"));
   tempHomes.push(dir);
   return dir;
 }
@@ -153,11 +153,11 @@ describe("Seam 1: Project Sandbox, DesignSystem pinning, upgrade diff & Draft wo
       }
     ).project;
     expect(legacyProj.designSystem.version).toBe("0.1.0");
-    expect(legacyProj.runtime).toBe("palladio-ui-sdk");
+    expect(legacyProj.runtime).toBe("murasaki-ui-sdk");
     expect(existsSync(path.join(legacyProj.sandboxPath, ".git"))).toBe(true);
     expect(existsSync(path.join(legacyProj.sandboxPath, "src", "components"))).toBe(false);
     expect(
-      existsSync(path.join(homeDir, "store", "ds", "acme-ds@0.1.0", ".palladio-store-ready")),
+      existsSync(path.join(homeDir, "store", "ds", "acme-ds@0.1.0", ".murasaki-store-ready")),
     ).toBe(true);
 
     const initModern = await runCliCommand(homeDir, [
@@ -188,7 +188,7 @@ describe("Seam 1: Project Sandbox, DesignSystem pinning, upgrade diff & Draft wo
 
     // Preview upgrade diff from 0.1.0 -> 0.2.0 without mutating app-legacy
     const manifestBefore = await readFile(
-      path.join(legacyProj.sandboxPath, "palladio.project.json"),
+      path.join(legacyProj.sandboxPath, "murasaki.project.json"),
       "utf8",
     );
     const diffRes = await runCliCommand(homeDir, [
@@ -214,7 +214,7 @@ describe("Seam 1: Project Sandbox, DesignSystem pinning, upgrade diff & Draft wo
     expect(diffJson.preview.affectedPages.some((p) => p.page === "src/pages/BillingPage.tsx")).toBe(
       true,
     );
-    expect(await readFile(path.join(legacyProj.sandboxPath, "palladio.project.json"), "utf8")).toBe(
+    expect(await readFile(path.join(legacyProj.sandboxPath, "murasaki.project.json"), "utf8")).toBe(
       manifestBefore,
     );
 
@@ -234,7 +234,7 @@ describe("Seam 1: Project Sandbox, DesignSystem pinning, upgrade diff & Draft wo
       "Simulated upgrade failure",
     );
     expect(await runGit(legacyProj.sandboxPath, ["rev-parse", "HEAD"])).toBe(preUpgradeSha);
-    expect(await readFile(path.join(legacyProj.sandboxPath, "palladio.project.json"), "utf8")).toBe(
+    expect(await readFile(path.join(legacyProj.sandboxPath, "murasaki.project.json"), "utf8")).toBe(
       manifestBefore,
     );
 
@@ -248,7 +248,7 @@ describe("Seam 1: Project Sandbox, DesignSystem pinning, upgrade diff & Draft wo
     ]);
     expect(upgradeRes.exitCode).toBe(0);
     expect(
-      existsSync(path.join(homeDir, "store", "ds", "acme-ds@0.2.0", ".palladio-store-ready")),
+      existsSync(path.join(homeDir, "store", "ds", "acme-ds@0.2.0", ".murasaki-store-ready")),
     ).toBe(true);
     const upgradedStoreTokens = await readFile(
       path.join(homeDir, "store", "ds", "acme-ds@0.2.0", "tokens", "tokens.dtcg.json"),

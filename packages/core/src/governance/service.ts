@@ -237,7 +237,7 @@ export class GovernanceService {
   }
 
   private async readProposals(targetDir: string): Promise<GovernanceProposal[]> {
-    const filePath = path.join(targetDir, ".palladio", "proposals.json");
+    const filePath = path.join(targetDir, ".murasaki", "proposals.json");
     if (!existsSync(filePath)) {
       return [];
     }
@@ -245,7 +245,7 @@ export class GovernanceService {
   }
 
   private async writeProposals(targetDir: string, proposals: GovernanceProposal[]): Promise<void> {
-    await writeJsonAtomic(path.join(targetDir, ".palladio", "proposals.json"), { proposals });
+    await writeJsonAtomic(path.join(targetDir, ".murasaki", "proposals.json"), { proposals });
   }
 
   async propose(projectId: string, input: ProposeGovernanceInput): Promise<GovernanceProposal> {
@@ -321,7 +321,7 @@ export class GovernanceService {
     }
 
     if (targetScope === "project") {
-      const ddrPath = path.join(resolved.dir, ".palladio", "ddr.json");
+      const ddrPath = path.join(resolved.dir, ".murasaki", "ddr.json");
       const currentDdrs = existsSync(ddrPath)
         ? DdrIndexSchema.parse(await readJsonFile(ddrPath)).ddrs
         : [];
@@ -480,7 +480,7 @@ export class GovernanceService {
 
   async recordException(projectId: string, input: RecordExceptionInput): Promise<ExceptionRecord> {
     const resolved = await this.draftService.resolveTargetDir(projectId, input.draftId);
-    const ledgerPath = path.join(resolved.dir, ".palladio", "exceptions.json");
+    const ledgerPath = path.join(resolved.dir, ".murasaki", "exceptions.json");
     const ledger = existsSync(ledgerPath)
       ? ExceptionLedgerSchema.parse(await readJsonFile(ledgerPath))
       : { exceptions: [] };
@@ -507,7 +507,7 @@ export class GovernanceService {
     options: { draftId?: string; recurrenceThreshold?: number } = {},
   ): Promise<ListExceptionsResult> {
     const resolved = await this.draftService.resolveTargetDir(projectId, options.draftId);
-    const ledgerPath = path.join(resolved.dir, ".palladio", "exceptions.json");
+    const ledgerPath = path.join(resolved.dir, ".murasaki", "exceptions.json");
     const exceptions = existsSync(ledgerPath)
       ? ExceptionLedgerSchema.parse(await readJsonFile(ledgerPath)).exceptions
       : [];

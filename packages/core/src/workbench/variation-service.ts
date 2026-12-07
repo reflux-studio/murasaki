@@ -79,7 +79,7 @@ function resolveSafeWorktreeFile(
     );
   }
   const firstSegment = normalized.split("/")[0];
-  if (firstSegment === ".git" || firstSegment === ".palladio") {
+  if (firstSegment === ".git" || firstSegment === ".murasaki") {
     throw new SandboxBoundaryError(
       `Variation targetFile "${relPath}" cannot target protected "${firstSegment}" metadata.`,
     );

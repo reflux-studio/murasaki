@@ -20,7 +20,7 @@ async function runCliCommand(homeDir: string, args: string[]): Promise<CliResult
     const { stdout, stderr } = await execFileAsync(process.execPath, [CLI_BIN, ...args], {
       env: {
         ...process.env,
-        PALLADIO_HOME: homeDir,
+        MURASAKI_HOME: homeDir,
       },
     });
     return { exitCode: 0, stdout, stderr };
@@ -42,7 +42,7 @@ async function runGit(cwd: string, args: string[]): Promise<string> {
 const tempHomes: string[] = [];
 
 async function createTempHome(): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "palladio-cli-test-"));
+  const dir = await mkdtemp(path.join(os.tmpdir(), "murasaki-cli-test-"));
   tempHomes.push(dir);
   return dir;
 }
@@ -56,7 +56,7 @@ afterEach(async () => {
   }
 });
 
-describe("Seam 1: Palladio CLI DesignSystem lifecycle (real fs + real git)", () => {
+describe("Seam 1: Murasaki CLI DesignSystem lifecycle (real fs + real git)", () => {
   it("initializes multiple isolated DesignSystem sandboxes with independent git repos", async () => {
     const homeDir = await createTempHome();
 

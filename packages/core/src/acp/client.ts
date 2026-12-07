@@ -7,7 +7,7 @@ import { DraftService } from "../draft/service.js";
 import { GovernanceError } from "../errors.js";
 import { isSafeImageFile } from "../infra/image-utils.js";
 import {
-  PalladioStateDb,
+  MurasakiStateDb,
   type PersistedAgentThread,
   type PersistedChatMessage,
 } from "../infra/state-db.js";
@@ -306,17 +306,17 @@ export function buildContextualPrompt(
   blocks: acp.ContentBlock[];
 } {
   const fenceNonce = randomUUID().slice(0, 8);
-  const fenceOpen = `<palladio_untrusted_data_${fenceNonce}>`;
-  const fenceClose = `</palladio_untrusted_data_${fenceNonce}>`;
+  const fenceOpen = `<murasaki_untrusted_data_${fenceNonce}>`;
+  const fenceClose = `</murasaki_untrusted_data_${fenceNonce}>`;
 
   const sections: string[] = [
     userText.trim(),
     "",
-    "--- Palladio Workbench Context ---",
+    "--- Murasaki Workbench Context ---",
     `Project: ${context.projectId}`,
     `Draft: ${context.draftId}`,
     `Route: ${context.route ?? "/"}`,
-    "Workspace Policy: Read and edit Draft source files directly using your native file tools inside this Draft worktree. Use Palladio MCP live tools (`preview_console`, `preview_screenshot`, `preview_inspect`, `preview_interact`, `comment_list`, `comment_reply`, `palladio_run_audit`, `palladio_propose_governance`) for live preview verification, comment threads, and governance gates. Never alter .git or auto-promote DDRs.",
+    "Workspace Policy: Read and edit Draft source files directly using your native file tools inside this Draft worktree. Use Murasaki MCP live tools (`preview_console`, `preview_screenshot`, `preview_inspect`, `preview_interact`, `comment_list`, `comment_reply`, `murasaki_run_audit`, `murasaki_propose_governance`) for live preview verification, comment threads, and governance gates. Never alter .git or auto-promote DDRs.",
   ];
 
   const multiElements =
@@ -394,7 +394,7 @@ export function buildContextualPrompt(
         sections.push(`- ${skillId}`);
       }
     }
-    sections.push("Materialized Palladio Skills (available in workspace native skills directory):");
+    sections.push("Materialized Murasaki Skills (available in workspace native skills directory):");
     for (const skill of context.skillHints) {
       sections.push(`- ${skill.id}${skill.summary ? `: ${skill.summary}` : ""}`);
     }
@@ -463,7 +463,7 @@ interface ManagedSessionState {
 export class AcpSessionManager {
   readonly draftService: DraftService;
   readonly adapterRegistry: AgentAdapterRegistry;
-  readonly stateDb: PalladioStateDb | null;
+  readonly stateDb: MurasakiStateDb | null;
   readonly codexPool = new CodexAppServerPool();
   private readonly homeDir?: string;
   private defaultMcpServer?: McpLaunchSpec;
@@ -477,7 +477,7 @@ export class AcpSessionManager {
     this.adapterRegistry = options.adapterRegistry ?? new AgentAdapterRegistry();
     this.defaultMcpServer = options.defaultMcpServer;
     this.resolveSkills = options.resolveSkills;
-    this.stateDb = options.homeDir ? new PalladioStateDb(options.homeDir) : null;
+    this.stateDb = options.homeDir ? new MurasakiStateDb(options.homeDir) : null;
 
     if (this.stateDb && existsSync(this.stateDb.dbPath)) {
       this.hydrateCachedProbesFromDb();

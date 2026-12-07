@@ -1,10 +1,10 @@
 {
-  "name": "@palladio/mcp",
+  "name": "@murasaki/mcp",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "bin": {
-    "palladio-mcp": "./dist/bin.js"
+    "murasaki-mcp": "./dist/bin.js"
   },
   "exports": {
     ".": {
@@ -18,7 +18,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "@palladio/core": "workspace:*",
+    "@murasaki/core": "workspace:*",
     "zod": "^4.6.7"
   },
   "devDependencies": {

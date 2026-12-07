@@ -19,12 +19,12 @@ export interface StarterProjectInput {
 
 export function createProjectPackageJson(id: string): unknown {
   return {
-    name: `palladio-project-${id}`,
+    name: `murasaki-project-${id}`,
     version: "0.1.0",
     private: true,
     type: "module",
-    palladio: {
-      runtime: "palladio-ui-sdk",
+    murasaki: {
+      runtime: "murasaki-ui-sdk",
       zeroNodeModules: true,
     },
   };
@@ -34,9 +34,9 @@ function createProjectGitignore(): string {
   return [
     "node_modules",
     "dist/",
-    ".palladio/dist/",
-    ".palladio/ds/",
-    ".palladio/.entries/",
+    ".murasaki/dist/",
+    ".murasaki/ds/",
+    ".murasaki/.entries/",
     ".DS_Store",
     "*.tsbuildinfo",
     "",
@@ -66,7 +66,7 @@ function createPriorityFilterPrimitiveTs(): string {
 /**
  * Framework-free @ui-sdk/core behavior primitive.
  * Runs identically across React, Vue, Svelte, Solid, and Web Components,
- * and automatically registers with window.__PALLADIO_AGENT__ (createAgent).
+ * and automatically registers with window.__MURASAKI_AGENT__ (createAgent).
  */
 export const priorityFilter = definePrimitive({
   name: "priority-filter",
@@ -96,7 +96,7 @@ export const priorityFilter = definePrimitive({
 function createHomeMockJson(projectName: string): unknown {
   return {
     pageTitle: `${projectName} Overview`,
-    subtitle: "Zero-node_modules Palladio workspace powered by @ui-sdk + DTCG tokens.",
+    subtitle: "Zero-node_modules Murasaki workspace powered by @ui-sdk + DTCG tokens.",
     metrics: [
       { label: "Active Modules", value: 12 },
       { label: "Conformance", value: "100%" },
@@ -207,7 +207,7 @@ export function HomePage({
 
           <Dialog open={dialogOpen} onOpenChange={(next) => setDialogOpen(next)}>
             <DialogTrigger
-              data-palladio-component="button"
+              data-murasaki-component="button"
               data-variant="primary"
               className="inline-flex items-center gap-1.5 h-9 px-3.5 text-sm font-medium cursor-pointer border"
               style={{
@@ -310,7 +310,7 @@ export function HomePage({
           visibleRecords.map((rec) => (
             <div
               key={rec.id}
-              data-palladio-component="record-row"
+              data-murasaki-component="record-row"
               className="rounded-xl border px-4 py-3 flex items-center justify-between gap-3"
               style={{
                 background: "var(--semantic-bg-surface)",
@@ -408,7 +408,7 @@ function createInitialCanvasJson(projectName: string): CanvasDocument {
         x: 0,
         y: 872,
         w: 440,
-        text: "Pages follow UI = f(props). Map states directly in palladio.canvas.json via { file, export, props } and navigate across frames with useRouter() from @palladio/runtime.",
+        text: "Pages follow UI = f(props). Map states directly in murasaki.canvas.json via { file, export, props } and navigate across frames with useRouter() from @murasaki/runtime.",
       },
     },
   };
@@ -462,7 +462,7 @@ export function App() {
 }
 
 /**
- * Write the initial zero-node_modules Palladio workspace powered by the pre-bundled @ui-sdk runtime
+ * Write the initial zero-node_modules Murasaki workspace powered by the pre-bundled @ui-sdk runtime
  * and out-of-tree read-only DesignSystem package references (ADR-0005).
  */
 export async function writeStarterProject(
@@ -476,7 +476,7 @@ export async function writeStarterProject(
     name: input.name,
     description: input.description,
     createdAt: input.createdAt,
-    runtime: "palladio-ui-sdk",
+    runtime: "murasaki-ui-sdk",
     designSystems: input.designSystems,
     ...(primary ? { designSystem: primary } : {}),
     activeDraft: null,
@@ -487,7 +487,7 @@ export async function writeStarterProject(
   const emptyProposals: ProposalsIndex = { proposals: [] };
 
   await Promise.all([
-    writeJsonAtomic(path.join(sandboxDir, "palladio.project.json"), manifest),
+    writeJsonAtomic(path.join(sandboxDir, "murasaki.project.json"), manifest),
     writeJsonAtomic(path.join(sandboxDir, "package.json"), createProjectPackageJson(input.id)),
     writeFileAtomic(path.join(sandboxDir, ".gitignore"), createProjectGitignore()),
     writeJsonAtomic(path.join(sandboxDir, "tsconfig.json"), createTsConfig()),
@@ -500,17 +500,17 @@ export async function writeStarterProject(
       createHomePageTsx(primary?.id),
     ),
     writeJsonAtomic(
-      path.join(sandboxDir, "palladio.canvas.json"),
+      path.join(sandboxDir, "murasaki.canvas.json"),
       createInitialCanvasJson(input.name),
     ),
-    writeJsonAtomic(path.join(sandboxDir, "palladio.flows.json"), createInitialFlowsJson()),
+    writeJsonAtomic(path.join(sandboxDir, "murasaki.flows.json"), createInitialFlowsJson()),
     writeJsonAtomic(
       path.join(sandboxDir, "src", "mocks", "home.mock.json"),
       createHomeMockJson(input.name),
     ),
     writeFileAtomic(path.join(sandboxDir, "src", "App.tsx"), createAppTsx()),
-    writeJsonAtomic(path.join(sandboxDir, ".palladio", "ddr.json"), emptyDdr),
-    writeJsonAtomic(path.join(sandboxDir, ".palladio", "exceptions.json"), emptyExceptions),
-    writeJsonAtomic(path.join(sandboxDir, ".palladio", "proposals.json"), emptyProposals),
+    writeJsonAtomic(path.join(sandboxDir, ".murasaki", "ddr.json"), emptyDdr),
+    writeJsonAtomic(path.join(sandboxDir, ".murasaki", "exceptions.json"), emptyExceptions),
+    writeJsonAtomic(path.join(sandboxDir, ".murasaki", "proposals.json"), emptyProposals),
   ]);
 }

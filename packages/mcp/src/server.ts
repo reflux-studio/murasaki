@@ -10,11 +10,11 @@ import {
   GovernanceProposalScopeSchema,
   GovernanceService,
   LivePreviewDiagnostics,
-  PalladioError,
+  MurasakiError,
   PreviewRuntimeManager,
   ProjectService,
-  resolvePalladioHome,
-} from "@palladio/core";
+  resolveMurasakiHome,
+} from "@murasaki/core";
 import { z } from "zod";
 
 export interface McpCommentsChangedEvent {
@@ -23,7 +23,7 @@ export interface McpCommentsChangedEvent {
   commentId?: string;
 }
 
-export interface CreatePalladioMcpServerOptions {
+export interface CreateMurasakiMcpServerOptions {
   homeDir?: string;
   previewManager?: PreviewRuntimeManager;
   commentService?: CommentService;
@@ -39,7 +39,7 @@ function okResult(data: unknown) {
 
 function errorResult(error: unknown) {
   const payload =
-    error instanceof PalladioError
+    error instanceof MurasakiError
       ? {
           ok: false,
           error: {
@@ -63,14 +63,14 @@ function errorResult(error: unknown) {
 }
 
 /**
- * Build an MCP server backed by Palladio Core, exposing read-only asset inspection,
+ * Build an MCP server backed by Murasaki Core, exposing read-only asset inspection,
  * live preview diagnostics, design comment collaboration, baseline audit, and governance proposals.
  *
  * File reading/writing in the draft worktree is deliberately NOT exposed here — agents use
  * their native file tools directly inside the authorized draft worktree.
  */
-export function createPalladioMcpServer(options: CreatePalladioMcpServerOptions = {}): McpServer {
-  const homeDir = resolvePalladioHome(options.homeDir);
+export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions = {}): McpServer {
+  const homeDir = resolveMurasakiHome(options.homeDir);
   const dsService = new DesignSystemService({ homeDir });
   const projectService = new ProjectService({
     homeDir,
@@ -109,7 +109,7 @@ export function createPalladioMcpServer(options: CreatePalladioMcpServerOptions 
     });
 
   const server = new McpServer({
-    name: "palladio-mcp",
+    name: "murasaki-mcp",
     version: "0.1.0",
   });
 
@@ -121,7 +121,7 @@ export function createPalladioMcpServer(options: CreatePalladioMcpServerOptions 
 
   // 1. Read-only governance & asset inspection (worktree source files use Agent native Read)
   server.registerTool(
-    "palladio_inspect",
+    "murasaki_inspect",
     {
       description:
         "Read-only inspection of DesignSystem assets (Foundation, Tokens, Components, Patterns, Exemplars, DDR), Projects, Drafts, Exception Ledger, and Governance Proposals. For source files in your working tree, use your native Read/Glob tools directly.",
@@ -148,7 +148,7 @@ export function createPalladioMcpServer(options: CreatePalladioMcpServerOptions 
             return okResult({ designSystems: await dsService.list() });
           case "design-system": {
             if (!args.designSystemId) {
-              throw new PalladioError("INVALID_INPUT", "designSystemId is required.");
+              throw new MurasakiError("INVALID_INPUT", "designSystemId is required.");
             }
             return okResult(
               await dsService.inspect(args.designSystemId, { version: args.version }),
@@ -158,20 +158,20 @@ export function createPalladioMcpServer(options: CreatePalladioMcpServerOptions 
             return okResult({ projects: await projectService.list() });
           case "project": {
             if (!args.projectId) {
-              throw new PalladioError("INVALID_INPUT", "projectId is required.");
+              throw new MurasakiError("INVALID_INPUT", "projectId is required.");
             }
             const target = await draftService.resolveTargetDir(args.projectId, args.draftId);
             return okResult(await projectService.inspect(args.projectId, target.dir));
           }
           case "drafts": {
             if (!args.projectId) {
-              throw new PalladioError("INVALID_INPUT", "projectId is required.");
+              throw new MurasakiError("INVALID_INPUT", "projectId is required.");
             }
             return okResult(await draftService.list(args.projectId));
           }
           case "exceptions": {
             if (!args.projectId) {
-              throw new PalladioError("INVALID_INPUT", "projectId is required.");
+              throw new MurasakiError("INVALID_INPUT", "projectId is required.");
             }
             return okResult(
               await governanceService.listExceptions(args.projectId, { draftId: args.draftId }),
@@ -179,7 +179,7 @@ export function createPalladioMcpServer(options: CreatePalladioMcpServerOptions 
           }
           case "proposals": {
             if (!args.projectId) {
-              throw new PalladioError("INVALID_INPUT", "projectId is required.");
+              throw new MurasakiError("INVALID_INPUT", "projectId is required.");
             }
             return okResult({
               proposals: await governanceService.listProposals(args.projectId, {
@@ -406,7 +406,7 @@ export function createPalladioMcpServer(options: CreatePalladioMcpServerOptions 
 
   // 9. Run Baseline Audit primitive
   server.registerTool(
-    "palladio_run_audit",
+    "murasaki_run_audit",
     {
       description:
         "Run deterministic Baseline Audit (syntax/typecheck, token drift, unregistered components) and compute structured DS Delta on a Draft or Project.",
@@ -427,7 +427,7 @@ export function createPalladioMcpServer(options: CreatePalladioMcpServerOptions 
 
   // 10. Propose Governance Change primitive (always Proposed, never auto-promotes)
   server.registerTool(
-    "palladio_propose_governance",
+    "murasaki_propose_governance",
     {
       description:
         "Submit a Proposed governance change (new DDR, Product Component, Pattern, or Exemplar) for human review. Never promotes or publishes directly.",
@@ -464,9 +464,9 @@ export function createPalladioMcpServer(options: CreatePalladioMcpServerOptions 
 }
 
 export async function runMcpStdioServer(
-  options: CreatePalladioMcpServerOptions = {},
+  options: CreateMurasakiMcpServerOptions = {},
 ): Promise<void> {
-  const server = createPalladioMcpServer(options);
+  const server = createMurasakiMcpServer(options);
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }

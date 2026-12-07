@@ -7,13 +7,13 @@ import {
   DraftService,
   GovernanceService,
   ProjectService,
-} from "@palladio/core";
+} from "@murasaki/core";
 import { afterEach, describe, expect, it } from "vitest";
 
 const tempHomes: string[] = [];
 
 async function createTempHome(): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "palladio-audit-gov-"));
+  const dir = await mkdtemp(path.join(os.tmpdir(), "murasaki-audit-gov-"));
   tempHomes.push(dir);
   return dir;
 }
@@ -272,7 +272,7 @@ describe("Seam 1: Baseline Audit, DS Delta, Explicit Promote, DDR lifecycle & Ex
 
     // Project pinned to 0.1.0 remains safely pinned at 0.1.0 until explicitly upgraded
     const projManifest = JSON.parse(
-      await readFile(path.join(draft.worktreePath, "palladio.project.json"), "utf8"),
+      await readFile(path.join(draft.worktreePath, "murasaki.project.json"), "utf8"),
     ) as { designSystem: { version: string } };
     expect(projManifest.designSystem.version).toBe("0.1.0");
   });

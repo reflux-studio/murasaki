@@ -230,12 +230,12 @@ export function analyzeTsxFile(
         usedComponentIds.add(matchedCompId);
       }
 
-      const dataComp = getStringLiteralAttr(nodePath.node, "data-palladio-component");
+      const dataComp = getStringLiteralAttr(nodePath.node, "data-murasaki-component");
       if (dataComp && designSystem.components.some((c) => c.id === dataComp)) {
         usedComponentIds.add(dataComp);
       }
 
-      const dataPattern = getStringLiteralAttr(nodePath.node, "data-palladio-pattern");
+      const dataPattern = getStringLiteralAttr(nodePath.node, "data-murasaki-pattern");
       if (dataPattern && knownPatternIds.has(dataPattern)) {
         usedPatternIds.add(dataPattern);
       }

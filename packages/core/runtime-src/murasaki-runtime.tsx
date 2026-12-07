@@ -13,27 +13,27 @@ import {
 } from "react";
 import { createRoot } from "react-dom/client";
 
-export type PalladioRenderMode = "canvas" | "component" | "present" | "standalone";
+export type MurasakiRenderMode = "canvas" | "component" | "present" | "standalone";
 
-export interface PalladioRouterNavigateIntent {
+export interface MurasakiRouterNavigateIntent {
   to: string;
   props?: Record<string, unknown>;
   timestamp: number;
 }
 
-export interface PalladioRouterValue {
-  mode: PalladioRenderMode;
+export interface MurasakiRouterValue {
+  mode: MurasakiRenderMode;
   currentFile: string;
   push: (to: string, props?: Record<string, unknown>) => void;
   replace: (to: string, props?: Record<string, unknown>) => void;
   back: () => void;
-  lastIntent: PalladioRouterNavigateIntent | null;
+  lastIntent: MurasakiRouterNavigateIntent | null;
 }
 
-export interface PalladioMountOptions {
+export interface MurasakiMountOptions {
   file: string;
   exportName?: string;
-  mode?: PalladioRenderMode;
+  mode?: MurasakiRenderMode;
   props?: Record<string, unknown>;
   label?: string;
   liveReload?: boolean;
@@ -44,14 +44,14 @@ export interface PalladioMountOptions {
 
 declare global {
   interface Window {
-    __PALLADIO_AGENT__?: ReturnType<typeof createAgent>;
-    __PALLADIO_ROUTES__?: Record<string, string>;
+    __MURASAKI_AGENT__?: ReturnType<typeof createAgent>;
+    __MURASAKI_ROUTES__?: Record<string, string>;
   }
 }
 
 function ensureAgentInitialized() {
-  if (typeof window !== "undefined" && !window.__PALLADIO_AGENT__) {
-    window.__PALLADIO_AGENT__ = createAgent();
+  if (typeof window !== "undefined" && !window.__MURASAKI_AGENT__) {
+    window.__MURASAKI_AGENT__ = createAgent();
   }
 }
 
@@ -60,14 +60,14 @@ ensureAgentInitialized();
 function postToHost(payload: Record<string, unknown>) {
   try {
     if (typeof window !== "undefined" && window.parent && window.parent !== window) {
-      window.parent.postMessage({ source: "palladio-preview", ...payload }, "*");
+      window.parent.postMessage({ source: "murasaki-preview", ...payload }, "*");
     }
   } catch {
     // Ignore detached parent frame errors
   }
 }
 
-const PalladioRouterContext = createContext<PalladioRouterValue>({
+const MurasakiRouterContext = createContext<MurasakiRouterValue>({
   mode: "canvas",
   currentFile: "",
   push: () => undefined,
@@ -76,8 +76,8 @@ const PalladioRouterContext = createContext<PalladioRouterValue>({
   lastIntent: null,
 });
 
-export function useRouter(): PalladioRouterValue {
-  return useContext(PalladioRouterContext);
+export function useRouter(): MurasakiRouterValue {
+  return useContext(MurasakiRouterContext);
 }
 
 export interface LinkProps extends Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href"> {
@@ -151,7 +151,7 @@ function InlineErrorCard({ file, error }: { file: string; error: unknown }) {
 
   return (
     <div
-      data-palladio-error="true"
+      data-murasaki-error="true"
       style={{
         minHeight: "100vh",
         display: "flex",
@@ -305,7 +305,7 @@ function resolveModuleExport(
 }
 
 function navigateStandalone(to: string, props?: Record<string, unknown>, replace = false) {
-  const routes = typeof window !== "undefined" ? window.__PALLADIO_ROUTES__ : undefined;
+  const routes = typeof window !== "undefined" ? window.__MURASAKI_ROUTES__ : undefined;
   const mapped = routes?.[to] ?? routes?.[to.replace(/^\/+/, "")];
   if (!mapped) return;
   const url = new URL(mapped, window.location.href);
@@ -323,7 +323,7 @@ interface StageHostProps {
   Target: React.ComponentType<Record<string, unknown>>;
   resolvedName: string;
   file: string;
-  initialMode: PalladioRenderMode;
+  initialMode: MurasakiRenderMode;
   initialProps: Record<string, unknown>;
   label?: string;
 }
@@ -337,14 +337,14 @@ function StageHost({
   label,
 }: StageHostProps) {
   const [liveProps, setLiveProps] = useState<Record<string, unknown>>(initialProps);
-  const [mode, setMode] = useState<PalladioRenderMode>(initialMode);
-  const [lastIntent, setLastIntent] = useState<PalladioRouterNavigateIntent | null>(null);
+  const [mode, setMode] = useState<MurasakiRenderMode>(initialMode);
+  const [lastIntent, setLastIntent] = useState<MurasakiRouterNavigateIntent | null>(null);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (event.source !== window.parent) return;
       const msg = event.data as Record<string, unknown> | null;
-      if (!msg || typeof msg !== "object" || msg.source !== "palladio-host") return;
+      if (!msg || typeof msg !== "object" || msg.source !== "murasaki-host") return;
       if (msg.type === "set-props" && msg.props && typeof msg.props === "object") {
         setLiveProps({ ...(msg.props as Record<string, unknown>) });
       } else if (
@@ -364,7 +364,7 @@ function StageHost({
 
   const performNavigate = useCallback(
     (to: string, props: Record<string, unknown> | undefined, replace: boolean) => {
-      const intent: PalladioRouterNavigateIntent = { to, props, timestamp: Date.now() };
+      const intent: MurasakiRouterNavigateIntent = { to, props, timestamp: Date.now() };
       setLastIntent(intent);
       if (mode === "present") {
         postToHost({ type: "navigate", to, props, replace });
@@ -379,7 +379,7 @@ function StageHost({
     [file, mode],
   );
 
-  const routerValue = useMemo<PalladioRouterValue>(
+  const routerValue = useMemo<MurasakiRouterValue>(
     () => ({
       mode,
       currentFile: file,
@@ -409,7 +409,7 @@ function StageHost({
     );
 
   const content = (
-    <PalladioRouterContext.Provider value={routerValue}>
+    <MurasakiRouterContext.Provider value={routerValue}>
       <StageErrorBoundary key={JSON.stringify(liveProps)} file={file}>
         {renderedElement}
       </StageErrorBoundary>
@@ -432,7 +432,7 @@ function StageHost({
           router.push(&quot;{lastIntent.to}&quot;)
         </div>
       )}
-    </PalladioRouterContext.Provider>
+    </MurasakiRouterContext.Provider>
   );
 
   if (mode === "component") {
@@ -468,7 +468,7 @@ function installLiveReload(serverVersion = 0, basePrefix = "") {
   const connect = () => {
     try {
       const es = new EventSource(
-        `${prefix}/__palladio/events?since=${encodeURIComponent(String(serverVersion))}`,
+        `${prefix}/__murasaki/events?since=${encodeURIComponent(String(serverVersion))}`,
       );
       es.addEventListener("change", (event) => {
         try {
@@ -478,10 +478,10 @@ function installLiveReload(serverVersion = 0, basePrefix = "") {
           };
           if (data.kind === "css") {
             const link = document.querySelector<HTMLLinkElement>(
-              'link[rel="stylesheet"][href*="/__palladio/styles.css"]',
+              'link[rel="stylesheet"][href*="/__murasaki/styles.css"]',
             );
             if (link) {
-              link.href = `${prefix}/__palladio/styles.css?t=${Date.now()}`;
+              link.href = `${prefix}/__murasaki/styles.css?t=${Date.now()}`;
               return;
             }
           }
@@ -506,21 +506,21 @@ function toModuleSpecifier(file: string, basePrefix = "", moduleUrl?: string): s
   if (moduleUrl) return moduleUrl;
   const prefix = basePrefix.replace(/\/+$/, "");
   const clean = file.replace(/^\/+/, "");
-  if (clean.startsWith("__palladio/module/")) {
+  if (clean.startsWith("__murasaki/module/")) {
     return `${prefix}/${clean}`;
   }
-  return `${prefix}/__palladio/module/${clean}`;
+  return `${prefix}/__murasaki/module/${clean}`;
 }
 
-export async function mount(options: PalladioMountOptions): Promise<void> {
+export async function mount(options: MurasakiMountOptions): Promise<void> {
   ensureAgentInitialized();
   const rootEl = document.getElementById("root");
   if (!rootEl) return;
 
   const root = createRoot(rootEl);
-  const mode: PalladioRenderMode =
+  const mode: MurasakiRenderMode =
     options.mode ??
-    (window.parent === window && window.__PALLADIO_ROUTES__ ? "standalone" : "canvas");
+    (window.parent === window && window.__MURASAKI_ROUTES__ ? "standalone" : "canvas");
   const initialProps = readUrlProps(options.props);
 
   if (options.liveReload !== false) {
@@ -554,13 +554,13 @@ export async function mount(options: PalladioMountOptions): Promise<void> {
 
 export function mountDirect(
   Target: React.ComponentType<Record<string, unknown>>,
-  options: Omit<PalladioMountOptions, "exportName"> & { resolvedName?: string },
+  options: Omit<MurasakiMountOptions, "exportName"> & { resolvedName?: string },
 ): void {
   ensureAgentInitialized();
   const rootEl = document.getElementById("root");
   if (!rootEl) return;
   const root = createRoot(rootEl);
-  const mode: PalladioRenderMode =
+  const mode: MurasakiRenderMode =
     options.mode ?? (window.parent === window ? "standalone" : "canvas");
   const initialProps = readUrlProps(options.props);
 

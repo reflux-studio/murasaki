@@ -68,7 +68,7 @@ function createWindow(): BrowserWindow {
     minWidth: 1120,
     minHeight: 720,
     backgroundColor: "#F7F7F6",
-    title: "Palladio",
+    title: "Murasaki",
     ...(hasIcon ? { icon: iconPath } : {}),
     ...(isMac
       ? {

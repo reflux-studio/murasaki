@@ -200,7 +200,7 @@ export function Button({
 
   return (
     <UiButton
-      data-palladio-component="button"
+      data-murasaki-component="button"
       data-variant={variant}
       data-size={size}
       data-icon-position={iconPosition}
@@ -256,7 +256,7 @@ export async function writeStarterDesignSystem(
   const emptyDdrs: { ddrs: Ddr[] } = { ddrs: [] };
 
   await Promise.all([
-    writeJsonAtomic(path.join(sandboxDir, "palladio.ds.json"), manifest),
+    writeJsonAtomic(path.join(sandboxDir, "murasaki.ds.json"), manifest),
     writeJsonAtomic(path.join(sandboxDir, "foundation", "foundation.json"), foundation),
     writeFileAtomic(path.join(sandboxDir, "foundation", "principles.md"), principlesMd),
     writeJsonAtomic(path.join(sandboxDir, "tokens", "tokens.dtcg.json"), tokens),

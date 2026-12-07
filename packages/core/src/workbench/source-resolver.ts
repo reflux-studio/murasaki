@@ -147,8 +147,8 @@ export function normalizeSourcePath(source: string, projectRoot: string): string
     clean = clean.slice("/@fs".length);
   }
   clean = clean
-    .replace(/^\/s\/[^/]+\/__palladio\/module\//, "/")
-    .replace(/^\/__palladio\/module\//, "/");
+    .replace(/^\/s\/[^/]+\/__murasaki\/module\//, "/")
+    .replace(/^\/__murasaki\/module\//, "/");
 
   const normalizedRoot = path.resolve(projectRoot).replace(/\\/g, "/");
   if (clean.startsWith(normalizedRoot)) {
@@ -285,7 +285,7 @@ export async function resolveElementToWorkspaceSource(
 
     // Fallback: label out-of-tree read-only DS store frames clearly
     if (firstFrame) {
-      const dsMatch = /\/__palladio\/ds\/([^/]+)\/(.+)$/.exec(stripQueryAndHash(firstFrame.url));
+      const dsMatch = /\/__murasaki\/ds\/([^/]+)\/(.+)$/.exec(stripQueryAndHash(firstFrame.url));
       if (dsMatch?.[1] && dsMatch[2]) {
         anchor.sourceFile = `@ds/${decodeURIComponent(dsMatch[1])}/${dsMatch[2]}`;
         anchor.sourceLine = firstFrame.line;
@@ -313,7 +313,7 @@ export async function resolveElementToWorkspaceSource(
       }
     }
 
-    const manifestPath = path.join(projectRoot, "palladio.project.json");
+    const manifestPath = path.join(projectRoot, "murasaki.project.json");
     if (existsSync(manifestPath)) {
       try {
         const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as {
@@ -343,8 +343,8 @@ export async function resolveElementToWorkspaceSource(
 export function createInspectorOverlayScript(options: { selectionEnabled?: boolean } = {}): string {
   const initialSelection = options.selectionEnabled ? "true" : "false";
   return `(() => {
-  if (window.__palladioInspector) {
-    window.__palladioInspector.setSelectionMode(${initialSelection});
+  if (window.__murasakiInspector) {
+    window.__murasakiInspector.setSelectionMode(${initialSelection});
     return true;
   }
 
@@ -355,7 +355,7 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
   const pendingSelections = [];
 
   const hoverBox = document.createElement("div");
-  hoverBox.setAttribute("data-palladio-overlay", "hover");
+  hoverBox.setAttribute("data-murasaki-overlay", "hover");
   Object.assign(hoverBox.style, {
     position: "fixed",
     pointerEvents: "none",
@@ -368,7 +368,7 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
   });
 
   const hoverLabel = document.createElement("div");
-  hoverLabel.setAttribute("data-palladio-overlay", "hover-label");
+  hoverLabel.setAttribute("data-murasaki-overlay", "hover-label");
   Object.assign(hoverLabel.style, {
     position: "fixed",
     pointerEvents: "none",
@@ -386,7 +386,7 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
   });
 
   const regionBox = document.createElement("div");
-  regionBox.setAttribute("data-palladio-overlay", "comment-region");
+  regionBox.setAttribute("data-murasaki-overlay", "comment-region");
   Object.assign(regionBox.style, {
     position: "fixed",
     pointerEvents: "none",
@@ -399,7 +399,7 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
   });
 
   const selectionContainer = document.createElement("div");
-  selectionContainer.setAttribute("data-palladio-overlay", "selection-container");
+  selectionContainer.setAttribute("data-murasaki-overlay", "selection-container");
   Object.assign(selectionContainer.style, {
     position: "fixed",
     inset: "0",
@@ -408,7 +408,7 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
   });
 
   const diffContainer = document.createElement("div");
-  diffContainer.setAttribute("data-palladio-overlay", "diff-container");
+  diffContainer.setAttribute("data-murasaki-overlay", "diff-container");
   Object.assign(diffContainer.style, {
     position: "fixed",
     inset: "0",
@@ -441,8 +441,8 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
       const rect = el.getBoundingClientRect();
       if (rect.width <= 0 && rect.height <= 0) return;
       const box = document.createElement("div");
-      box.setAttribute("data-palladio-overlay", "comment-selected-item");
-      box.setAttribute("data-palladio-selected-selector", commentSelectedSelector);
+      box.setAttribute("data-murasaki-overlay", "comment-selected-item");
+      box.setAttribute("data-murasaki-selected-selector", commentSelectedSelector);
       Object.assign(box.style, {
         position: "fixed",
         left: rect.left + "px",
@@ -492,8 +492,8 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
       const rect = el.getBoundingClientRect();
       if (rect.width <= 0 && rect.height <= 0) continue;
       const box = document.createElement("div");
-      box.setAttribute("data-palladio-overlay", "selected-item");
-      box.setAttribute("data-palladio-selected-selector", selector);
+      box.setAttribute("data-murasaki-overlay", "selected-item");
+      box.setAttribute("data-murasaki-selected-selector", selector);
       Object.assign(box.style, {
         position: "fixed",
         left: rect.left + "px",
@@ -525,12 +525,12 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
     let debugStack;
     let dataSource;
 
-    if (el.getAttribute && el.getAttribute("data-palladio-source")) {
-      dataSource = el.getAttribute("data-palladio-source");
+    if (el.getAttribute && el.getAttribute("data-murasaki-source")) {
+      dataSource = el.getAttribute("data-murasaki-source");
     }
 
-    const compEl = el.closest ? el.closest("[data-palladio-component]") : null;
-    const productComponentId = compEl?.getAttribute("data-palladio-component") || undefined;
+    const compEl = el.closest ? el.closest("[data-murasaki-component]") : null;
+    const productComponentId = compEl?.getAttribute("data-murasaki-component") || undefined;
 
     while (fiber) {
       if (!debugStack && fiber._debugStack && typeof fiber._debugStack.stack === "string") {
@@ -572,19 +572,19 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
       const idSel = "#" + CSS.escape(el.id);
       if (isUniqueSelector(idSel, el)) return idSel;
     }
-    const comp = el.getAttribute("data-palladio-component");
+    const comp = el.getAttribute("data-murasaki-component");
     if (comp) {
       const variant = el.getAttribute("data-variant");
       if (variant) {
-        const variantSel = '[data-palladio-component="' + comp + '"][data-variant="' + variant + '"]';
+        const variantSel = '[data-murasaki-component="' + comp + '"][data-variant="' + variant + '"]';
         if (isUniqueSelector(variantSel, el)) return variantSel;
       }
-      const compSel = '[data-palladio-component="' + comp + '"]';
+      const compSel = '[data-murasaki-component="' + comp + '"]';
       if (isUniqueSelector(compSel, el)) return compSel;
     }
-    const pageAttr = el.getAttribute("data-palladio-page");
+    const pageAttr = el.getAttribute("data-murasaki-page");
     if (pageAttr) {
-      const pageSel = '[data-palladio-page="' + pageAttr + '"]';
+      const pageSel = '[data-murasaki-page="' + pageAttr + '"]';
       if (isUniqueSelector(pageSel, el)) return pageSel;
     }
 
@@ -600,9 +600,9 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
         }
       }
       let part = cur.tagName.toLowerCase();
-      const curComp = cur.getAttribute("data-palladio-component");
+      const curComp = cur.getAttribute("data-murasaki-component");
       if (curComp) {
-        part += '[data-palladio-component="' + curComp + '"]';
+        part += '[data-murasaki-component="' + curComp + '"]';
       }
       const parent = cur.parentElement;
       if (parent) {
@@ -715,7 +715,7 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
   }
 
   function isOverlayEl(el) {
-    return el && el.closest && !!el.closest("[data-palladio-overlay]");
+    return el && el.closest && !!el.closest("[data-murasaki-overlay]");
   }
 
   let commentDrag = null;
@@ -833,7 +833,7 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
           height: Math.round(hPx),
         },
       };
-      window.dispatchEvent(new CustomEvent("palladio:comment-region", { detail: regionPayload }));
+      window.dispatchEvent(new CustomEvent("murasaki:comment-region", { detail: regionPayload }));
     }
   }, true);
 
@@ -854,7 +854,7 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
       hoverBox.style.display = "none";
       hoverLabel.style.display = "none";
       renderSelectedOutlines();
-      window.dispatchEvent(new CustomEvent("palladio:comment-element", { detail: commentPayload }));
+      window.dispatchEvent(new CustomEvent("murasaki:comment-element", { detail: commentPayload }));
       return;
     }
 
@@ -862,10 +862,10 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
       ...inspectDomElement(target),
       append: Boolean(event.shiftKey || event.metaKey || event.ctrlKey),
     };
-    window.__palladioLastSelection = payload;
+    window.__murasakiLastSelection = payload;
     pendingSelections.push(payload);
-    window.dispatchEvent(new CustomEvent("palladio:select", { detail: payload }));
-    console.debug("__PALLADIO_SELECT__:" + JSON.stringify(payload));
+    window.dispatchEvent(new CustomEvent("murasaki:select", { detail: payload }));
+    console.debug("__MURASAKI_SELECT__:" + JSON.stringify(payload));
   }, true);
 
   let outlineSyncRaf = false;
@@ -880,7 +880,7 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
   window.addEventListener("scroll", scheduleOutlineSync, { passive: true });
   window.addEventListener("resize", scheduleOutlineSync, { passive: true });
 
-  window.__palladioInspector = {
+  window.__murasakiInspector = {
     isSelectionMode() {
       return interactionMode !== "off";
     },
@@ -989,9 +989,9 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
         if (!el) continue;
         const rect = el.getBoundingClientRect();
         const box = document.createElement("div");
-        box.setAttribute("data-palladio-overlay", "diff-item");
-        box.setAttribute("data-palladio-diff-kind", item.kind);
-        box.setAttribute("data-palladio-diff-selector", item.selector);
+        box.setAttribute("data-murasaki-overlay", "diff-item");
+        box.setAttribute("data-murasaki-diff-kind", item.kind);
+        box.setAttribute("data-murasaki-diff-selector", item.selector);
         Object.assign(box.style, {
           position: "fixed",
           left: rect.left + "px",
@@ -1015,21 +1015,21 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
 }
 
 /**
- * Runtime script served by Vite's /@palladio-bridge.js middleware plugin for embedded
+ * Runtime script served by Vite's /@murasaki-bridge.js middleware plugin for embedded
  * <iframe> previews. Attaches inspector overlays plus typed postMessage host <-> preview RPC.
  */
 export function createPreviewBridgeScript(): string {
   return `${createInspectorOverlayScript({ selectionEnabled: false })}
 (() => {
-  if (window.__palladioBridgeInstalled) {
+  if (window.__murasakiBridgeInstalled) {
     return;
   }
-  window.__palladioBridgeInstalled = true;
+  window.__murasakiBridgeInstalled = true;
 
   const postToHost = (payload) => {
     try {
       if (window.parent && window.parent !== window) {
-        window.parent.postMessage({ source: "palladio-preview", ...payload }, "*");
+        window.parent.postMessage({ source: "murasaki-preview", ...payload }, "*");
       }
     } catch {
       // Ignore detached parent frame errors
@@ -1068,15 +1068,15 @@ export function createPreviewBridgeScript(): string {
     });
   });
 
-  window.addEventListener("palladio:select", (event) => {
+  window.addEventListener("murasaki:select", (event) => {
     postToHost({ type: "select", payload: event.detail });
   });
 
-  window.addEventListener("palladio:comment-element", (event) => {
+  window.addEventListener("murasaki:comment-element", (event) => {
     postToHost({ type: "comment-element", payload: event.detail });
   });
 
-  window.addEventListener("palladio:comment-region", (event) => {
+  window.addEventListener("murasaki:comment-region", (event) => {
     postToHost({ type: "comment-region", payload: event.detail });
   });
 
@@ -1139,7 +1139,7 @@ export function createPreviewBridgeScript(): string {
   window.addEventListener(
     "keydown",
     (event) => {
-      if (!window.__palladioInspector?.isSelectionMode?.()) return;
+      if (!window.__murasakiInspector?.isSelectionMode?.()) return;
       if (!shouldForwardHostKey(event)) return;
       event.preventDefault();
       event.stopPropagation();
@@ -1161,7 +1161,7 @@ export function createPreviewBridgeScript(): string {
   window.addEventListener(
     "keyup",
     (event) => {
-      if (!window.__palladioInspector?.isSelectionMode?.()) return;
+      if (!window.__murasakiInspector?.isSelectionMode?.()) return;
       if (event.code !== "Space") return;
       event.preventDefault();
       event.stopPropagation();
@@ -1183,7 +1183,7 @@ export function createPreviewBridgeScript(): string {
   window.addEventListener(
     "wheel",
     (event) => {
-      if (!window.__palladioInspector?.isSelectionMode?.()) return;
+      if (!window.__murasakiInspector?.isSelectionMode?.()) return;
       event.preventDefault();
       postToHost({
         type: "host-wheel",
@@ -1217,8 +1217,8 @@ export function createPreviewBridgeScript(): string {
   window.addEventListener("message", (event) => {
     if (event.source !== window.parent) return;
     const msg = event.data;
-    if (!msg || typeof msg !== "object" || msg.source !== "palladio-host") return;
-    const inspector = window.__palladioInspector;
+    if (!msg || typeof msg !== "object" || msg.source !== "murasaki-host") return;
+    const inspector = window.__murasakiInspector;
     switch (msg.type) {
       case "set-interaction-mode":
         inspector?.setInteractionMode?.(msg.mode);
@@ -1249,7 +1249,7 @@ export function createPreviewBridgeScript(): string {
         window.scrollTo(0, Number(msg.scrollY) || 0);
         break;
       case "agent-snapshot": {
-        const agent = window.__PALLADIO_AGENT__;
+        const agent = window.__MURASAKI_AGENT__;
         try {
           const items = agent && typeof agent.snapshot === "function" ? agent.snapshot() : [];
           postToHost({
@@ -1270,13 +1270,13 @@ export function createPreviewBridgeScript(): string {
         break;
       }
       case "agent-act": {
-        const agent = window.__PALLADIO_AGENT__;
+        const agent = window.__MURASAKI_AGENT__;
         if (!agent || typeof agent.act !== "function") {
           postToHost({
             type: "agent-act-result",
             requestId: msg.requestId,
             ok: false,
-            error: "window.__PALLADIO_AGENT__ is not available in this frame.",
+            error: "window.__MURASAKI_AGENT__ is not available in this frame.",
           });
           break;
         }

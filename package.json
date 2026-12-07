@@ -1,5 +1,5 @@
 {
-  "name": "palladio",
+  "name": "murasaki",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.22.0",
@@ -9,7 +9,7 @@
     "test": "vitest run",
     "lint": "biome check packages apps vitest.config.ts",
     "check": "pnpm build && pnpm typecheck && pnpm lint && pnpm test",
-    "dist": "pnpm --filter @palladio/core build && pnpm --filter @palladio/skills build && pnpm --filter @palladio/mcp build && pnpm --filter @palladio/workbench dist"
+    "dist": "pnpm --filter @murasaki/core build && pnpm --filter @murasaki/skills build && pnpm --filter @murasaki/mcp build && pnpm --filter @murasaki/workbench dist"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.8",

@@ -5,7 +5,7 @@ import { zhCN } from "./zh-CN.js";
 export type { TranslationKey };
 export type TranslationParams = Record<string, string | number>;
 
-export const LOCALE_STORAGE_KEY = "palladio.locale";
+export const LOCALE_STORAGE_KEY = "murasaki.locale";
 
 const DICTIONARIES: Record<LocalePreference, Record<TranslationKey, string>> = {
   "zh-CN": zhCN,

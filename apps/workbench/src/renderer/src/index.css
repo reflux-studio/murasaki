@@ -49,15 +49,15 @@
   --radius: 0.5rem;
   --ease-studio: cubic-bezier(0.22, 1, 0.36, 1);
 
-  /* Graphite Studio neutrals + Architectural Terracotta accent */
+  /* Neutral Graphite Studio palette */
   --background: #f7f7f6;
   --foreground: #171717;
   --card: #ffffff;
   --card-foreground: #171717;
   --popover: #ffffff;
   --popover-foreground: #171717;
-  --primary: #b8502e;
-  --primary-foreground: #ffffff;
+  --primary: #18181b;
+  --primary-foreground: #fafafa;
   --secondary: #f1f1ef;
   --secondary-foreground: #262626;
   --muted: #f1f1ef;
@@ -68,16 +68,16 @@
   --destructive-foreground: #ffffff;
   --border: rgba(23, 23, 23, 0.09);
   --input: rgba(23, 23, 23, 0.12);
-  --ring: #b8502e;
+  --ring: #27272a;
 
   --sidebar: #fbfbfa;
   --sidebar-foreground: #171717;
-  --sidebar-primary: #b8502e;
-  --sidebar-primary-foreground: #ffffff;
+  --sidebar-primary: #18181b;
+  --sidebar-primary-foreground: #fafafa;
   --sidebar-accent: #efeeec;
   --sidebar-accent-foreground: #171717;
   --sidebar-border: rgba(23, 23, 23, 0.08);
-  --sidebar-ring: #b8502e;
+  --sidebar-ring: #27272a;
 
   /* Studio canvas & semantic highlights */
   --canvas-bg: #f4f4f2;
@@ -98,8 +98,8 @@
   --card-foreground: #ededed;
   --popover: #19191b;
   --popover-foreground: #ededed;
-  --primary: #d46642;
-  --primary-foreground: #ffffff;
+  --primary: #f4f4f5;
+  --primary-foreground: #111113;
   --secondary: #1e1e21;
   --secondary-foreground: #e4e4e7;
   --muted: #1c1c1f;
@@ -110,16 +110,16 @@
   --destructive-foreground: #ffffff;
   --border: rgba(255, 255, 255, 0.09);
   --input: rgba(255, 255, 255, 0.12);
-  --ring: #d46642;
+  --ring: #a1a1aa;
 
   --sidebar: #131315;
   --sidebar-foreground: #ededed;
-  --sidebar-primary: #d46642;
-  --sidebar-primary-foreground: #ffffff;
+  --sidebar-primary: #f4f4f5;
+  --sidebar-primary-foreground: #111113;
   --sidebar-accent: #222225;
   --sidebar-accent-foreground: #ededed;
   --sidebar-border: rgba(255, 255, 255, 0.08);
-  --sidebar-ring: #d46642;
+  --sidebar-ring: #a1a1aa;
 
   --canvas-bg: #0c0c0d;
   --canvas-dot: rgba(255, 255, 255, 0.09);

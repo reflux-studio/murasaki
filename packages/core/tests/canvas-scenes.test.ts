@@ -25,8 +25,8 @@ describe("CanvasService and Native ESM RenderTarget Runtime (ADR-0005)", () => {
     }
   });
 
-  it("discovers workspace modules, loads/saves file+props palladio.canvas.json & palladio.flows.json, synthesizes fallback, and serves Native ESM render HTML with zero node_modules", async () => {
-    homeDir = await mkdtemp(path.join(os.tmpdir(), "palladio-canvas-esm-"));
+  it("discovers workspace modules, loads/saves file+props murasaki.canvas.json & murasaki.flows.json, synthesizes fallback, and serves Native ESM render HTML with zero node_modules", async () => {
+    homeDir = await mkdtemp(path.join(os.tmpdir(), "murasaki-canvas-esm-"));
     const dsService = new DesignSystemService({ homeDir });
     const projectService = new ProjectService({ homeDir, designSystemService: dsService });
     const draftService = new DraftService({ homeDir, projectService });
@@ -78,8 +78,8 @@ describe("CanvasService and Native ESM RenderTarget Runtime (ADR-0005)", () => {
     const saved = await canvasService.save({ projectId: proj.id, canvas: updatedCanvas });
     expect(saved.canvas.notes["custom-note"]?.text).toContain("DDR-001");
 
-    // Fallback synthesis when palladio.canvas.json is absent
-    await unlink(path.join(proj.sandboxPath, "palladio.canvas.json"));
+    // Fallback synthesis when murasaki.canvas.json is absent
+    await unlink(path.join(proj.sandboxPath, "murasaki.canvas.json"));
     const synthesized = await canvasService.load({ projectId: proj.id });
     expect(synthesized.persisted).toBe(false);
     expect(Object.keys(synthesized.canvas.frames).length).toBe(2);
@@ -87,31 +87,31 @@ describe("CanvasService and Native ESM RenderTarget Runtime (ADR-0005)", () => {
     // Zero node_modules: Native ESM single-file transform + importmap + mount()
     const server = await previewManager.start({ projectId: proj.id });
     const renderRes = await fetch(
-      `${server.url}/__palladio/render?file=src/pages/HomePage.tsx&export=HomePage&mode=canvas`,
+      `${server.url}/__murasaki/render?file=src/pages/HomePage.tsx&export=HomePage&mode=canvas`,
     );
     expect(renderRes.status).toBe(200);
     const renderHtml = await renderRes.text();
     expect(renderHtml).toContain('type="importmap"');
-    expect(renderHtml).toContain("@palladio/runtime");
-    expect(renderHtml).toContain("/__palladio/styles.css");
+    expect(renderHtml).toContain("@murasaki/runtime");
+    expect(renderHtml).toContain("/__murasaki/styles.css");
 
-    const modRes = await fetch(`${server.url}/__palladio/module/src/pages/HomePage.tsx`);
+    const modRes = await fetch(`${server.url}/__murasaki/module/src/pages/HomePage.tsx`);
     expect(modRes.status).toBe(200);
     const modJs = await modRes.text();
     expect(modJs).toContain("react/jsx-runtime");
 
     const rtRes = await fetch(
-      `${new URL(server.url).origin}/__palladio/runtime/palladio-runtime.js`,
+      `${new URL(server.url).origin}/__murasaki/runtime/murasaki-runtime.js`,
     );
     expect(rtRes.status).toBe(200);
 
     // Standalone Design System preview server renders code/react/Button.tsx directly
     const dsServer = await previewManager.startDesignSystem({ designSystemId: "acme-ds" });
     const dsRenderRes = await fetch(
-      `${dsServer.url}/__palladio/render?file=code/react/Button.tsx&export=Button&mode=component`,
+      `${dsServer.url}/__murasaki/render?file=code/react/Button.tsx&export=Button&mode=component`,
     );
     expect(dsRenderRes.status).toBe(200);
-    const dsCssRes = await fetch(`${dsServer.url}/__palladio/styles.css`);
+    const dsCssRes = await fetch(`${dsServer.url}/__murasaki/styles.css`);
     expect(dsCssRes.status).toBe(200);
     expect(await dsCssRes.text()).toContain("--semantic-accent-primary");
   }, 30_000);

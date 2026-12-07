@@ -23,7 +23,7 @@ jobs:
         shell: bash
         run: |
           if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1; then
-            pnpm --filter @palladio/core exec playwright-core install chromium
+            pnpm --filter @murasaki/core exec playwright-core install chromium
           fi
       - run: pnpm exec vitest run --maxWorkers=2
 
@@ -44,9 +44,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build workspace packages
         run: |
-          pnpm --filter @palladio/core build
-          pnpm --filter @palladio/skills build
-          pnpm --filter @palladio/mcp build
+          pnpm --filter @murasaki/core build
+          pnpm --filter @murasaki/skills build
+          pnpm --filter @murasaki/mcp build
       - name: Resolve version
         shell: bash
         working-directory: apps/workbench
@@ -122,10 +122,10 @@ jobs:
         if: runner.os == 'macOS' && env.SIGN_IDENTITY != '-'
         shell: bash
         working-directory: apps/workbench
-        run: codesign -dvvv dist/mac-arm64/Palladio.app 2>&1 | grep -F "Authority=$SIGN_IDENTITY"
+        run: codesign -dvvv dist/mac-arm64/Murasaki.app 2>&1 | grep -F "Authority=$SIGN_IDENTITY"
       - uses: actions/upload-artifact@v4
         with:
-          name: palladio-${{ runner.os }}
+          name: murasaki-${{ runner.os }}
           path: |
             apps/workbench/dist/*.dmg
             apps/workbench/dist/*.zip

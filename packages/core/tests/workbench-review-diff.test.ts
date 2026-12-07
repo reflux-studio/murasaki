@@ -25,7 +25,7 @@ const tempHomes: string[] = [];
 const managersToCleanup: PreviewRuntimeManager[] = [];
 
 async function createTempHome(): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "palladio-wb-review-"));
+  const dir = await mkdtemp(path.join(os.tmpdir(), "murasaki-wb-review-"));
   tempHomes.push(dir);
   return dir;
 }
@@ -83,7 +83,7 @@ describe("Seam 2: Side-by-Side V1/V2 Concurrent Worktrees, DOM Diff Highlight, E
       v2HomePage,
       basePage.replace(
         "{titleOverride ? titleOverride : mockData.pageTitle}",
-        '<span style={{ color: "#0f766e" }}>V2 Updated Operations Console</span><div data-palladio-added="banner">Live V2 Banner</div>',
+        '<span style={{ color: "#0f766e" }}>V2 Updated Operations Console</span><div data-murasaki-added="banner">Live V2 Banner</div>',
       ),
     );
 
@@ -165,16 +165,16 @@ describe("Seam 2: Side-by-Side V1/V2 Concurrent Worktrees, DOM Diff Highlight, E
         pageV1.evaluate<DomNodeSnapshot[]>(() =>
           (
             window as unknown as {
-              __palladioInspector: { collectDomSnapshot: () => DomNodeSnapshot[] };
+              __murasakiInspector: { collectDomSnapshot: () => DomNodeSnapshot[] };
             }
-          ).__palladioInspector.collectDomSnapshot(),
+          ).__murasakiInspector.collectDomSnapshot(),
         ),
         pageV2.evaluate<DomNodeSnapshot[]>(() =>
           (
             window as unknown as {
-              __palladioInspector: { collectDomSnapshot: () => DomNodeSnapshot[] };
+              __murasakiInspector: { collectDomSnapshot: () => DomNodeSnapshot[] };
             }
-          ).__palladioInspector.collectDomSnapshot(),
+          ).__murasakiInspector.collectDomSnapshot(),
         ),
       ]);
 
@@ -185,7 +185,7 @@ describe("Seam 2: Side-by-Side V1/V2 Concurrent Worktrees, DOM Diff Highlight, E
         (payload) =>
           (
             window as unknown as {
-              __palladioInspector: {
+              __murasakiInspector: {
                 highlightDiff: (d: {
                   added: string[];
                   modified: string[];
@@ -193,7 +193,7 @@ describe("Seam 2: Side-by-Side V1/V2 Concurrent Worktrees, DOM Diff Highlight, E
                 }) => number;
               };
             }
-          ).__palladioInspector.highlightDiff(payload),
+          ).__murasakiInspector.highlightDiff(payload),
         { added: domDiff.added, modified: domDiff.modified, removed: [] },
       );
       expect(v2HighlightsCount).toBeGreaterThan(0);

@@ -17,7 +17,7 @@ async function runGit(cwd: string, args: string[]): Promise<string> {
 const tempHomes: string[] = [];
 
 async function createTempHome(): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "palladio-core-tx-"));
+  const dir = await mkdtemp(path.join(os.tmpdir(), "murasaki-core-tx-"));
   tempHomes.push(dir);
   return dir;
 }
@@ -40,7 +40,7 @@ describe("Seam 1: DesignSystemService atomic transaction rollback (real fs + rea
       name: "Transactional DS",
     });
 
-    const manifestPath = path.join(summary.sandboxPath, "palladio.ds.json");
+    const manifestPath = path.join(summary.sandboxPath, "murasaki.ds.json");
     const preReleaseSha = await runGit(summary.sandboxPath, ["rev-parse", "HEAD"]);
     const originalManifest = await readFile(manifestPath, "utf8");
 

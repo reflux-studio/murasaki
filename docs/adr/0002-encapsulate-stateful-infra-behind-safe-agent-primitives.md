@@ -2,7 +2,7 @@
 
 Status: accepted
 
-所有强状态副作用与事务一致性操作（Git 暂存、提交、Worktree 建删、合并与 Tag 发布、SemVer 升版、`Sandbox` 初始化与销毁、Dev Server 进程与动态端口管理、注册表落盘与异常回滚）全部由 Palladio Core 以确定性代码原子托管，**严禁暴露原始 Git 或底层状态命令给 AI Agent**。Agent 仅可通过统一 MCP/CLI 调用四类受限高语义安全原语：资产与画布查询、隔离 `Draft` 内受限编辑、触发 `Baseline Audit`、提交 `Proposed` 治理提案。
+所有强状态副作用与事务一致性操作（Git 暂存、提交、Worktree 建删、合并与 Tag 发布、SemVer 升版、`Sandbox` 初始化与销毁、Dev Server 进程与动态端口管理、注册表落盘与异常回滚）全部由 Murasaki Core 以确定性代码原子托管，**严禁暴露原始 Git 或底层状态命令给 AI Agent**。Agent 仅可通过统一 MCP/CLI 调用四类受限高语义安全原语：资产与画布查询、隔离 `Draft` 内受限编辑、触发 `Baseline Audit`、提交 `Proposed` 治理提案。
 
 ## Considered Options
 

@@ -1,17 +1,17 @@
 ---
 
 name: ds-extract
-description: "Extract W3C DTCG Tokens, global style overrides, pure-UI Visual Twins, Patterns, and Exemplar pages from an existing Production Repo into a Palladio DesignSystem Sandbox."
+description: "Extract W3C DTCG Tokens, global style overrides, pure-UI Visual Twins, Patterns, and Exemplar pages from an existing Production Repo into a Murasaki DesignSystem Sandbox."
 ---
 
 # ds-extract: Production Repo Cold-Start Extraction
 
-Use this skill when onboarding an existing product ("10+ pages already exist in production") into a governed Palladio `DesignSystem` and pure-UI `Project` `Sandbox`.
+Use this skill when onboarding an existing product ("10+ pages already exist in production") into a governed Murasaki `DesignSystem` and pure-UI `Project` `Sandbox`.
 
 ## Core Contract
 
-- **Decoupled runtime**: Never import backend APIs, auth guards, routers, or global business stores into the Palladio `Project` `Sandbox`. Strip all business side-effects and emit pure-UI `Visual Twin` components driven solely by deterministic mock props.
-- **Safe primitives only**: Use native file tools (`Read`, `Write`, `Edit`, `Glob`) to read the `Production Repo` and author pure-UI files strictly inside the authorized Draft/Sandbox worktree. Never invoke raw `git` commands or write directly to `.palladio/` ledgers; use `palladio_inspect`, `palladio_run_audit`, `preview_console`, `preview_screenshot`, and `palladio_propose_governance`.
+- **Decoupled runtime**: Never import backend APIs, auth guards, routers, or global business stores into the Murasaki `Project` `Sandbox`. Strip all business side-effects and emit pure-UI `Visual Twin` components driven solely by deterministic mock props.
+- **Safe primitives only**: Use native file tools (`Read`, `Write`, `Edit`, `Glob`) to read the `Production Repo` and author pure-UI files strictly inside the authorized Draft/Sandbox worktree. Never invoke raw `git` commands or write directly to `.murasaki/` ledgers; use `murasaki_inspect`, `murasaki_run_audit`, `preview_console`, `preview_screenshot`, and `murasaki_propose_governance`.
 
 ## Workflow
 

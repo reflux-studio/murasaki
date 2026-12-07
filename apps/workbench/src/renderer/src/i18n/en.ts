@@ -347,7 +347,7 @@ export const en = {
   "ds.previousValue": "Upstream: {{value}}",
   "ds.noBoundDsTitle": "No Design System bound yet",
   "ds.noBoundDsDesc":
-    "Reference external Design Systems in palladio.project.json or ask the Agent to create local components under design-system/.",
+    "Reference external Design Systems in murasaki.project.json or ask the Agent to create local components under design-system/.",
   "ds.noDsTitle": "No Design System selected",
   "ds.noDsDesc": "Choose or initialize a DesignSystem from the top switcher or Studio Home.",
   "ds.livingSystemGroup": "Living system",
@@ -481,7 +481,7 @@ export const en = {
   "acp.draftEmptyDesc":
     "Click or Shift+Click elements on the canvas to attach source context, or describe the next page, state, or design refinement.",
   "acp.starter1":
-    "Add validation-error and success Drawer frames via props in src/pages/ and palladio.canvas.json",
+    "Add validation-error and success Drawer frames via props in src/pages/ and murasaki.canvas.json",
   "acp.starter2": "Audit this Draft against our DesignSystem tokens, components, and active DDRs",
   "acp.starter3":
     "Refine the selected element's spacing and hierarchy while keeping all token bindings intact",

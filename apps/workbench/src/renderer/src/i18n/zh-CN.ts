@@ -334,7 +334,7 @@ export const zhCN: Record<TranslationKey, string> = {
   "ds.previousValue": "上游原值：{{value}}",
   "ds.noBoundDsTitle": "暂未绑定设计体系",
   "ds.noBoundDsDesc":
-    "可在 palladio.project.json 中引用外部设计体系，或让 Agent 在 design-system/ 下创建本项目专属设计体系。",
+    "可在 murasaki.project.json 中引用外部设计体系，或让 Agent 在 design-system/ 下创建本项目专属设计体系。",
   "ds.noDsTitle": "未选择设计体系",
   "ds.noDsDesc": "请从顶部切换器或工作室首页选择或初始化一个设计体系。",
   "ds.livingSystemGroup": "活体系统",
@@ -467,7 +467,7 @@ export const zhCN: Record<TranslationKey, string> = {
   "acp.draftEmptyDesc":
     "点击或 Shift+点击画布上的元素附带源码上下文，或直接描述你要构建的页面、状态与交互优化。",
   "acp.starter1":
-    "在 src/pages/ 和 palladio.canvas.json 中通过 props 添加带有校验错误态与提交成功态的 Drawer 编辑画板",
+    "在 src/pages/ 和 murasaki.canvas.json 中通过 props 添加带有校验错误态与提交成功态的 Drawer 编辑画板",
   "acp.starter2": "对照设计体系的 Tokens、组件契约与生效中的 DDR 审计当前草案",
   "acp.starter3": "优化选中元素的间距与视觉层级，同时保持全部 Token 绑定完整",
   "acp.permissionRequired": "需要权限确认",

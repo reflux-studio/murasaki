@@ -118,8 +118,8 @@ export {
   InvalidDraftIdError,
   InvalidProjectIdError,
   InvalidVersionError,
+  MurasakiError,
   NothingToReleaseError,
-  PalladioError,
   ProjectAlreadyExistsError,
   ProjectNotFoundError,
   RuntimeServerError,
@@ -149,7 +149,7 @@ export {
   persistAttachmentImage,
 } from "./infra/image-utils.js";
 export {
-  PalladioStateDb,
+  MurasakiStateDb,
   type PersistedAgentThread,
   type PersistedChatMessage,
   type PersistedCommentMessageRow,
@@ -169,7 +169,7 @@ export {
   type ProjectUpgradePreview,
   type ProjectUpgradeResult,
 } from "./project/service.js";
-export { resolvePalladioHome, type TrashFilter } from "./registry/home-store.js";
+export { resolveMurasakiHome, type TrashFilter } from "./registry/home-store.js";
 export {
   LivePreviewDiagnostics,
   type LivePreviewDiagnosticsOptions,
@@ -189,11 +189,11 @@ export {
   type StartPreviewServerInput,
 } from "./runtime/preview-server.js";
 export {
-  ensurePalladioEsmRuntime,
-  getPalladioCorePackageDir,
-  getPalladioRuntimeExternals,
+  ensureMurasakiEsmRuntime,
+  getMurasakiCorePackageDir,
+  getMurasakiRuntimeExternals,
   getUiSdkReactSubpaths,
-  type PalladioEsmRuntimeBundle,
+  type MurasakiEsmRuntimeBundle,
 } from "./runtime/runtime-bundle.js";
 export {
   exportStaticHtmlBundle,

@@ -17,7 +17,7 @@ import {
 } from "../schemas/project.js";
 
 const MODULE_FILE_RE = /\.(?:tsx|jsx)$/;
-const IGNORED_DIRS = new Set(["node_modules", "dist", ".git", ".vite", ".palladio"]);
+const IGNORED_DIRS = new Set(["node_modules", "dist", ".git", ".vite", ".murasaki"]);
 
 export interface CanvasServiceOptions {
   homeDir?: string;
@@ -202,7 +202,7 @@ export class CanvasService {
 
   async load(input: { projectId: string; draftId?: string }): Promise<LoadedCanvasResult> {
     const { dir } = await this.draftService.resolveTargetDir(input.projectId, input.draftId);
-    const filePath = path.join(dir, "palladio.canvas.json");
+    const filePath = path.join(dir, "murasaki.canvas.json");
     const discoveredModules = await this.listModules(input);
 
     if (existsSync(filePath)) {
@@ -230,7 +230,7 @@ export class CanvasService {
     canvas: CanvasDocument;
   }): Promise<LoadedCanvasResult> {
     const { dir } = await this.draftService.resolveTargetDir(input.projectId, input.draftId);
-    const filePath = path.join(dir, "palladio.canvas.json");
+    const filePath = path.join(dir, "murasaki.canvas.json");
     const validated = CanvasDocumentSchema.parse(input.canvas);
     await writeJsonAtomic(filePath, validated);
     const discoveredModules = await this.listModules(input);
@@ -247,7 +247,7 @@ export class CanvasService {
     draftId?: string;
   }): Promise<PresentationFlowsDocument> {
     const { dir } = await this.draftService.resolveTargetDir(input.projectId, input.draftId);
-    const filePath = path.join(dir, "palladio.flows.json");
+    const filePath = path.join(dir, "murasaki.flows.json");
     if (!existsSync(filePath)) {
       return { schemaVersion: "1", flows: [] };
     }
@@ -261,7 +261,7 @@ export class CanvasService {
     document: PresentationFlowsDocument;
   }): Promise<PresentationFlowsDocument> {
     const { dir } = await this.draftService.resolveTargetDir(input.projectId, input.draftId);
-    const filePath = path.join(dir, "palladio.flows.json");
+    const filePath = path.join(dir, "murasaki.flows.json");
     const validated = PresentationFlowsDocumentSchema.parse(input.document);
     await writeJsonAtomic(filePath, validated);
     return validated;

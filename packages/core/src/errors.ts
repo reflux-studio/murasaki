@@ -4,7 +4,7 @@ export interface ValidationIssue {
   message: string;
 }
 
-export class PalladioError extends Error {
+export class MurasakiError extends Error {
   readonly code: string;
   readonly details?: unknown;
 
@@ -16,7 +16,7 @@ export class PalladioError extends Error {
   }
 }
 
-export class InvalidDesignSystemIdError extends PalladioError {
+export class InvalidDesignSystemIdError extends MurasakiError {
   constructor(id: string) {
     super(
       "INVALID_DESIGN_SYSTEM_ID",
@@ -26,7 +26,7 @@ export class InvalidDesignSystemIdError extends PalladioError {
   }
 }
 
-export class DesignSystemAlreadyExistsError extends PalladioError {
+export class DesignSystemAlreadyExistsError extends MurasakiError {
   constructor(id: string, options?: { inTrash?: boolean }) {
     super(
       "DESIGN_SYSTEM_EXISTS",
@@ -38,7 +38,7 @@ export class DesignSystemAlreadyExistsError extends PalladioError {
   }
 }
 
-export class DesignSystemNotFoundError extends PalladioError {
+export class DesignSystemNotFoundError extends MurasakiError {
   constructor(id: string) {
     super("DESIGN_SYSTEM_NOT_FOUND", `DesignSystem "${id}" was not found in the local registry.`, {
       id,
@@ -46,7 +46,7 @@ export class DesignSystemNotFoundError extends PalladioError {
   }
 }
 
-export class DesignSystemValidationError extends PalladioError {
+export class DesignSystemValidationError extends MurasakiError {
   readonly issues: ValidationIssue[];
 
   constructor(id: string, issues: ValidationIssue[]) {
@@ -59,13 +59,13 @@ export class DesignSystemValidationError extends PalladioError {
   }
 }
 
-export class InvalidVersionError extends PalladioError {
+export class InvalidVersionError extends MurasakiError {
   constructor(message: string, details?: unknown) {
     super("INVALID_VERSION", message, details);
   }
 }
 
-export class VersionNotFoundError extends PalladioError {
+export class VersionNotFoundError extends MurasakiError {
   constructor(id: string, version: string) {
     super("VERSION_NOT_FOUND", `Version "${version}" was not found for DesignSystem "${id}".`, {
       id,
@@ -74,7 +74,7 @@ export class VersionNotFoundError extends PalladioError {
   }
 }
 
-export class NothingToReleaseError extends PalladioError {
+export class NothingToReleaseError extends MurasakiError {
   constructor(id: string, currentVersion: string) {
     super(
       "NOTHING_TO_RELEASE",
@@ -84,13 +84,13 @@ export class NothingToReleaseError extends PalladioError {
   }
 }
 
-export class GitSandboxError extends PalladioError {
+export class GitSandboxError extends MurasakiError {
   constructor(message: string, details?: unknown) {
     super("GIT_SANDBOX_ERROR", message, details);
   }
 }
 
-export class InvalidProjectIdError extends PalladioError {
+export class InvalidProjectIdError extends MurasakiError {
   constructor(id: string) {
     super(
       "INVALID_PROJECT_ID",
@@ -100,7 +100,7 @@ export class InvalidProjectIdError extends PalladioError {
   }
 }
 
-export class ProjectAlreadyExistsError extends PalladioError {
+export class ProjectAlreadyExistsError extends MurasakiError {
   constructor(id: string, options?: { inTrash?: boolean }) {
     super(
       "PROJECT_EXISTS",
@@ -112,13 +112,13 @@ export class ProjectAlreadyExistsError extends PalladioError {
   }
 }
 
-export class ProjectNotFoundError extends PalladioError {
+export class ProjectNotFoundError extends MurasakiError {
   constructor(id: string) {
     super("PROJECT_NOT_FOUND", `Project "${id}" was not found in the local registry.`, { id });
   }
 }
 
-export class UnreleasedDesignSystemError extends PalladioError {
+export class UnreleasedDesignSystemError extends MurasakiError {
   constructor(designSystemId: string) {
     super(
       "UNRELEASED_DESIGN_SYSTEM",
@@ -128,7 +128,7 @@ export class UnreleasedDesignSystemError extends PalladioError {
   }
 }
 
-export class InvalidDraftIdError extends PalladioError {
+export class InvalidDraftIdError extends MurasakiError {
   constructor(id: string) {
     super(
       "INVALID_DRAFT_ID",
@@ -138,7 +138,7 @@ export class InvalidDraftIdError extends PalladioError {
   }
 }
 
-export class DraftAlreadyExistsError extends PalladioError {
+export class DraftAlreadyExistsError extends MurasakiError {
   constructor(projectId: string, draftId: string) {
     super("DRAFT_EXISTS", `Draft "${draftId}" already exists in Project "${projectId}".`, {
       projectId,
@@ -147,7 +147,7 @@ export class DraftAlreadyExistsError extends PalladioError {
   }
 }
 
-export class DraftNotFoundError extends PalladioError {
+export class DraftNotFoundError extends MurasakiError {
   constructor(projectId: string, draftId: string) {
     super("DRAFT_NOT_FOUND", `Draft "${draftId}" was not found in Project "${projectId}".`, {
       projectId,
@@ -156,7 +156,7 @@ export class DraftNotFoundError extends PalladioError {
   }
 }
 
-export class DraftMergeConflictError extends PalladioError {
+export class DraftMergeConflictError extends MurasakiError {
   constructor(projectId: string, draftId: string, details?: unknown) {
     super(
       "DRAFT_MERGE_CONFLICT",
@@ -166,19 +166,19 @@ export class DraftMergeConflictError extends PalladioError {
   }
 }
 
-export class GovernanceError extends PalladioError {
+export class GovernanceError extends MurasakiError {
   constructor(code: string, message: string, details?: unknown) {
     super(code, message, details);
   }
 }
 
-export class SandboxBoundaryError extends PalladioError {
+export class SandboxBoundaryError extends MurasakiError {
   constructor(message: string, details?: unknown) {
     super("SANDBOX_BOUNDARY_VIOLATION", message, details);
   }
 }
 
-export class RuntimeServerError extends PalladioError {
+export class RuntimeServerError extends MurasakiError {
   constructor(message: string, details?: unknown) {
     super("RUNTIME_SERVER_ERROR", message, details);
   }

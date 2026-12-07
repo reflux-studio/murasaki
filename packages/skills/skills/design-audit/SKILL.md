@@ -17,13 +17,13 @@ Use this skill after designing or editing a page in an active `Draft` to verify 
 ## Workflow
 
 1. **Run `Baseline Audit` First**:
-   - Call `palladio_run_audit` on the active `Draft`.
+   - Call `murasaki_run_audit` on the active `Draft`.
    - Inspect `blockingIssues` (syntax/type errors, hardcoded colors/dimensions, unregistered raw HTML controls) and `dsDelta`. Fix blocking issues before proceeding.
 2. **Check Live Runtime, Interactions & Multi-Viewport Captures**:
    - Call `preview_console` to inspect console errors, uncaught page exceptions, and failed requests.
    - Call `preview_interact` on key interactive controls (buttons, drawers, tabs) and `preview_inspect` / `preview_screenshot` at desktop (`1280x800` / `1440x900`) and narrow (`390x844`) viewports for clipping, overflow, or broken responsiveness.
 3. **Verify Semantic & Cross-Page Continuity**:
-   - Load `design-system` (`components`, `patterns`, `exemplars`, `ddrs`) and `project` via `palladio_inspect`.
+   - Load `design-system` (`components`, `patterns`, `exemplars`, `ddrs`) and `project` via `murasaki_inspect`.
    - Confirm each used `Product Component` respects its `usage.whenToUse` / `avoid` / `instead` rules.
    - Confirm layout shell, header action placement, filter structure, and density match `Exemplar` pages and `Accepted` `DDR`s (ignoring `Superseded` `DDR`s).
 4. **Produce Review Summary**:

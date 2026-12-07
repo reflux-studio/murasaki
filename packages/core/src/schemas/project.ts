@@ -29,7 +29,7 @@ export const ProjectManifestSchema = z.object({
   name: z.string().min(1),
   description: z.string(),
   createdAt: z.string().min(1),
-  runtime: z.literal("palladio-ui-sdk").optional(),
+  runtime: z.literal("murasaki-ui-sdk").optional(),
   /** Ordered list of pinned external DesignSystem packages (npm-style read-only refs, last wins). */
   designSystems: z.array(DesignSystemRefSchema).optional(),
   /** Primary DesignSystem reference (mirrors `designSystems[0]` for single-DS compatibility). */

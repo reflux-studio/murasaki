@@ -23,6 +23,6 @@ jobs:
         shell: bash
         run: |
           if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1; then
-            pnpm --filter @palladio/core exec playwright-core install chromium
+            pnpm --filter @murasaki/core exec playwright-core install chromium
           fi
       - run: pnpm exec vitest run --maxWorkers=2

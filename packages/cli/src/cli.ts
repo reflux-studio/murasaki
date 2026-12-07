@@ -9,13 +9,13 @@ import {
   GovernanceProposalKindSchema,
   GovernanceProposalScopeSchema,
   GovernanceService,
-  PalladioError,
+  MurasakiError,
   PreviewRuntimeManager,
   ProjectService,
   type ReleaseBump,
   type TokenExportFormat,
   writeFileAtomic,
-} from "@palladio/core";
+} from "@murasaki/core";
 import { Command, Option } from "commander";
 
 interface GlobalOptions {
@@ -75,7 +75,7 @@ function formatErrorPayload(error: unknown): {
   message: string;
   details?: unknown;
 } {
-  if (error instanceof PalladioError) {
+  if (error instanceof MurasakiError) {
     return {
       code: error.code,
       message: error.message,
@@ -270,8 +270,8 @@ function registerDsCommands(program: Command): void {
         const extByFormat: Record<TokenExportFormat, string> = {
           css: "tokens.css",
           tailwind: "tokens.tailwind.css",
-          swiftui: "PalladioTokens.swift",
-          compose: "PalladioTokens.kt",
+          swiftui: "MurasakiTokens.swift",
+          compose: "MurasakiTokens.kt",
           qss: "tokens.qss",
         };
 
@@ -807,7 +807,7 @@ function registerPreviewCommands(program: Command): void {
           return;
         }
         if (!projectId) {
-          throw new PalladioError("INVALID_INPUT", "Specify <projectId> or --all.");
+          throw new MurasakiError("INVALID_INPUT", "Specify <projectId> or --all.");
         }
         const res = await manager.stop({ projectId, draftId: cmdOpts.draft });
         printOutput(
@@ -854,9 +854,9 @@ function registerPreviewCommands(program: Command): void {
         const key = cmdOpts.draft ? `${projectId}::${cmdOpts.draft}` : projectId;
         const running = servers.find((s) => s.key === key && s.alive);
         if (!running) {
-          throw new PalladioError(
+          throw new MurasakiError(
             "PREVIEW_NOT_RUNNING",
-            `Preview server for "${key}" is not running. Start it with "palladio preview start" first.`,
+            `Preview server for "${key}" is not running. Start it with "murasaki preview start" first.`,
           );
         }
 
@@ -878,12 +878,12 @@ export function createProgram(): Command {
   const program = new Command();
 
   program
-    .name("palladio")
-    .description("Palladio design engineering workbench CLI")
+    .name("murasaki")
+    .description("Murasaki design engineering workbench CLI")
     .version("0.1.0", "-V, --cli-version", "Output the CLI version")
     .option(
       "--home <dir>",
-      "Override Palladio home directory (default: PALLADIO_HOME or ~/.palladio)",
+      "Override Murasaki home directory (default: MURASAKI_HOME or ~/.murasaki)",
     )
     .option("--json", "Output structured JSON", false);
 

@@ -296,7 +296,7 @@ export async function makeTreeWritableRecursive(dir: string): Promise<void> {
 }
 
 export function getProjectLocalDsDir(projectRootDir: string, id: string, version: string): string {
-  return path.join(projectRootDir, ".palladio", "ds", `${id}@${version}`);
+  return path.join(projectRootDir, ".murasaki", "ds", `${id}@${version}`);
 }
 
 async function ensureGitInfoExclude(projectRootDir: string, pattern: string): Promise<void> {
@@ -314,7 +314,7 @@ async function ensureGitInfoExclude(projectRootDir: string, pattern: string): Pr
 
 /**
  * Install an immutable, project-local copy of a materialized DesignSystem release
- * into `<project>/.palladio/ds/<id>@<version>/` (analogous to `node_modules`).
+ * into `<project>/.murasaki/ds/<id>@<version>/` (analogous to `node_modules`).
  */
 export async function installProjectDesignSystemSnapshot(
   projectRootDir: string,
@@ -323,9 +323,9 @@ export async function installProjectDesignSystemSnapshot(
   version: string,
 ): Promise<string> {
   const targetDir = getProjectLocalDsDir(projectRootDir, id, version);
-  const markerPath = path.join(targetDir, ".palladio-store-ready");
+  const markerPath = path.join(targetDir, ".murasaki-store-ready");
   if (existsSync(markerPath)) {
-    await ensureGitInfoExclude(projectRootDir, ".palladio/ds/");
+    await ensureGitInfoExclude(projectRootDir, ".murasaki/ds/");
     return targetDir;
   }
 
@@ -340,7 +340,7 @@ export async function installProjectDesignSystemSnapshot(
       await rm(targetDir, { recursive: true, force: true });
     }
     await rename(tmpDir, targetDir);
-    await ensureGitInfoExclude(projectRootDir, ".palladio/ds/");
+    await ensureGitInfoExclude(projectRootDir, ".murasaki/ds/");
     return targetDir;
   } catch (error) {
     await makeTreeWritableRecursive(tmpDir).catch(() => undefined);
@@ -356,7 +356,7 @@ export async function removeProjectDesignSystemSnapshots(
   projectRootDir: string,
   designSystemId: string,
 ): Promise<void> {
-  const dsRoot = path.join(projectRootDir, ".palladio", "ds");
+  const dsRoot = path.join(projectRootDir, ".murasaki", "ds");
   if (!existsSync(dsRoot)) return;
   const entries = await readdir(dsRoot, { withFileTypes: true });
   for (const item of entries) {
@@ -370,7 +370,7 @@ export async function removeProjectDesignSystemSnapshots(
 
 /**
  * Resolve the effective, layered DesignSystem for a Project workspace by combining:
- * 1. Pinned external DesignSystem releases from project-local `.palladio/ds/<id>@<version>/` (in order, auto-installed from global store if needed)
+ * 1. Pinned external DesignSystem releases from project-local `.murasaki/ds/<id>@<version>/` (in order, auto-installed from global store if needed)
  * 2. Optional local workspace `design-system/` layer (highest precedence; can extend or override).
  */
 export async function resolveWorkspaceDesignSystem(options: {
@@ -384,7 +384,7 @@ export async function resolveWorkspaceDesignSystem(options: {
 
   let manifestId: string | null = null;
   let refs: DesignSystemRef[] = [];
-  const manifestPath = path.join(workspaceDir, "palladio.project.json");
+  const manifestPath = path.join(workspaceDir, "murasaki.project.json");
   if (existsSync(manifestPath)) {
     try {
       const manifest = ProjectManifestSchema.parse(await readJsonFile(manifestPath));
@@ -413,16 +413,16 @@ export async function resolveWorkspaceDesignSystem(options: {
       const entry = await dsService.homeStore.getDesignSystemEntry(ref.id);
 
       let resolvedRootDir: string | null = null;
-      if (existsSync(path.join(wsLocalDir, ".palladio-store-ready"))) {
+      if (existsSync(path.join(wsLocalDir, ".murasaki-store-ready"))) {
         resolvedRootDir = wsLocalDir;
       } else if (
         sandboxLocalDir &&
-        existsSync(path.join(sandboxLocalDir, ".palladio-store-ready"))
+        existsSync(path.join(sandboxLocalDir, ".murasaki-store-ready"))
       ) {
         resolvedRootDir = sandboxLocalDir;
       } else if (entry) {
         const storeDir = dsService.homeStore.getDesignSystemStoreDir(ref.id, ref.version);
-        const storeMarker = path.join(storeDir, ".palladio-store-ready");
+        const storeMarker = path.join(storeDir, ".murasaki-store-ready");
         if (!existsSync(storeMarker) && !entry.trashedAt) {
           await dsService.ensureMaterializedRelease(ref.id, ref.version);
         }

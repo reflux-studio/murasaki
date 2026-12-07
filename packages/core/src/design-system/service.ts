@@ -123,9 +123,9 @@ async function loadSnapshotFromReaders(readers: {
 
   const [manifest, foundation, tokens, patterns, exemplars, ddrs] = await Promise.all([
     readJsonSafe(
-      () => readers.readText("palladio.ds.json"),
+      () => readers.readText("murasaki.ds.json"),
       "manifest",
-      "palladio.ds.json",
+      "murasaki.ds.json",
       preIssues,
     ),
     readJsonSafe(
@@ -322,7 +322,7 @@ export class DesignSystemService {
     trashedAt?: string;
   }): Promise<DesignSystemSummary> {
     try {
-      const manifestRaw = await readFile(path.join(entry.sandboxPath, "palladio.ds.json"), "utf8");
+      const manifestRaw = await readFile(path.join(entry.sandboxPath, "murasaki.ds.json"), "utf8");
       const manifest = JSON.parse(manifestRaw) as DesignSystemManifest;
       return {
         id: manifest.id,
@@ -510,7 +510,7 @@ export class DesignSystemService {
       throw new NothingToReleaseError(id, manifest.currentVersion);
     }
 
-    const manifestPath = path.join(entry.sandboxPath, "palladio.ds.json");
+    const manifestPath = path.join(entry.sandboxPath, "murasaki.ds.json");
     const preReleaseSha = await getHeadSha(entry.sandboxPath);
     const originalManifestRaw = await readFile(manifestPath, "utf8");
 
@@ -556,7 +556,7 @@ export class DesignSystemService {
 
   /**
    * Materialize an immutable, read-only DesignSystem release snapshot into the global store
-   * (`~/.palladio/store/ds/<id>@<version>/`) so Projects reference upstream DS packages
+   * (`~/.murasaki/store/ds/<id>@<version>/`) so Projects reference upstream DS packages
    * out-of-tree like npm packages with zero file duplication and zero Git merge conflicts.
    */
   async ensureMaterializedRelease(id: string, version: string): Promise<string> {
@@ -567,7 +567,7 @@ export class DesignSystemService {
     }
     const tag = `v${normalized}`;
     const storeDir = this.homeStore.getDesignSystemStoreDir(id, normalized);
-    const markerPath = path.join(storeDir, ".palladio-store-ready");
+    const markerPath = path.join(storeDir, ".murasaki-store-ready");
     if (existsSync(markerPath)) {
       return storeDir;
     }
@@ -591,11 +591,11 @@ export class DesignSystemService {
         await chmod(dest, 0o444).catch(() => undefined);
       }
       await writeFile(
-        path.join(tmpDir, ".palladio-store-ready"),
+        path.join(tmpDir, ".murasaki-store-ready"),
         JSON.stringify({ id, version: normalized, tag, materializedAt: new Date().toISOString() }),
         "utf8",
       );
-      await chmod(path.join(tmpDir, ".palladio-store-ready"), 0o444).catch(() => undefined);
+      await chmod(path.join(tmpDir, ".murasaki-store-ready"), 0o444).catch(() => undefined);
 
       // Make any previous half-written dir removable, then replace atomically
       if (existsSync(storeDir)) {
@@ -629,7 +629,7 @@ export class DesignSystemService {
 
   async listVersions(id: string): Promise<ReleaseRecord[]> {
     const entry = await this.requireEntry(id);
-    const manifestRaw = await readFile(path.join(entry.sandboxPath, "palladio.ds.json"), "utf8");
+    const manifestRaw = await readFile(path.join(entry.sandboxPath, "murasaki.ds.json"), "utf8");
     const manifest = JSON.parse(manifestRaw) as DesignSystemManifest;
     return [...manifest.releases].sort((a, b) => semver.compare(a.version, b.version));
   }

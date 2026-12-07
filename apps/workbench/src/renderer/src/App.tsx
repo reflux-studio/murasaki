@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AcpSidebar } from "@/components/AcpSidebar";
-import { PalladioLogo } from "@/components/BrandIcons";
+import { MurasakiLogo } from "@/components/BrandIcons";
 import { CommandPalette } from "@/components/CommandPalette";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Button } from "@/components/ui/button";
@@ -129,7 +129,7 @@ export function App() {
 
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     try {
-      const saved = Number(window.localStorage?.getItem("palladio.sidebarWidth"));
+      const saved = Number(window.localStorage?.getItem("murasaki.sidebarWidth"));
       if (Number.isFinite(saved) && saved >= 300 && saved <= 680) return saved;
     } catch {
       // ignore storage errors
@@ -165,7 +165,7 @@ export function App() {
         );
         setSidebarWidth(finalWidth);
         try {
-          window.localStorage?.setItem("palladio.sidebarWidth", String(finalWidth));
+          window.localStorage?.setItem("murasaki.sidebarWidth", String(finalWidth));
         } catch {
           // ignore storage errors
         }
@@ -177,12 +177,12 @@ export function App() {
 
   useEffect(() => {
     void bootstrapAll();
-    const unsubAcp = window.palladio.acp.onEvent((ev) => {
+    const unsubAcp = window.murasaki.acp.onEvent((ev) => {
       handleAcpEvent(ev);
     });
     const unsubComments =
-      typeof window.palladio.comments.onChanged === "function"
-        ? window.palladio.comments.onChanged((ev) => {
+      typeof window.murasaki.comments.onChanged === "function"
+        ? window.murasaki.comments.onChanged((ev) => {
             void useWorkbenchStore.getState().refreshComments(ev.projectId, ev.draftId);
           })
         : () => undefined;
@@ -282,7 +282,7 @@ export function App() {
       return;
     }
     let cancelled = false;
-    void window.palladio.ds.listVersions(newProjDsId).then((list) => {
+    void window.murasaki.ds.listVersions(newProjDsId).then((list) => {
       if (cancelled) return;
       const versions = list.map((item) => item.version);
       setNewProjDsReleases(versions);
@@ -343,7 +343,7 @@ export function App() {
               </div>
             ) : isHome ? (
               <div className="flex items-center gap-2 text-[13px]">
-                <PalladioLogo data-palladio-logo className="size-5 shrink-0" />
+                <MurasakiLogo data-murasaki-logo className="size-5 shrink-0" />
                 <span className="font-semibold tracking-tight text-foreground">Murasaki</span>
                 <span className="text-muted-foreground/45">/</span>
                 <span className="text-muted-foreground">{t("nav.workspace")}</span>
@@ -668,7 +668,7 @@ export function App() {
                     onDoubleClick={() => {
                       setSidebarWidth(380);
                       try {
-                        window.localStorage?.setItem("palladio.sidebarWidth", "380");
+                        window.localStorage?.setItem("murasaki.sidebarWidth", "380");
                       } catch {
                         // ignore
                       }

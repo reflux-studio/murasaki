@@ -10,7 +10,7 @@ import {
   DesignSystemAlreadyExistsError,
   DesignSystemService,
   DraftService,
-  PalladioStateDb,
+  MurasakiStateDb,
   PreviewRuntimeManager,
   ProjectAlreadyExistsError,
   ProjectService,
@@ -23,7 +23,7 @@ const tempHomes: string[] = [];
 const managersToCleanup: PreviewRuntimeManager[] = [];
 
 async function makeTempHome(): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "palladio-trash-test-"));
+  const dir = await mkdtemp(path.join(os.tmpdir(), "murasaki-trash-test-"));
   tempHomes.push(dir);
   return dir;
 }
@@ -44,7 +44,7 @@ afterEach(async () => {
 });
 
 describe("Trash lifecycle & node_modules-style project-local DS decoupling", () => {
-  it("installs project-local .palladio/ds snapshot on init with clean git status and supports Project trash/restore/deletePermanently", async () => {
+  it("installs project-local .murasaki/ds snapshot on init with clean git status and supports Project trash/restore/deletePermanently", async () => {
     const homeDir = await makeTempHome();
     const dsService = new DesignSystemService({ homeDir });
     await dsService.init({ id: "acme-ds", name: "Acme DS" });
@@ -60,14 +60,14 @@ describe("Trash lifecycle & node_modules-style project-local DS decoupling", () 
     // Local node_modules-style DS snapshot is installed & gitignored
     const localDsMarker = path.join(
       proj.sandboxPath,
-      ".palladio",
+      ".murasaki",
       "ds",
       "acme-ds@0.1.0",
-      ".palladio-store-ready",
+      ".murasaki-store-ready",
     );
     expect(existsSync(localDsMarker)).toBe(true);
     const gitignore = await readFile(path.join(proj.sandboxPath, ".gitignore"), "utf8");
-    expect(gitignore).toContain(".palladio/ds/");
+    expect(gitignore).toContain(".murasaki/ds/");
     const gitStatus = await execFileAsync("git", ["status", "--porcelain"], {
       cwd: proj.sandboxPath,
     });
@@ -88,7 +88,7 @@ describe("Trash lifecycle & node_modules-style project-local DS decoupling", () 
       body: "Check spacing",
     });
 
-    const db = new PalladioStateDb(homeDir);
+    const db = new MurasakiStateDb(homeDir);
     db.ensureDefaultThread({
       draftKey: "crm-app::req-11",
       projectId: "crm-app",
@@ -142,7 +142,7 @@ describe("Trash lifecycle & node_modules-style project-local DS decoupling", () 
     expect(existsSync(projectService.homeStore.getDraftStatePath("crm-app"))).toBe(false);
     expect(existsSync(handoffPath)).toBe(false);
 
-    const dbCheck = new PalladioStateDb(homeDir);
+    const dbCheck = new MurasakiStateDb(homeDir);
     expect(dbCheck.listThreads("crm-app::req-11")).toHaveLength(0);
     expect(dbCheck.listMessages("crm-app::req-11")).toHaveLength(0);
     expect(dbCheck.listCommentThreads("crm-app::req-11")).toHaveLength(0);
@@ -193,7 +193,7 @@ describe("Trash lifecycle & node_modules-style project-local DS decoupling", () 
     expect(resolvedRestored.trashedUpstreams).toHaveLength(0);
     expect(resolvedRestored.upstreams[0]?.status).toBe("active");
 
-    // 2. Permanently delete DS -> global DS repo & ~/.palladio/store/ds/core-ds@* are completely wiped!
+    // 2. Permanently delete DS -> global DS repo & ~/.murasaki/store/ds/core-ds@* are completely wiped!
     await dsService.trash("core-ds");
     const dsDeleteRes = await dsService.deletePermanently("core-ds");
     expect(dsDeleteRes.deleted).toBe(true);
@@ -201,7 +201,7 @@ describe("Trash lifecycle & node_modules-style project-local DS decoupling", () 
     expect(existsSync(dsService.homeStore.getDesignSystemSandboxDir("core-ds"))).toBe(false);
     expect(existsSync(dsService.homeStore.getDesignSystemStoreDir("core-ds", "0.1.0"))).toBe(false);
 
-    // Bound Project STILL resolves 100% cleanly from its own .palladio/ds/ snapshot as "detached"
+    // Bound Project STILL resolves 100% cleanly from its own .murasaki/ds/ snapshot as "detached"
     const resolvedDetached = await resolveWorkspaceDesignSystem({
       workspaceDir: proj.sandboxPath,
       homeDir,
@@ -217,14 +217,14 @@ describe("Trash lifecycle & node_modules-style project-local DS decoupling", () 
     await dsService.release("core-ds", { version: "0.1.0" });
     expect((await dsService.list()).map((d) => d.id)).toContain("core-ds");
 
-    // 3. If both upstream DS and local .palladio/ds/ are missing -> reports missingUpstreams (Media Offline)
+    // 3. If both upstream DS and local .murasaki/ds/ are missing -> reports missingUpstreams (Media Offline)
     await dsService.deletePermanently("core-ds");
     await projectService.unbindDesignSystem("portal-app", "core-ds");
-    expect(existsSync(path.join(proj.sandboxPath, ".palladio", "ds", "core-ds@0.1.0"))).toBe(false);
+    expect(existsSync(path.join(proj.sandboxPath, ".murasaki", "ds", "core-ds@0.1.0"))).toBe(false);
 
     // Simulate missing ref in manifest when local snapshot was also deleted
     const proj2 = await projectService.init({ id: "orphan-app", name: "Orphan App" });
-    const manifestPath = path.join(proj2.sandboxPath, "palladio.project.json");
+    const manifestPath = path.join(proj2.sandboxPath, "murasaki.project.json");
     const rawManifest = JSON.parse(await readFile(manifestPath, "utf8")) as Record<string, unknown>;
     rawManifest.designSystems = [{ id: "ghost-ds", version: "1.0.0", tag: "v1.0.0" }];
     await import("node:fs/promises").then((fs) =>
