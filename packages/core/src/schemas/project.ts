@@ -122,8 +122,12 @@ export const ProposalsIndexSchema = z.object({
 
 export type ProposalsIndex = z.infer<typeof ProposalsIndexSchema>;
 
+export const DraftAssetKindSchema = z.enum(["project", "design-system"]);
+export type DraftAssetKind = z.infer<typeof DraftAssetKindSchema>;
+
 export const DraftRecordSchema = z.object({
   id: DraftIdSchema,
+  assetKind: DraftAssetKindSchema.optional(),
   title: z.string().min(1),
   description: z.string(),
   branch: z.string().min(1),
@@ -131,17 +135,12 @@ export const DraftRecordSchema = z.object({
   baseCommitSha: z.string().min(1),
   createdAt: z.string().min(1),
   status: z.enum(["active", "merged", "discarded"]),
+  versionTag: z.string().min(1).optional(),
+  mergeCommitSha: z.string().min(1).optional(),
+  finalizedAt: z.string().min(1).optional(),
+  conflictFiles: z.array(z.string()).optional(),
 });
 
 export type DraftRecord = z.infer<typeof DraftRecordSchema>;
-
-export const ProjectDraftStateSchema = z.object({
-  schemaVersion: z.literal("1"),
-  projectId: ProjectIdSchema,
-  activeDraftId: z.string().min(1).nullable(),
-  drafts: z.record(z.string(), DraftRecordSchema),
-});
-
-export type ProjectDraftState = z.infer<typeof ProjectDraftStateSchema>;
 
 export const ProjectDdrIndexSchema = DdrIndexSchema;

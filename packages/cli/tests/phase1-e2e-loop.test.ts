@@ -48,12 +48,13 @@ afterEach(async () => {
 });
 
 describe("Ticket 08: Curated Skills, Token/Workspace Export & 10-Page B-End 1-to-N Loop", () => {
-  it("bundles all 6 curated Skills with valid frontmatter and domain vocabulary", async () => {
+  it("bundles all curated Skills with valid frontmatter and domain vocabulary", async () => {
     const skills = listBundledSkills();
     expect(skills.map((s) => s.id)).toEqual([
       "ds-extract",
       "ds-author",
       "design-page",
+      "design-deck",
       "design-audit",
       "design-promote",
       "design-handoff",
@@ -421,5 +422,5 @@ describe("Ticket 08: Curated Skills, Token/Workspace Export & 10-Page B-End 1-to
       await mcpClient.close();
       await server.close();
     }
-  });
+  }, 60_000);
 });

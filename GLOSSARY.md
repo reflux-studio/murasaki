@@ -1,6 +1,6 @@
 # Murasaki
 
-面向 1-to-N B 端产品迭代的设计工程化工作台，通过结构化的五层活体设计体系、草稿隔离与显式治理沉淀，保障持续新增业务页面时视觉、组件契约与历史设计决策的跨页一致性。
+面向 1-to-N B 端产品迭代的设计工程化工作台，通过结构化的五层活体设计体系、变更隔离与显式治理沉淀，保障持续新增业务页面时视觉、组件契约与历史设计决策的跨页一致性。
 
 ## Language
 
@@ -18,12 +18,16 @@ _Avoid_: App, Production Repo, Codebase
 承载真实业务逻辑、后端接口、鉴权与状态管理的生产研发代码仓库，与 `Project` 运行态严格解耦。
 _Avoid_: Design Workspace, Target App
 
-**Draft**:
-对应单个业务需求（如“第 11 个需求”）的隔离设计演进副本，支持并行探索、对比评审、丢弃或验收合并。
-_Avoid_: Branch, Copy, v1/v2 File
+**Change**:
+顶层一等公民变更单元，拥有内核自动生成的内部标识与自然语言标题，支持挂载单个资产（`Project` 或 `DesignSystem`）或跨资产联动（`DesignSystem` + `Project`）的隔离工作区，承载多人/多任务并行迭代、基线同步、对比评审、废弃或原子验收合入（`Active` → `Merged` / `Discarded`）。
+_Avoid_: Branch, Draft, Copy, Worktree, v1/v2 File
+
+**Linked Ticket**:
+挂载于 `Change` 上的可选轻量级外部工作项锚点（记录 `provider`、`key`、`url` 与可选 `title`，如 Jira `PROJ-412`、Linear、飞书项目、GitHub Issue），用于串联业务需求、设计评审与研发交接，而不将工作台变为工单管理系统。
+_Avoid_: Issue Tracker, Sprint Task, Epic
 
 **Sandbox**:
-为单个 `DesignSystem` 或 `Project` 划定的独立资产与运行隔离边界，保证不同实体之间互不污染。
+为每个 `DesignSystem` 或 `Project` 划定的独立资产与依赖隔离边界，并面向 Agent 会话实施两层运行期写隔离（ACP 协议路径守卫 + 基于 `@anthropic-ai/sandbox-runtime` 的 OS 级轻量文件系统写沙箱），确保只读基线会话不可写入、活跃 `Change` 会话无法越界修改主基线或其他并行 `Change`。
 _Avoid_: Container, VM, Environment
 
 ### 五层活体设计体系

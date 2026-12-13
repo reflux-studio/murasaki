@@ -65,24 +65,20 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
 
     // Inject intentional console.error + uncaught runtime throw into Draft's HomePage
     const draftHomePath = path.join(draft.worktreePath, "src", "pages", "HomePage.tsx");
-    const origHome = await readFile(draftHomePath, "utf8");
     await writeFile(
       draftHomePath,
-      origHome
-        .replace(
-          'import { useState } from "react";',
-          'import { useEffect, useState } from "react";',
-        )
-        .replace(
-          'const [newTitle, setNewTitle] = useState("");',
-          [
-            'const [newTitle, setNewTitle] = useState("");',
-            "useEffect(() => {",
-            '  console.error("murasaki-console-boom");',
-            '  setTimeout(() => { throw new Error("murasaki-runtime-boom"); }, 10);',
-            "}, []);",
-          ].join("\n"),
-        ),
+      [
+        'import { useEffect } from "react";',
+        "export function HomePage() {",
+        "  useEffect(() => {",
+        '    console.error("murasaki-console-boom");',
+        '    setTimeout(() => { throw new Error("murasaki-runtime-boom"); }, 10);',
+        "  }, []);",
+        "  return <main>Broken Preview</main>;",
+        "}",
+        "",
+      ].join("\n"),
+      "utf8",
     );
 
     const manager = new PreviewRuntimeManager({
@@ -152,7 +148,7 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
     await dsService.release("static-ds", { version: "0.1.0" });
 
     const projectService = new ProjectService({ homeDir, designSystemService: dsService });
-    await projectService.init({
+    const proj = await projectService.init({
       id: "static-app",
       name: "Static App",
       designSystemId: "static-ds",
@@ -228,7 +224,7 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
     await mkdir(localOverrideDir, { recursive: true });
     await writeFile(
       path.join(localOverrideDir, "Button.tsx"),
-      "export function Button() { return <button>Local</button>; }\n",
+      "export function Button() { return <button className='bg-[var(--semantic-bg-surface)]'>Local</button>; }\n",
       "utf8",
     );
     const localRes = await fetch(`${server.url}/__murasaki/ds/local/code/react/button`, {
@@ -237,6 +233,57 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
     expect(localRes.status).toBe(302);
     expect(localRes.headers.get("location") ?? "").toContain(
       "/__murasaki/ds/local/code/react/Button.tsx",
+    );
+
+    // Upstream DS CSS + arbitrary Tailwind var(...) utilities are served in /__murasaki/styles.css
+    const stylesRes = await fetch(`${server.url}/__murasaki/styles.css`);
+    expect(stylesRes.status).toBe(200);
+    const stylesCss = await stylesRes.text();
+    expect(stylesCss).toContain(".bg-\\[var\\(--semantic-bg-surface\\)\\]");
+    const upstreamDsCssPath = path.join(
+      homeDir,
+      "design-systems",
+      "static-ds",
+      "main",
+      "code",
+      "styles",
+      "base.css",
+    );
+    if (existsSync(upstreamDsCssPath)) {
+      const rawDsCss = await readFile(upstreamDsCssPath, "utf8");
+      if (rawDsCss.trim()) {
+        expect(stylesCss).toContain(rawDsCss.trim().slice(0, 24));
+      }
+    }
+
+    // Seed one canvas frame for export verification
+    await writeFile(
+      path.join(proj.sandboxPath, "murasaki.canvas.json"),
+      JSON.stringify(
+        {
+          schemaVersion: "1",
+          activePage: "overview",
+          pages: [{ id: "overview", name: "Overview" }],
+          groups: {},
+          frames: {
+            "overview-default": {
+              page: "overview",
+              title: "Overview",
+              file: "src/pages/HomePage.tsx",
+              export: "HomePage",
+              x: 0,
+              y: 0,
+              w: 1280,
+              h: 820,
+            },
+          },
+          edges: [],
+          notes: {},
+        },
+        null,
+        2,
+      ),
+      "utf8",
     );
 
     // Offline static HTML export bundles runtime.js + styles.css + frames/*.html + HANDOFF.json
@@ -251,5 +298,54 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
     await manager.stop({ projectId: "static-app", draftId: "req-static" });
     await draftService.discard("static-app", "req-static");
     expect(existsSync(draft.worktreePath)).toBe(false);
+  });
+
+  it("initializes pitch-deck, event-poster, and saas-app starter templates with valid grid canvas documents", async () => {
+    const homeDir = await createTempHome();
+    const projectService = new ProjectService({ homeDir });
+
+    await projectService.init({
+      id: "deck-demo",
+      name: "Q4 Pitch",
+      template: "pitch-deck",
+    });
+    const deckCanvas = JSON.parse(
+      await readFile(
+        path.join(homeDir, "projects", "deck-demo", "main", "murasaki.canvas.json"),
+        "utf8",
+      ),
+    ) as { frames: Record<string, { x: number; y: number; w: number; h: number }> };
+    const deckFrames = Object.values(deckCanvas.frames);
+    expect(deckFrames).toHaveLength(4);
+    expect(deckFrames.every((f) => f.w === 1280 && f.h === 720)).toBe(true);
+    expect(new Set(deckFrames.map((f) => f.y)).size).toBe(2);
+
+    await projectService.init({
+      id: "poster-demo",
+      name: "Autumn Fest",
+      template: "event-poster",
+    });
+    const posterCanvas = JSON.parse(
+      await readFile(
+        path.join(homeDir, "projects", "poster-demo", "main", "murasaki.canvas.json"),
+        "utf8",
+      ),
+    ) as { frames: Record<string, { w: number; h: number }> };
+    const posterFrames = Object.values(posterCanvas.frames);
+    expect(posterFrames).toHaveLength(3);
+    expect(posterFrames.every((f) => f.w === 900 && f.h === 1200)).toBe(true);
+
+    await projectService.init({
+      id: "saas-demo",
+      name: "Acme Cloud",
+      template: "saas-app",
+    });
+    const saasCanvas = JSON.parse(
+      await readFile(
+        path.join(homeDir, "projects", "saas-demo", "main", "murasaki.canvas.json"),
+        "utf8",
+      ),
+    ) as { frames: Record<string, { w: number; h: number }> };
+    expect(Object.keys(saasCanvas.frames)).toHaveLength(2);
   });
 });

@@ -1,9 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
 import { z } from "zod";
 import { DraftService } from "../draft/service.js";
 import { GovernanceError } from "../errors.js";
-import { readJsonFile } from "../infra/atomic-file.js";
 import { persistAttachmentImage } from "../infra/image-utils.js";
 import { MurasakiStateDb, type PersistedCommentThreadRow } from "../infra/state-db.js";
 import { HomeStore } from "../registry/home-store.js";
@@ -205,7 +203,6 @@ export class CommentService {
   readonly draftService: DraftService;
   readonly stateDb: MurasakiStateDb;
   private readonly ownsStateDb: boolean;
-  private readonly migratedDrafts = new Set<string>();
 
   constructor(options: CommentServiceOptions = {}) {
     this.homeStore = new HomeStore(options.homeDir);
@@ -219,75 +216,13 @@ export class CommentService {
     }
   }
 
+  private async ensureActiveTarget(projectId: string, draftId: string): Promise<void> {
+    await this.draftService.requireActiveDraft(projectId, draftId);
+  }
+
   close(): void {
     if (this.ownsStateDb) {
       this.stateDb.close();
-    }
-  }
-
-  private async ensureLegacyMigrated(projectId: string, draftId: string): Promise<void> {
-    const draftKey = makeDraftKey(projectId, draftId);
-    if (this.migratedDrafts.has(draftKey)) {
-      return;
-    }
-    this.migratedDrafts.add(draftKey);
-
-    const existing = this.stateDb.listCommentThreads(draftKey);
-    if (existing.length > 0) {
-      return;
-    }
-
-    const legacyPath = this.homeStore.getCommentsStatePath(projectId, draftId);
-    if (!existsSync(legacyPath)) {
-      return;
-    }
-
-    try {
-      const raw = await readJsonFile<Record<string, unknown>>(legacyPath);
-      const rawComments = Array.isArray(raw?.comments) ? raw.comments : [];
-      for (const item of rawComments) {
-        if (!item || typeof item !== "object") continue;
-        const rec = item as Record<string, unknown>;
-        const id = typeof rec.id === "string" ? rec.id : `cmt-${randomUUID().slice(0, 8)}`;
-        const body = typeof rec.body === "string" ? rec.body.trim() : "";
-        if (!body) continue;
-        const anchor = normalizeAnchorInput(rec.anchor);
-        const status = normalizeStatusInput(typeof rec.status === "string" ? rec.status : "open");
-        const createdAt =
-          typeof rec.createdAt === "string" ? rec.createdAt : new Date().toISOString();
-        const updatedAt = typeof rec.updatedAt === "string" ? rec.updatedAt : createdAt;
-        const route = typeof rec.route === "string" && rec.route ? rec.route : "/";
-        const attachments = Array.isArray(rec.attachments)
-          ? rec.attachments
-              .map((a) => CommentAttachmentSchema.safeParse(a))
-              .filter((r) => r.success)
-              .map((r) => r.data)
-          : [];
-
-        this.stateDb.insertCommentThread({
-          id,
-          draftKey,
-          projectId,
-          draftId,
-          route,
-          anchorKind: anchor.kind,
-          anchorJson: JSON.stringify(anchor),
-          status,
-          createdAt,
-          updatedAt,
-        });
-        this.stateDb.insertCommentMessage({
-          id: `cmsg-${randomUUID().slice(0, 8)}`,
-          threadId: id,
-          authorRole: "human",
-          body,
-          attachmentsJson: JSON.stringify(attachments),
-          createdAt,
-          updatedAt,
-        });
-      }
-    } catch {
-      // Ignore corrupt legacy JSON
     }
   }
 
@@ -375,8 +310,7 @@ export class CommentService {
     draftId: string,
     options: { includeClosed?: boolean; status?: DesignCommentStatus } = {},
   ): Promise<DesignComment[]> {
-    await this.draftService.requireActiveDraft(projectId, draftId);
-    await this.ensureLegacyMigrated(projectId, draftId);
+    await this.ensureActiveTarget(projectId, draftId);
     const rows = this.stateDb.listCommentThreads(makeDraftKey(projectId, draftId));
     let threads = rows.map((row) => this.hydrateThread(row));
     if (options.status) {
@@ -392,8 +326,7 @@ export class CommentService {
     draftId: string,
     input: CreateCommentInput,
   ): Promise<DesignComment> {
-    await this.draftService.requireActiveDraft(projectId, draftId);
-    await this.ensureLegacyMigrated(projectId, draftId);
+    await this.ensureActiveTarget(projectId, draftId);
     const body = input.body.trim();
     if (!body) {
       throw new GovernanceError("INVALID_COMMENT_BODY", "Comment body must not be empty.");
@@ -441,8 +374,7 @@ export class CommentService {
     commentId: string,
     input: ReplyCommentInput,
   ): Promise<DesignComment> {
-    await this.draftService.requireActiveDraft(projectId, draftId);
-    await this.ensureLegacyMigrated(projectId, draftId);
+    await this.ensureActiveTarget(projectId, draftId);
     const row = this.stateDb.getCommentThread(commentId);
     if (!row || row.draftKey !== makeDraftKey(projectId, draftId)) {
       throw new GovernanceError(
@@ -501,8 +433,7 @@ export class CommentService {
     commentId: string,
     input: UpdateCommentInput,
   ): Promise<DesignComment> {
-    await this.draftService.requireActiveDraft(projectId, draftId);
-    await this.ensureLegacyMigrated(projectId, draftId);
+    await this.ensureActiveTarget(projectId, draftId);
     const row = this.stateDb.getCommentThread(commentId);
     if (!row || row.draftKey !== makeDraftKey(projectId, draftId)) {
       throw new GovernanceError(
@@ -550,8 +481,7 @@ export class CommentService {
     draftId: string,
     commentId: string,
   ): Promise<{ removed: boolean }> {
-    await this.draftService.requireActiveDraft(projectId, draftId);
-    await this.ensureLegacyMigrated(projectId, draftId);
+    await this.ensureActiveTarget(projectId, draftId);
     const row = this.stateDb.getCommentThread(commentId);
     if (!row || row.draftKey !== makeDraftKey(projectId, draftId)) {
       return { removed: false };

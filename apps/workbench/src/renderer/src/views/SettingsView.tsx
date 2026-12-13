@@ -19,6 +19,7 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { AgentHarnessPicker } from "@/components/AgentHarnessPicker";
 import { ProviderIcon } from "@/components/BrandIcons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -48,6 +49,7 @@ import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/store/workbench-store";
 import type {
+  AgentPermissionMode,
   CanvasViewportPreference,
   DiscoveredAgentAdapter,
   LocalePreference,
@@ -778,33 +780,35 @@ export function SettingsView() {
                                       )}
                                     </div>
 
-                                    <div className="flex shrink-0 items-center gap-2.5">
-                                      {m.efforts && m.efforts.length > 0 && (
-                                        <span className="hidden text-[11px] text-muted-foreground sm:inline">
-                                          {t("settings.effortLevelsCount", {
-                                            count: m.efforts.length,
-                                          })}
-                                        </span>
-                                      )}
-                                      {isDefaultModel ? (
-                                        <span className="rounded-md bg-accent px-2 py-0.5 text-[11px] font-medium text-foreground">
-                                          {t("settings.defaultBadge")}
-                                        </span>
-                                      ) : (
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            void updateProviderOverride(selectedAdapter.id, {
-                                              defaultModel: m.value,
-                                              defaultEffort:
-                                                m.defaultEffort ?? currentDefaultEffort,
+                                    <div className="flex shrink-0 items-center gap-3">
+                                      <span className="hidden w-16 text-right tabular-nums text-[11px] text-muted-foreground sm:inline-block">
+                                        {m.efforts && m.efforts.length > 0
+                                          ? t("settings.effortLevelsCount", {
+                                              count: m.efforts.length,
                                             })
-                                          }
-                                          className="rounded-md px-2 py-0.5 text-[11px] text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:bg-accent hover:text-foreground focus:opacity-100"
-                                        >
-                                          {t("settings.setAsDefault")}
-                                        </button>
-                                      )}
+                                          : ""}
+                                      </span>
+                                      <div className="flex w-[88px] justify-end">
+                                        {isDefaultModel ? (
+                                          <span className="rounded-md bg-accent px-2 py-0.5 text-[11px] font-medium text-foreground">
+                                            {t("settings.defaultBadge")}
+                                          </span>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              void updateProviderOverride(selectedAdapter.id, {
+                                                defaultModel: m.value,
+                                                defaultEffort:
+                                                  m.defaultEffort ?? currentDefaultEffort,
+                                              })
+                                            }
+                                            className="whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:bg-accent hover:text-foreground focus:opacity-100"
+                                          >
+                                            {t("settings.setAsDefault")}
+                                          </button>
+                                        )}
+                                      </div>
                                     </div>
                                   </div>
                                 );
@@ -992,7 +996,7 @@ export function SettingsView() {
         ) : (
           /* Clean 2-Column Layout for General, Design Skills, and Environment */
           <main className="min-h-0 min-w-0 flex-1 overflow-y-auto">
-            <div className="mx-auto max-w-[720px] px-10 py-8 pb-16">
+            <div className="mx-auto max-w-[820px] px-10 py-8 pb-16">
               {settingsSection === "general" && (
                 <>
                   <PageHead title={t("settings.navGeneral")} desc={t("settings.srDesc")} />
@@ -1113,23 +1117,54 @@ export function SettingsView() {
 
                     <SetCard className="py-1.5">
                       <ConfigRow
-                        label={t("settings.builtinRuntimeLabel")}
-                        desc={`${t("settings.builtinRuntimeDescPre")} @ui-sdk + esbuild + Tailwind v4 ${t("settings.builtinRuntimeDescPost")}`}
+                        label={t("settings.defaultPermissionLabel")}
+                        desc={t("settings.defaultPermissionDesc")}
                       >
-                        <Badge variant="outline" className="font-mono text-[11px]">
-                          murasaki-ui-sdk
-                        </Badge>
+                        <ToggleGroup
+                          type="single"
+                          variant="outline"
+                          size="sm"
+                          spacing={0}
+                          value={settings.defaultPermissionMode ?? "supervised"}
+                          onValueChange={(value) => {
+                            if (value) {
+                              void updateSettings({
+                                defaultPermissionMode: value as AgentPermissionMode,
+                              });
+                            }
+                          }}
+                        >
+                          <ToggleGroupItem value="ask">{t("permissions.ask")}</ToggleGroupItem>
+                          <ToggleGroupItem value="supervised">
+                            {t("permissions.supervised")}
+                          </ToggleGroupItem>
+                          <ToggleGroupItem value="auto">{t("permissions.auto")}</ToggleGroupItem>
+                        </ToggleGroup>
                       </ConfigRow>
 
                       <ConfigRow
-                        label={t("settings.autoReleaseLabel")}
-                        desc={t("settings.autoReleaseDesc")}
+                        label={t("settings.utilityModelLabel")}
+                        desc={t("settings.utilityModelDesc")}
                         isLast
                       >
-                        <Switch
-                          checked={settings.autoReleaseInitialDs}
-                          onCheckedChange={(checked) =>
-                            void updateSettings({ autoReleaseInitialDs: checked })
+                        <AgentHarnessPicker
+                          side="bottom"
+                          align="end"
+                          allowNone
+                          noneLabel={t("settings.utilityModelNone")}
+                          noneDescription={t("settings.utilityModelNoneDesc")}
+                          triggerClassName="h-8 max-w-[300px] border-border bg-background hover:bg-muted/70"
+                          value={{
+                            adapterId: settings.utilityAdapterId,
+                            model: settings.utilityModel,
+                            effort: settings.utilityEffort,
+                          }}
+                          onChange={(next) =>
+                            void updateSettings({
+                              utilityAdapterId: next.adapterId,
+                              utilityModel: next.model,
+                              utilityEffort: next.adapterId ? next.effort : undefined,
+                            })
                           }
                         />
                       </ConfigRow>
@@ -1312,12 +1347,12 @@ export function SettingsView() {
 
       {/* Skill Reader Modal */}
       <Dialog open={Boolean(inspectSkill)} onOpenChange={(open) => !open && setInspectSkill(null)}>
-        <DialogContent className="max-w-2xl">
+        <DialogContent className="max-w-3xl">
           <DialogHeader>
             <DialogTitle className="font-mono text-sm">{inspectSkill?.id} / SKILL.md</DialogTitle>
             <DialogDescription>{inspectSkill?.description}</DialogDescription>
           </DialogHeader>
-          <ScrollArea className="max-h-[56vh] rounded-lg border bg-muted/40 p-4">
+          <ScrollArea className="max-h-[70vh] rounded-lg border bg-muted/40 p-5">
             <pre className="whitespace-pre-wrap font-mono text-xs leading-relaxed">
               {skillLoading ? t("common.loading") : skillContent}
             </pre>

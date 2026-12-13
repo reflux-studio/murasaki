@@ -10,7 +10,7 @@ Use this skill at review close-out to turn validated insights from Requirement #
 
 ## Core Rules
 
-- **No silent auto-learning**: Never inject raw chat comments or draft notes directly into permanent context. Every norm update MUST enter as a `Proposed` item via `murasaki_propose_governance` and wait for human `Promote`.
+- **No silent auto-learning**: Never inject raw chat comments or Draft notes directly into permanent context. Every norm update MUST enter as a `Proposed` item via `murasaki_propose_governance` and wait for human confirmation.
 - **Resolve conflicts explicitly**: Before proposing a new `DDR`, inspect all `Accepted` `DDR`s. If the new rule modifies or replaces an earlier rule, pass `supersedesId` so Core marks the old decision `Superseded` with a clean audit trail.
 - **Separate one-offs from reusable standards**: One-off special cases belong in `Exception Ledger` (recorded by human reviewers), NOT in global `DDR`s. When an `Exception` recurs across 2–3 pages, recommend promoting it into a real `Product Component` variant or `Pattern`.
 

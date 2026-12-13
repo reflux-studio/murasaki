@@ -1,9 +1,8 @@
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, readFile, readlink, rm, symlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { execa } from "execa";
-import { writeFileAtomic, writeJsonAtomic } from "../infra/atomic-file.js";
+import { writeFileAtomic } from "../infra/atomic-file.js";
 import type { McpLaunchSpec } from "./drivers/types.js";
 
 export interface SkillMaterializeItem {
@@ -18,21 +17,17 @@ export interface MaterializeSkillsResult {
   extraEnv: Record<string, string>;
 }
 
-interface ManagedSkillsManifest {
-  adapterId: string;
-  skillsDir: string;
-  skillIds: string[];
-}
-
-const MANAGED_MANIFEST_REL = path.join(".murasaki", ".managed-skills.json");
 const MURASAKI_AGENTS_MD_MARKER = "<!-- murasaki:managed-agents-md -->";
 const MURASAKI_AGENTS_MD_CONTENT = `${MURASAKI_AGENTS_MD_MARKER}
-# Murasaki Draft Workspace Rules
+# Murasaki Workspace Rules
 
-You are editing an isolated Murasaki Design Draft git worktree.
+You operate from the permanent Project or DesignSystem workspace root:
+- \`main/\`: Official baseline version (READ-ONLY). NEVER edit files inside \`main/\`.
+- \`drafts/<draftId>/\`: Isolated editable Draft branches (git worktrees). Only edit files inside your active Draft directory \`drafts/<activeDraftId>/\`.
+- \`design-systems/\`: Pinned external Design System snapshots (READ-ONLY).
 
 ## Editing & Exploration
-- Use your native file tools (\`Read\`, \`Edit\`, \`Write\`, \`Glob\`, \`Grep\`) directly on source files in this Draft worktree.
+- Use your native file tools (\`Read\`, \`Edit\`, \`Write\`, \`Glob\`, \`Grep\`) directly inside your active Draft worktree (\`drafts/<activeDraftId>/\`), and read \`main/\`, other \`drafts/\`, or \`design-systems/\` for reference when needed.
 - Never modify \`.git/\` internals or \`.murasaki/\` governance ledgers directly; use \`murasaki_propose_governance\` for DDR / Product Component / Pattern / Exemplar proposals.
 
 ## Live Preview & Quality Verification
@@ -44,14 +39,6 @@ You are editing an isolated Murasaki Design Draft git worktree.
 - Use \`comment_list\` to inspect comments when needed and \`comment_reply\` (defaulting \`nextStatus\` to \`"waiting_review"\`) after addressing each checked comment.
 - NEVER modify or overwrite human messages, and NEVER call \`comment_close\` unless the user explicitly asks to close or archive comments.
 `;
-const EXCLUDED_SKILL_DIRS = [
-  ".claude/skills/",
-  ".opencode/skills/",
-  ".pi/skills/",
-  ".agents/skills/",
-  ".murasaki/.managed-skills.json",
-  "AGENTS.md",
-];
 
 /**
  * Resolve the provider-native workspace skills directory matching how each coding agent CLI
@@ -112,28 +99,50 @@ export function extractExplicitSlashSkills(
 }
 
 /**
- * Add materialized skill directories to the worktree's private `.git/info/exclude` so
- * `git status` and Review Diff never see injected agent skills.
+ * Materialize the single canonical global Murasaki skills store under `<homeDir>/runtime/skills`.
  */
-async function ensureGitInfoExclude(workDir: string): Promise<void> {
-  try {
-    const res = await execa("git", ["rev-parse", "--git-path", "info/exclude"], {
-      cwd: workDir,
-      reject: false,
-    });
-    if (res.exitCode !== 0 || !res.stdout.trim()) return;
-    const excludePath = path.resolve(workDir, res.stdout.trim());
-    await mkdir(path.dirname(excludePath), { recursive: true });
-    const existing = existsSync(excludePath) ? await readFile(excludePath, "utf8") : "";
-    const existingLines = new Set(existing.split(/\r?\n/).map((line) => line.trim()));
-    const missing = EXCLUDED_SKILL_DIRS.filter((entry) => !existingLines.has(entry));
-    if (missing.length > 0) {
-      const suffix = `${existing.endsWith("\n") || existing.length === 0 ? "" : "\n"}${missing.join("\n")}\n`;
-      await writeFile(excludePath, `${existing}${suffix}`, "utf8");
+export async function syncGlobalSkillsDir(
+  globalSkillsDir: string,
+  skills: SkillMaterializeItem[],
+): Promise<Array<{ id: string; skillFilePath: string }>> {
+  await mkdir(globalSkillsDir, { recursive: true });
+  const wantedIds = new Set(skills.map((s) => s.id));
+  const existing = await readdir(globalSkillsDir, { withFileTypes: true }).catch(() => []);
+  for (const entry of existing) {
+    if (!wantedIds.has(entry.name)) {
+      await rm(path.join(globalSkillsDir, entry.name), { recursive: true, force: true }).catch(
+        () => undefined,
+      );
     }
-  } catch {
-    // Non-fatal in non-git directories
   }
+  const written: Array<{ id: string; skillFilePath: string }> = [];
+  for (const skill of skills) {
+    const skillFilePath = path.join(globalSkillsDir, skill.id, "SKILL.md");
+    await writeFileAtomic(
+      skillFilePath,
+      ensureSkillFrontmatter(skill.content, skill.id, skill.description),
+    );
+    written.push({ id: skill.id, skillFilePath });
+  }
+  return written;
+}
+
+async function ensureSymlinkToTarget(linkPath: string, targetDir: string): Promise<void> {
+  const resolvedTarget = path.resolve(targetDir);
+  const existingStat = await lstat(linkPath).catch(() => null);
+  if (existingStat) {
+    if (existingStat.isSymbolicLink()) {
+      const currentDest = await readlink(linkPath).catch(() => "");
+      if (path.resolve(path.dirname(linkPath), currentDest) === resolvedTarget) {
+        return;
+      }
+      await rm(linkPath, { force: true });
+    } else {
+      await rm(linkPath, { recursive: true, force: true });
+    }
+  }
+  await mkdir(path.dirname(linkPath), { recursive: true });
+  await symlink(resolvedTarget, linkPath, "dir");
 }
 
 function upsertCodexHttpMcpConfig(rawToml: string, mcpServer: McpLaunchSpec): string {
@@ -176,7 +185,7 @@ function upsertCodexHttpMcpConfig(rawToml: string, mcpServer: McpLaunchSpec): st
  */
 async function prepareIsolatedCodexHome(
   codexHomeDir: string,
-  skills: SkillMaterializeItem[],
+  globalSkillsDir: string,
   mcpServer?: McpLaunchSpec,
 ): Promise<Record<string, string>> {
   const sharedCodexHome = process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
@@ -207,16 +216,7 @@ async function prepareIsolatedCodexHome(
     await copyFile(sharedConfig, targetConfig).catch(() => undefined);
   }
 
-  const skillsDir = path.join(codexHomeDir, "skills");
-  await rm(skillsDir, { recursive: true, force: true });
-  await mkdir(skillsDir, { recursive: true });
-  for (const skill of skills) {
-    const targetFile = path.join(skillsDir, skill.id, "SKILL.md");
-    await writeFileAtomic(
-      targetFile,
-      ensureSkillFrontmatter(skill.content, skill.id, skill.description),
-    );
-  }
+  await ensureSymlinkToTarget(path.join(codexHomeDir, "skills"), globalSkillsDir);
 
   const extraEnv: Record<string, string> = { CODEX_HOME: codexHomeDir };
   if (mcpServer?.transport === "http" && mcpServer.bearerToken) {
@@ -241,61 +241,38 @@ async function ensureManagedAgentsMd(workDir: string): Promise<void> {
 }
 
 /**
- * Materialize enabled Murasaki Skills into the active Draft worktree using the coding agent's
- * native skill discovery path, cleaning up any previously managed skills that were disabled.
+ * Sync the global Murasaki skills store and symlink the provider-native workspace skills path
+ * inside the permanent workspace root (never inside Git working trees).
  */
 export async function materializeProviderSkills(input: {
   workDir: string;
+  globalSkillsDir?: string;
   adapterId: string;
   skills: SkillMaterializeItem[];
   codexHomeDir?: string;
   mcpServer?: McpLaunchSpec;
 }): Promise<MaterializeSkillsResult> {
-  const skillsDir = resolveProviderSkillsDir(input.workDir, input.adapterId);
-  const manifestPath = path.join(input.workDir, MANAGED_MANIFEST_REL);
+  const globalSkillsDir =
+    input.globalSkillsDir ??
+    path.join(
+      process.env.MURASAKI_HOME || path.join(os.homedir(), ".murasaki"),
+      "runtime",
+      "skills",
+    );
+  await syncGlobalSkillsDir(globalSkillsDir, input.skills);
 
-  await ensureGitInfoExclude(input.workDir);
+  const skillsDir = resolveProviderSkillsDir(input.workDir, input.adapterId);
+  await ensureSymlinkToTarget(skillsDir, globalSkillsDir);
   await ensureManagedAgentsMd(input.workDir);
 
-  // Clean up previously managed skills that are no longer enabled (or moved providers)
-  if (existsSync(manifestPath)) {
-    try {
-      const prev = JSON.parse(await readFile(manifestPath, "utf8")) as ManagedSkillsManifest;
-      const nextIds = new Set(input.skills.map((s) => s.id));
-      for (const oldId of prev.skillIds ?? []) {
-        if (prev.skillsDir !== skillsDir || !nextIds.has(oldId)) {
-          await rm(path.join(prev.skillsDir, oldId), { recursive: true, force: true }).catch(
-            () => undefined,
-          );
-        }
-      }
-    } catch {
-      // Ignore corrupt manifest
-    }
-  }
-
-  await mkdir(skillsDir, { recursive: true });
-  const writtenSkills: Array<{ id: string; skillFilePath: string }> = [];
-
-  for (const skill of input.skills) {
-    const skillFilePath = path.join(skillsDir, skill.id, "SKILL.md");
-    await writeFileAtomic(
-      skillFilePath,
-      ensureSkillFrontmatter(skill.content, skill.id, skill.description),
-    );
-    writtenSkills.push({ id: skill.id, skillFilePath });
-  }
-
-  const manifest: ManagedSkillsManifest = {
-    adapterId: input.adapterId,
-    skillsDir,
-    skillIds: input.skills.map((s) => s.id),
-  };
-  await writeJsonAtomic(manifestPath, manifest);
+  const writtenSkills = input.skills.map((skill) => ({
+    id: skill.id,
+    skillFilePath: path.join(skillsDir, skill.id, "SKILL.md"),
+  }));
 
   let extraEnv: Record<string, string> = {};
   if (input.adapterId === "codex" && input.codexHomeDir) {
-    extraEnv = await prepareIsolatedCodexHome(input.codexHomeDir, input.skills, input.mcpServer);
+    extraEnv = await prepareIsolatedCodexHome(input.codexHomeDir, globalSkillsDir, input.mcpServer);
   }
 
   return { skillsDir, writtenSkills, extraEnv };

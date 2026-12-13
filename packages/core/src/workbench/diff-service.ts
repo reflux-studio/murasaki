@@ -247,8 +247,8 @@ export class ReviewDiffService {
         id: `draft:${draft.id}`,
         kind: "draft",
         ref: draft.id,
-        label: draft.id,
-        description: draft.title || draft.branch,
+        label: draft.title || draft.id,
+        description: draft.id,
       });
     }
     options.push({
@@ -396,8 +396,9 @@ export class ReviewDiffService {
       : null;
 
     const sessionSlot = input.draftId ?? "project";
+    const baseShaForSlot = activeDraft?.baseCommitSha;
     const resolvedBaseRefId =
-      input.baseRefId ?? (activeDraft ? `commit:${activeDraft.baseCommitSha}` : "branch:main");
+      input.baseRefId ?? (baseShaForSlot ? `commit:${baseShaForSlot}` : "branch:main");
     const resolvedTargetRefId =
       input.targetRefId ?? (activeDraft ? `draft:${activeDraft.id}` : "branch:main");
 
@@ -453,8 +454,8 @@ export class ReviewDiffService {
         baseRefId: resolvedBaseRefId,
         targetRefId: resolvedTargetRefId,
         baseLabel:
-          activeDraft && resolvedBaseRefId === `commit:${activeDraft.baseCommitSha}`
-            ? `main (${activeDraft.baseCommitSha.slice(0, 7)})`
+          baseShaForSlot && resolvedBaseRefId === `commit:${baseShaForSlot}`
+            ? `main (${baseShaForSlot.slice(0, 7)})`
             : v1.label,
         targetLabel: v2.label,
         canMergeDraft,

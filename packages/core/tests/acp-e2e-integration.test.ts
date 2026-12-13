@@ -108,10 +108,43 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
     const observedEvents: AcpSessionEvent[] = [];
     acpManager.onEvent((ev) => observedEvents.push(ev));
 
-    // 1. Strict 1:1 Draft isolation: separate sessions & cwds per Draft
-    const sessionA = await acpManager.ensureSession({
+    // 1. Project-scoped threads share permanent workspace root cwd; dynamic switchThreadDraft stays in-thread & parallel threads isolate sessions
+    const workspaceRoot = projectService.homeStore.getProjectWorkspaceDir("acp-app");
+    const sessionAInit = await acpManager.ensureSession({
       projectId: "acp-app",
       draftId: "draft-a",
+      adapterId: "fake-acp",
+    });
+    expect(sessionAInit.cwd).toBe(workspaceRoot);
+    expect(sessionAInit.boundDraftId).toBe("draft-a");
+
+    // Switching bound draft on the active thread preserves the live session & emits a draft_switched marker
+    const switchedToB = await acpManager.switchThreadDraft({
+      projectId: "acp-app",
+      draftId: "draft-b",
+    });
+    expect(switchedToB.snapshot?.sessionId).toBe(sessionAInit.sessionId);
+    expect(switchedToB.snapshot?.boundDraftId).toBe("draft-b");
+    expect(switchedToB.snapshot?.messages.some((m) => m.markerKind === "draft_switched")).toBe(
+      true,
+    );
+    await acpManager.switchThreadDraft({
+      projectId: "acp-app",
+      draftId: "draft-a",
+    });
+
+    // Materialize thread A with first prompt so parallel thread B gets its own isolated threadId + session
+    await acpManager.sendPrompt("Initialize thread A", {
+      projectId: "acp-app",
+      draftId: "draft-a",
+    });
+    const sessionA = acpManager.getSessionSnapshot("acp-app");
+    if (!sessionA) throw new Error("Expected active sessionA snapshot");
+
+    // Parallel thread on draft-b gets its own isolated ACP session on the same workspaceRoot cwd
+    await acpManager.createThread({
+      projectId: "acp-app",
+      draftId: "draft-b",
       adapterId: "fake-acp",
     });
     const sessionB = await acpManager.ensureSession({
@@ -121,8 +154,14 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
     });
 
     expect(sessionA.sessionId).not.toBe(sessionB.sessionId);
-    expect(sessionA.cwd).toBe(draftA.worktreePath);
-    expect(sessionB.cwd).toBe(draftB.worktreePath);
+    expect(sessionB.cwd).toBe(workspaceRoot);
+    expect(sessionB.boundDraftId).toBe("draft-b");
+
+    // Switch back to thread A before running context/permission/FS checks on draft-a
+    await acpManager.switchThread({
+      projectId: "acp-app",
+      threadId: sessionA.threadId,
+    });
     expect(sessionA.configOptions.find((o) => o.category === "model")?.currentValue).toBe(
       "fake-sol",
     );
@@ -193,9 +232,7 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
     expect(resContext.message?.text).toContain("src/pages/HomePage.tsx:8");
     expect(resContext.message?.text).toContain("Align CTA button with DesignSystem spacing");
     expect(resContext.message?.text).toContain("design-page");
-    expect(
-      observedEvents.some((e) => e.type === "chunk" && e.draftKey === "acp-app::draft-a"),
-    ).toBe(true);
+    expect(observedEvents.some((e) => e.type === "chunk" && e.draftKey === "acp-app")).toBe(true);
 
     // 3. Interactive Permission ALLOW flow
     const allowPromptPromise = acpManager.sendPrompt("TRIGGER_PERMISSION allow me", {
@@ -206,7 +243,7 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
       Extract<AcpSessionEvent, { type: "permission_requested" }>
     >((resolve) => {
       const unsub = acpManager.onEvent((ev) => {
-        if (ev.type === "permission_requested" && ev.draftKey === "acp-app::draft-a") {
+        if (ev.type === "permission_requested" && ev.draftKey === "acp-app") {
           unsub();
           resolve(ev);
         }
@@ -228,7 +265,7 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
       Extract<AcpSessionEvent, { type: "permission_requested" }>
     >((resolve) => {
       const unsub = acpManager.onEvent((ev) => {
-        if (ev.type === "permission_requested" && ev.draftKey === "acp-app::draft-a") {
+        if (ev.type === "permission_requested" && ev.draftKey === "acp-app") {
           unsub();
           resolve(ev);
         }
@@ -258,15 +295,20 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
     const cancelRes = await cancelTurnPromise;
     expect(cancelRes.stopReason).toBe("cancelled");
 
-    // 6. Sandboxed FS write inside Draft worktree + escape blocking + Baseline Audit + Promote
-    const writeRes = await acpManager.sendPrompt("WRITE_DRAFT_FILE and WRITE_ESCAPE_FILE", {
-      projectId: "acp-app",
-      draftId: "draft-a",
-    });
-    expect(writeRes.message?.text).toContain("[fs:wrote:src/pages/Req11Page.tsx]");
+    // 6. Sandboxed FS write inside Draft worktree + CoT thought streaming + escape blocking + Baseline Audit + Promote
+    const writeRes = await acpManager.sendPrompt(
+      "TRIGGER_THOUGHT WRITE_DRAFT_FILE:drafts/draft-a/src/pages/Req11Page.tsx and WRITE_ESCAPE_FILE",
+      {
+        projectId: "acp-app",
+        draftId: "draft-a",
+        permissionMode: "auto",
+      },
+    );
+    expect(writeRes.message?.thoughtText).toContain("Evaluating layout hierarchy...");
+    expect(writeRes.message?.text).toContain("[fs:wrote:drafts/draft-a/src/pages/Req11Page.tsx]");
     expect(writeRes.message?.text).toContain("[fs:escape:BLOCKED]");
     expect(existsSync(path.join(draftA.worktreePath, "src", "pages", "Req11Page.tsx"))).toBe(true);
-    expect(existsSync(path.resolve(draftA.worktreePath, "../../outside-escape.txt"))).toBe(false);
+    expect(existsSync(path.resolve(workspaceRoot, "../../outside-escape.txt"))).toBe(false);
 
     // Draft B must remain untouched
     expect(existsSync(path.join(draftB.worktreePath, "src", "pages", "Req11Page.tsx"))).toBe(false);
@@ -305,8 +347,7 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
 
     // Clean disposal removes all sessions cleanly
     await acpManager.disposeAll();
-    expect(acpManager.getSessionSnapshot("acp-app", "draft-a")).toBeNull();
-    expect(acpManager.getSessionSnapshot("acp-app", "draft-b")).toBeNull();
+    expect(acpManager.getSessionSnapshot("acp-app")).toBeNull();
     const createdPage = await readFile(
       path.join(draftA.worktreePath, "src", "pages", "Req11Page.tsx"),
       "utf8",
@@ -465,5 +506,207 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
       adapterId: "killable-fake",
     });
     expect(reconnectedSnap.sessionId).not.toBe(firstSnap.sessionId);
+  });
+
+  it("splits active assistant messages chronologically around mid-turn draft_opened markers and records ordered parts", async () => {
+    const homeDir = await createTempHome();
+    const dsService = new DesignSystemService({ homeDir });
+    await dsService.init({ id: "split-ds", name: "Split DS" });
+    await dsService.release("split-ds", { version: "0.1.0" });
+
+    const projectService = new ProjectService({ homeDir, designSystemService: dsService });
+    await projectService.init({
+      id: "split-app",
+      name: "Split App",
+      designSystemId: "split-ds",
+    });
+    const draftService = new DraftService({ homeDir, projectService });
+    const createdDraft = await draftService.openDraft({
+      kind: "project",
+      assetId: "split-app",
+      title: "补充登录态",
+    });
+
+    const signalFile = path.join(homeDir, "mid-turn-ready");
+    const ackFile = path.join(homeDir, "mid-turn-ack");
+    const splitAgentScript = path.join(homeDir, "split-acp-agent.mjs");
+    const acpSdkHref = import.meta.resolve("@agentclientprotocol/sdk");
+    await writeFile(
+      splitAgentScript,
+      `
+import { existsSync, writeFileSync } from "node:fs";
+import { Readable, Writable } from "node:stream";
+import * as acp from ${JSON.stringify(acpSdkHref)};
+
+acp.agent({ name: "split-agent" })
+  .onRequest(acp.methods.agent.initialize, async () => ({
+    protocolVersion: acp.PROTOCOL_VERSION,
+    agentCapabilities: { loadSession: false },
+  }))
+  .onRequest(acp.methods.agent.session.new, async () => ({
+    sessionId: "split-sess-1",
+    configOptions: [],
+  }))
+  .onRequest(acp.methods.agent.session.prompt, async (ctx) => {
+    await ctx.client.notify(acp.methods.client.session.update, {
+      sessionId: ctx.params.sessionId,
+      update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Planning draft..." } },
+    });
+    await ctx.client.notify(acp.methods.client.session.update, {
+      sessionId: ctx.params.sessionId,
+      update: { sessionUpdate: "tool_call", toolCallId: "tc-pre", title: "Inspect", kind: "read", status: "completed" },
+    });
+    await ctx.client.notify(acp.methods.client.session.update, {
+      sessionId: ctx.params.sessionId,
+      update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Opening draft now." } },
+    });
+    writeFileSync(${JSON.stringify(signalFile)}, "ready");
+    while (!existsSync(${JSON.stringify(ackFile)})) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    await ctx.client.notify(acp.methods.client.session.update, {
+      sessionId: ctx.params.sessionId,
+      update: { sessionUpdate: "tool_call", toolCallId: "tc-post", title: "WritePage", kind: "edit", status: "completed" },
+    });
+    await ctx.client.notify(acp.methods.client.session.update, {
+      sessionId: ctx.params.sessionId,
+      update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Draft updated." } },
+    });
+    return { stopReason: "end_turn" };
+  })
+  .connect(acp.ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)));
+`,
+    );
+
+    const registry = new AgentAdapterRegistry();
+    registry.registerAdapter({
+      id: "split-fake",
+      name: "Split Fake ACP",
+      command: process.execPath,
+      args: [splitAgentScript],
+      description: "Mid-turn marker split test agent",
+    });
+
+    const acpManager = new AcpSessionManager({ homeDir, draftService, adapterRegistry: registry });
+    acpManagersToCleanup.push(acpManager);
+
+    const turnPromise = acpManager.sendPrompt("Please add login states", {
+      projectId: "split-app",
+      adapterId: "split-fake",
+    });
+
+    for (let i = 0; i < 100 && !existsSync(signalFile); i += 1) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(existsSync(signalFile)).toBe(true);
+
+    await acpManager.handleDraftLifecycle({
+      action: "opened",
+      assetKind: "project",
+      assetId: "split-app",
+      draftId: createdDraft.id,
+      title: createdDraft.title,
+    });
+    await writeFile(ackFile, "go");
+
+    const turnRes = await turnPromise;
+    expect(turnRes.stopReason).toBe("end_turn");
+
+    const snap = acpManager.getSessionSnapshot("split-app");
+    expect(snap).not.toBeNull();
+    const msgs = snap?.messages ?? [];
+    expect(msgs.map((m) => m.role)).toEqual(["user", "assistant", "system", "assistant"]);
+    expect(msgs[1]?.parts?.map((p) => p.type)).toEqual(["thinking", "tool", "text"]);
+    expect(msgs[2]?.markerKind).toBe("draft_opened");
+    expect(msgs[2]?.markerMeta?.title).toBe("补充登录态");
+    expect(msgs[3]?.parts?.map((p) => p.type)).toEqual(["tool", "text"]);
+    expect(msgs[3]?.text).toContain("Draft updated.");
+  });
+
+  it("deduplicates inline approvals, aborts cleanly on AbortSignal, and resolves user questions", async () => {
+    const homeDir = await createTempHome();
+    const dsService = new DesignSystemService({ homeDir });
+    await dsService.init({ id: "ask-ds", name: "Ask DS" });
+    await dsService.release("ask-ds", { version: "0.1.0" });
+    const projectService = new ProjectService({ homeDir, designSystemService: dsService });
+    await projectService.init({ id: "ask-app", name: "Ask App", designSystemId: "ask-ds" });
+    const draftService = new DraftService({ homeDir, projectService });
+    const draft = await draftService.openDraft({
+      kind: "project",
+      assetId: "ask-app",
+      title: "交互确认",
+    });
+
+    const registry = new AgentAdapterRegistry();
+    registry.registerAdapter({
+      id: "fake-acp",
+      name: "Fake ACP",
+      command: process.execPath,
+      args: [FAKE_ACP_AGENT],
+      description: "Inline question & approval test",
+    });
+
+    const mgr = new AcpSessionManager({ homeDir, draftService, adapterRegistry: registry });
+    acpManagersToCleanup.push(mgr);
+
+    await mgr.ensureSession({
+      projectId: "ask-app",
+      draftId: draft.id,
+      adapterId: "fake-acp",
+    });
+
+    const ac1 = new AbortController();
+    const p1 = mgr.requestInlineApproval("ask-app", {
+      title: "确认定稿",
+      kind: "finalize_draft",
+      highImpact: true,
+      rawInput: { assetId: "ask-app", draftId: draft.id },
+      signal: ac1.signal,
+    });
+    const ac2 = new AbortController();
+    const p2 = mgr.requestInlineApproval("ask-app", {
+      title: "确认定稿",
+      kind: "finalize_draft",
+      highImpact: true,
+      rawInput: { assetId: "ask-app", draftId: draft.id },
+      signal: ac2.signal,
+    });
+
+    // Superseding p1 cancels it automatically, leaving only 1 pending permission card
+    expect(await p1).toMatchObject({ approved: false });
+    expect(mgr.getSessionSnapshot("ask-app")?.pendingPermissions).toHaveLength(1);
+
+    // Aborting ac2 removes the card cleanly without hanging
+    ac2.abort();
+    expect(await p2).toMatchObject({ approved: false });
+    expect(mgr.getSessionSnapshot("ask-app")?.pendingPermissions).toHaveLength(0);
+
+    // User question prompt resolves cleanly via resolveUserQuestion
+    const qAc = new AbortController();
+    const qPromise = mgr.requestUserQuestions("ask-app", {
+      title: "Choose visual direction",
+      questions: [
+        {
+          id: "dir",
+          question: "Which visual option?",
+          options: [
+            { label: "Editorial", frameId: "f-edit" },
+            { label: "Dense", frameId: "f-dense" },
+          ],
+        },
+      ],
+      signal: qAc.signal,
+    });
+    const pendingQ = mgr.getSessionSnapshot("ask-app")?.pendingQuestions[0];
+    expect(pendingQ).toBeTruthy();
+    if (!pendingQ) throw new Error("Expected pending question");
+    await mgr.resolveUserQuestion("ask-app", draft.id, pendingQ.requestId, {
+      answers: [{ questionId: "dir", selectedLabels: ["Editorial"] }],
+    });
+    expect(await qPromise).toEqual({
+      answered: true,
+      answers: [{ questionId: "dir", selectedLabels: ["Editorial"] }],
+    });
+    expect(mgr.getSessionSnapshot("ask-app")?.pendingQuestions).toHaveLength(0);
   });
 });

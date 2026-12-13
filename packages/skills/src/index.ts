@@ -6,6 +6,7 @@ export type MurasakiSkillId =
   | "ds-extract"
   | "ds-author"
   | "design-page"
+  | "design-deck"
   | "design-audit"
   | "design-promote"
   | "design-handoff";
@@ -44,6 +45,14 @@ export const BUNDLED_SKILLS: MurasakiSkillEntry[] = [
     description:
       "Design requirement N+1 inside an isolated Draft worktree by querying Foundation, Tokens, Product Components, Patterns, Exemplars, and Accepted DDRs first.",
     skillFilePath: path.join(SKILLS_ROOT, "design-page", "SKILL.md"),
+  },
+  {
+    id: "design-deck",
+    title: "Slide Decks & Visual Posters",
+    stage: "design",
+    description:
+      "Design multi-slide 16:9 PPT/Keynote decks arranged in a Canvas grid and 3:4 campaign poster series with borderless Present Mode playback.",
+    skillFilePath: path.join(SKILLS_ROOT, "design-deck", "SKILL.md"),
   },
   {
     id: "design-audit",

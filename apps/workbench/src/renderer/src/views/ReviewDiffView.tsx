@@ -2,7 +2,6 @@ import {
   AlertTriangleIcon,
   ArrowRightIcon,
   CheckCircle2Icon,
-  CheckIcon,
   GitCompareIcon,
   PanelRightIcon,
   PlayIcon,
@@ -26,12 +25,13 @@ import {
 } from "@/components/ui/select";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { useWorkbenchStore } from "@/store/workbench-store";
-import type { DomDiffResult, PromoteGovernanceInput } from "../../../shared/ipc-types";
+import { resolveProjectEditId, useWorkbenchStore } from "@/store/workbench-store";
+import type { DomDiffResult } from "../../../shared/ipc-types";
 
 export function ReviewDiffView() {
   const { t } = useI18n();
   const {
+    workspaceMode,
     selectedProjectId,
     activeDraftId,
     activeRoute,
@@ -46,7 +46,6 @@ export function ReviewDiffView() {
     stopReview,
     runBaselineAudit,
     recordException,
-    completeReviewAndMerge,
   } = useWorkbenchStore();
 
   const v1Ref = useRef<SandboxRendererHandle | null>(null);
@@ -74,6 +73,11 @@ export function ReviewDiffView() {
     [reviewRefs],
   );
 
+  const editRefId = useMemo(
+    () => resolveProjectEditId({ workspaceMode, activeDraftId }),
+    [workspaceMode, activeDraftId],
+  );
+
   useEffect(() => {
     if (selectedProjectId) {
       void loadReviewRefs();
@@ -82,9 +86,10 @@ export function ReviewDiffView() {
 
   useEffect(() => {
     if (designerReviewRefs.length === 0) return;
+    const preferredRefId = editRefId ? `draft:${editRefId}` : null;
     const defaultTarget =
-      activeDraftId && designerReviewRefs.some((r) => r.id === `draft:${activeDraftId}`)
-        ? `draft:${activeDraftId}`
+      preferredRefId && designerReviewRefs.some((r) => r.id === preferredRefId)
+        ? preferredRefId
         : (designerReviewRefs.find((r) => r.id === "branch:main")?.id ??
           designerReviewRefs[0]?.id ??
           "");
@@ -99,7 +104,7 @@ export function ReviewDiffView() {
     setSelectedBaseRefId((prev) =>
       prev && designerReviewRefs.some((r) => r.id === prev) ? prev : defaultBase,
     );
-  }, [designerReviewRefs, activeDraftId]);
+  }, [designerReviewRefs, editRefId]);
 
   const activeSessionId = reviewSession?.sessionId ?? null;
   useEffect(() => {
@@ -283,23 +288,6 @@ export function ReviewDiffView() {
   const blockingIssues = auditReport?.blockingIssues ?? [];
   const selectedCount = pendingProposals.filter((p) => selectedProposalIds[p.id]).length;
   const deltaOpen = rightDrawer === "delta";
-
-  const handleMergeAndPromote = async () => {
-    const targetDraft = reviewSession.draftId ?? activeDraftId;
-    if (!targetDraft) return;
-    const promotions: PromoteGovernanceInput[] = pendingProposals
-      .filter((p) => selectedProposalIds[p.id])
-      .map((p) => ({
-        proposalId: p.id,
-        targetScope: scopeOverrides[p.id] ?? p.scope,
-        releaseDesignSystemBump:
-          (scopeOverrides[p.id] ?? p.scope) === "design-system" ? releaseBump : undefined,
-      }));
-    await completeReviewAndMerge(
-      promotions,
-      t("review.mergeCommitMessage", { draftId: targetDraft }),
-    );
-  };
 
   return (
     <div className="relative flex min-h-0 flex-1 overflow-hidden">
@@ -518,16 +506,6 @@ export function ReviewDiffView() {
               >
                 {deltaOpen ? t("review.hideDelta") : t("review.inspectDelta")}
               </button>
-              {reviewSession.canMergeDraft && reviewSession.draftId && (
-                <Button
-                  size="xs"
-                  disabled={busy || blockingIssues.length > 0}
-                  onClick={() => void handleMergeAndPromote()}
-                >
-                  <CheckIcon data-icon="inline-start" />
-                  {t("review.mergeAndPromote")}
-                </Button>
-              )}
             </div>
           </div>
         </div>

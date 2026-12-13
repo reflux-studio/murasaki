@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
-export type DeviceCategory = "desktop" | "tablet" | "mobile" | "custom";
+export type DeviceCategory = "desktop" | "tablet" | "mobile" | "presentation" | "custom";
 export type DeviceShellKind = "safari" | "iphone" | "tablet" | "none";
 
 export type DevicePresetLabelKey =
@@ -12,6 +12,8 @@ export type DevicePresetLabelKey =
   | "canvas.presetIphone16Pro"
   | "canvas.presetIphoneSe"
   | "canvas.presetAndroid"
+  | "canvas.presetSlide169"
+  | "canvas.presetPoster34"
   | "canvas.presetCustom";
 
 export interface DevicePreset {
@@ -89,6 +91,24 @@ export const DEVICE_PRESETS: DevicePreset[] = [
     height: 800,
     rotatable: true,
     shell: "iphone",
+  },
+  {
+    id: "slide-16-9",
+    labelKey: "canvas.presetSlide169",
+    category: "presentation",
+    width: 1280,
+    height: 720,
+    rotatable: false,
+    shell: "none",
+  },
+  {
+    id: "poster-3-4",
+    labelKey: "canvas.presetPoster34",
+    category: "presentation",
+    width: 900,
+    height: 1200,
+    rotatable: true,
+    shell: "none",
   },
   {
     id: "custom",

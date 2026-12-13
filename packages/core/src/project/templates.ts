@@ -9,12 +9,47 @@ import type {
   ProposalsIndex,
 } from "../schemas/project.js";
 
+export type ProjectTemplateId = "blank" | "pitch-deck" | "event-poster" | "saas-app";
+
+export interface ProjectTemplateMeta {
+  id: Exclude<ProjectTemplateId, "blank">;
+  category: "deck" | "poster" | "app";
+  frameCount: number;
+  aspectLabel: string;
+  previewColors: [string, string, string];
+}
+
+export const PROJECT_TEMPLATES: ProjectTemplateMeta[] = [
+  {
+    id: "pitch-deck",
+    category: "deck",
+    frameCount: 4,
+    aspectLabel: "16:9",
+    previewColors: ["#111827", "#f8fafc", "#6366f1"],
+  },
+  {
+    id: "event-poster",
+    category: "poster",
+    frameCount: 3,
+    aspectLabel: "3:4",
+    previewColors: ["#18181b", "#f5f0e6", "#ea580c"],
+  },
+  {
+    id: "saas-app",
+    category: "app",
+    frameCount: 2,
+    aspectLabel: "App",
+    previewColors: ["#0f172a", "#ffffff", "#2563eb"],
+  },
+];
+
 export interface StarterProjectInput {
   id: string;
   name: string;
   description: string;
   createdAt: string;
   designSystems: DesignSystemRef[];
+  template?: ProjectTemplateId;
 }
 
 export function createProjectPackageJson(id: string): unknown {
@@ -35,7 +70,6 @@ function createProjectGitignore(): string {
     "node_modules",
     "dist/",
     ".murasaki/dist/",
-    ".murasaki/ds/",
     ".murasaki/.entries/",
     ".DS_Store",
     "*.tsbuildinfo",
@@ -60,395 +94,44 @@ function createTsConfig(): unknown {
   };
 }
 
-function createPriorityFilterPrimitiveTs(): string {
-  return `import { definePrimitive } from "@ui-sdk/core";
-
-/**
- * Framework-free @ui-sdk/core behavior primitive.
- * Runs identically across React, Vue, Svelte, Solid, and Web Components,
- * and automatically registers with window.__MURASAKI_AGENT__ (createAgent).
- */
-export const priorityFilter = definePrimitive({
-  name: "priority-filter",
-  state: () => ({ active: false }),
-  api: (context) => ({
-    toggle: () => {
-      context.store.set({ active: !context.store.get().active });
-    },
-    setActive: (active: boolean) => {
-      context.store.set({ active });
-    },
-  }),
-  slots: (slot) => ({
-    root: slot({
-      attrs: (state) => ({
-        type: "button",
-        "aria-pressed": String(state.active),
-        "data-active": state.active ? "" : undefined,
-      }),
-      press: ({ api }) => api.toggle(),
-    }),
-  }),
-});
-`;
-}
-
-function createHomeMockJson(projectName: string): unknown {
-  return {
-    pageTitle: `${projectName} Overview`,
-    subtitle: "Zero-node_modules Murasaki workspace powered by @ui-sdk + DTCG tokens.",
-    metrics: [
-      { label: "Active Modules", value: 12 },
-      { label: "Conformance", value: "100%" },
-      { label: "Pending Reviews", value: 3 },
-    ],
-    records: [
-      { id: "REC-101", title: "Northwind Billing Flow", status: "Ready", priority: true },
-      { id: "REC-102", title: "Enterprise Seat Permissions", status: "In Review", priority: false },
-    ],
-    primaryActionLabel: "Create Record",
-  };
-}
-
-function createHomePageTsx(primaryDsId?: string): string {
-  const buttonImport = primaryDsId
-    ? `import { Button } from "@ds/${primaryDsId}/button";`
-    : 'import { Button } from "@ui-sdk/react/button";';
-  return `import { useState } from "react";
-import {
-  Dialog,
-  DialogBackdrop,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-  DialogTrigger,
-} from "@ui-sdk/react/dialog";
-import { Field, FieldLabel } from "@ui-sdk/react/field";
-import { Input } from "@ui-sdk/react/input";
-import { createParts } from "@ui-sdk/react/primitive";
-import { Plus, Sparkles, X } from "lucide-react";
-${buttonImport}
-import mockData from "../mocks/home.mock.json";
-import { priorityFilter } from "../primitives/priority-filter";
-
-const PriorityFilterParts = createParts(priorityFilter, { root: "button" });
-
-export interface HomeRecord {
-  id: string;
-  title: string;
-  status: string;
-  priority: boolean;
-}
-
-export interface HomePageProps {
-  empty?: boolean;
-  initialDialogOpen?: boolean;
-  titleOverride?: string;
-}
-
-export function HomePage({
-  empty = false,
-  initialDialogOpen = false,
-  titleOverride,
-}: HomePageProps = {}) {
-  const [records, setRecords] = useState<HomeRecord[]>(empty ? [] : mockData.records);
-  const [priorityOnly, setPriorityOnly] = useState(false);
-  const [dialogOpen, setDialogOpen] = useState(initialDialogOpen);
-  const [newTitle, setNewTitle] = useState("");
-
-  const visibleRecords = priorityOnly ? records.filter((r) => r.priority) : records;
-
-  function handleCreate() {
-    const trimmed = newTitle.trim();
-    if (!trimmed) return;
-    setRecords((prev) => [
-      {
-        id: \`REC-\${101 + prev.length}\`,
-        title: trimmed,
-        status: "Draft",
-        priority: true,
-      },
-      ...prev,
-    ]);
-    setNewTitle("");
-    setDialogOpen(false);
-  }
-
+function createHomePageTsx(projectName: string, primaryDsId?: string): string {
+  const safeName = JSON.stringify(projectName);
+  void primaryDsId;
+  return `export function HomePage() {
   return (
     <main
-      className="min-h-screen p-6 md:p-8 flex flex-col gap-6"
+      className="min-h-screen p-8 flex items-center justify-center"
       style={{
-        background: "var(--semantic-bg-canvas)",
-        color: "var(--semantic-text-primary)",
+        background: "var(--semantic-bg-canvas, #ffffff)",
+        color: "var(--semantic-text-primary, #111827)",
         fontFamily: "system-ui, -apple-system, sans-serif",
       }}
     >
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b pb-5" style={{ borderColor: "var(--semantic-border-default)" }}>
-        <div className="flex flex-col gap-1">
-          <h1 className="text-2xl font-semibold tracking-tight m-0">
-            {titleOverride ? titleOverride : mockData.pageTitle}
-          </h1>
-          <p className="text-sm opacity-70 m-0">{mockData.subtitle}</p>
-        </div>
-        <div className="flex items-center gap-2.5">
-          <PriorityFilterParts.Root
-            aria-label="Priority Only"
-            onClick={() => setPriorityOnly((v) => !v)}
-            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-md border text-xs font-medium cursor-pointer transition-colors data-[active]:bg-amber-50 data-[active]:border-amber-500 data-[active]:text-amber-900"
-            style={{
-              background: "var(--semantic-bg-surface)",
-              borderColor: "var(--semantic-border-default)",
-            }}
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            Priority Only
-          </PriorityFilterParts.Root>
-
-          <Dialog open={dialogOpen} onOpenChange={(next) => setDialogOpen(next)}>
-            <DialogTrigger
-              data-murasaki-component="button"
-              data-variant="primary"
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 text-sm font-medium cursor-pointer border"
-              style={{
-                borderRadius: "var(--component-button-radius)",
-                background: "var(--semantic-accent-primary)",
-                color: "var(--semantic-text-on-accent)",
-                borderColor: "var(--semantic-accent-primary)",
-              }}
-            >
-              <Plus className="w-4 h-4" />
-              {mockData.primaryActionLabel}
-            </DialogTrigger>
-            <DialogBackdrop className="fixed inset-0 bg-black/25 backdrop-blur-[1px]" />
-            <DialogContent
-              className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[min(420px,92vw)] rounded-xl border p-6 shadow-2xl flex flex-col gap-4"
-              style={{
-                background: "var(--semantic-bg-surface)",
-                borderColor: "var(--semantic-border-default)",
-              }}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex flex-col gap-1">
-                  <DialogTitle className="text-base font-semibold m-0">Create Record</DialogTitle>
-                  <DialogDescription className="text-xs opacity-70 m-0">
-                    Add a new module record powered by @ui-sdk/react Dialog &amp; Field.
-                  </DialogDescription>
-                </div>
-                <DialogClose
-                  aria-label="Close dialog"
-                  className="p-1 rounded-md hover:bg-black/5 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </DialogClose>
-              </div>
-              <Field name="recordTitle">
-                <FieldLabel className="text-xs font-medium">Record Title</FieldLabel>
-                <Input
-                  value={newTitle}
-                  onValueChange={(value) => setNewTitle(value)}
-                  placeholder="e.g. Q4 Approval Workflow"
-                  className="mt-1.5 w-full h-9 px-3 rounded-md border text-sm"
-                  style={{
-                    background: "var(--semantic-bg-canvas)",
-                    borderColor: "var(--semantic-border-default)",
-                  }}
-                />
-              </Field>
-              <div className="flex justify-end gap-2 pt-1">
-                <DialogClose
-                  className="h-9 px-3 rounded-md border text-xs font-medium cursor-pointer"
-                  style={{
-                    background: "var(--semantic-bg-surface)",
-                    borderColor: "var(--semantic-border-default)",
-                  }}
-                >
-                  Cancel
-                </DialogClose>
-                <Button onClick={handleCreate}>Save Record</Button>
-              </div>
-            </DialogContent>
-          </Dialog>
-        </div>
-      </header>
-
-      <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        {mockData.metrics.map((metric) => (
-          <div
-            key={metric.label}
-            className="rounded-xl border p-4 flex flex-col gap-1.5"
-            style={{
-              background: "var(--semantic-bg-surface)",
-              borderColor: "var(--semantic-border-default)",
-            }}
-          >
-            <div className="text-xs opacity-65">{metric.label}</div>
-            <div className="text-2xl font-semibold tabular-nums">{metric.value}</div>
-          </div>
-        ))}
-      </section>
-
-      <section className="flex flex-col gap-2.5" data-testid="records-list">
-        <div className="flex items-center justify-between text-xs opacity-70">
-          <span>Records ({visibleRecords.length})</span>
-          <span>Live @ui-sdk + DTCG Tokens</span>
-        </div>
-        {visibleRecords.length === 0 ? (
-          <div
-            className="rounded-xl border border-dashed p-10 text-center flex flex-col items-center gap-3"
-            style={{
-              background: "var(--semantic-bg-surface)",
-              borderColor: "var(--semantic-border-default)",
-            }}
-          >
-            <div className="text-sm font-medium">No records match the current filter</div>
-            <p className="text-xs opacity-65 m-0 max-w-sm">
-              Use Create Record above or clear the Priority filter to inspect active items.
-            </p>
-          </div>
-        ) : (
-          visibleRecords.map((rec) => (
-            <div
-              key={rec.id}
-              data-murasaki-component="record-row"
-              className="rounded-xl border px-4 py-3 flex items-center justify-between gap-3"
-              style={{
-                background: "var(--semantic-bg-surface)",
-                borderColor: "var(--semantic-border-default)",
-              }}
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <span className="font-mono text-xs opacity-60">{rec.id}</span>
-                <span className="text-sm font-medium truncate">{rec.title}</span>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {rec.priority && (
-                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-medium">
-                    Priority
-                  </span>
-                )}
-                <span className="text-[11px] px-2 py-0.5 rounded-full bg-black/5 font-medium">
-                  {rec.status}
-                </span>
-              </div>
-            </div>
-          ))
-        )}
-      </section>
+      <div className="text-center flex flex-col gap-2">
+        <h1 className="text-xl font-semibold tracking-tight m-0">{${safeName}}</h1>
+      </div>
     </main>
   );
 }
 `;
 }
 
-function createInitialCanvasJson(projectName: string): CanvasDocument {
+function createInitialCanvasJson(): CanvasDocument {
   return {
     schemaVersion: "1",
     activePage: "overview",
     pages: [{ id: "overview", name: "Overview" }],
-    groups: {
-      "home-states": {
-        page: "overview",
-        title: `${projectName} · Key States`,
-        kind: "states",
-        frames: ["overview-default", "overview-empty", "overview-narrow"],
-      },
-    },
-    frames: {
-      "overview-default": {
-        page: "overview",
-        title: "Overview · Default",
-        stateTag: "default",
-        file: "src/pages/HomePage.tsx",
-        export: "HomePage",
-        props: {},
-        x: 0,
-        y: 0,
-        w: 1280,
-        h: 820,
-      },
-      "overview-empty": {
-        page: "overview",
-        title: "Overview · Empty State",
-        stateTag: "empty",
-        file: "src/pages/HomePage.tsx",
-        export: "HomePage",
-        props: { empty: true, titleOverride: "Overview · Empty State" },
-        x: 1380,
-        y: 0,
-        w: 1280,
-        h: 820,
-      },
-      "overview-narrow": {
-        page: "overview",
-        title: "Overview · Narrow 390",
-        stateTag: "mobile",
-        file: "src/pages/HomePage.tsx",
-        export: "HomePage",
-        props: {},
-        x: 2760,
-        y: 0,
-        w: 390,
-        h: 820,
-      },
-    },
-    edges: [
-      {
-        id: "edge-default-empty",
-        page: "overview",
-        from: "overview-default",
-        to: "overview-empty",
-        label: "Zero filter matches",
-      },
-    ],
-    notes: {
-      "note-states": {
-        page: "overview",
-        kind: "sticky",
-        x: 0,
-        y: 872,
-        w: 440,
-        text: "Pages follow UI = f(props). Map states directly in murasaki.canvas.json via { file, export, props } and navigate across frames with useRouter() from @murasaki/runtime.",
-      },
-    },
+    groups: {},
+    frames: {},
+    edges: [],
+    notes: {},
   };
 }
 
 function createInitialFlowsJson(): PresentationFlowsDocument {
   return {
     schemaVersion: "1",
-    flows: [
-      {
-        id: "create-record-walkthrough",
-        title: "Create Record Walkthrough",
-        description:
-          "Opens the Create Record dialog, fills a title via @ui-sdk agent bridge, and saves it live.",
-        startFrameId: "overview-default",
-        steps: [
-          {
-            ref: "Create Record",
-            action: "setOpen",
-            args: [true],
-            narrate: "Open the Create Record dialog via @ui-sdk/react Dialog.",
-            delayMs: 700,
-          },
-          {
-            ref: "Record Title",
-            action: "setValue",
-            args: ["Enterprise Audit Trail"],
-            narrate: "Enter a new record title into the accessible Field Input.",
-            delayMs: 700,
-          },
-          {
-            ref: "Save Record",
-            action: "press",
-            narrate: "Submit and verify the new record appears at the top of the list.",
-            delayMs: 600,
-            assertText: "Enterprise Audit Trail",
-          },
-        ],
-      },
-    ],
+    flows: [],
   };
 }
 
@@ -461,9 +144,629 @@ export function App() {
 `;
 }
 
+function createPitchDeckFiles(projectName: string): {
+  canvas: CanvasDocument;
+  files: Record<string, string>;
+} {
+  const safeTitle = JSON.stringify(projectName);
+  const deckTsx = `import { ArrowUpRight, Layers, Sparkles, TrendingUp, Zap } from "lucide-react";
+
+const DECK_TITLE = ${safeTitle};
+
+function SlideShell({
+  index,
+  total,
+  dark = false,
+  children,
+}: {
+  index: number;
+  total: number;
+  dark?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <div
+      className={
+        dark
+          ? "relative flex h-[720px] w-[1280px] flex-col justify-between overflow-hidden bg-zinc-950 p-16 text-zinc-50"
+          : "relative flex h-[720px] w-[1280px] flex-col justify-between overflow-hidden bg-white p-16 text-zinc-900"
+      }
+      style={{ fontFamily: "system-ui, -apple-system, BlinkMacSystemFont, sans-serif" }}
+    >
+      <div className="flex items-center justify-between text-xs font-medium tracking-widest uppercase opacity-60">
+        <span>{DECK_TITLE}</span>
+        <span className="font-mono">
+          {String(index).padStart(2, "0")} / {String(total).padStart(2, "0")}
+        </span>
+      </div>
+      <div className="flex flex-1 flex-col justify-center">{children}</div>
+      <div className="flex items-center justify-between border-t border-current/10 pt-5 text-xs opacity-50">
+        <span>Murasaki Presentation Deck</span>
+        <span>16:9 Widescreen · Press ← / → to navigate</span>
+      </div>
+    </div>
+  );
+}
+
+export function CoverSlide() {
+  return (
+    <SlideShell index={1} total={4} dark>
+      <div className="max-w-4xl space-y-6">
+        <div className="inline-flex items-center gap-2 rounded-full border border-indigo-400/30 bg-indigo-500/15 px-3.5 py-1.5 text-xs font-medium text-indigo-300">
+          <Sparkles className="size-3.5" />
+          <span>Product Vision · 2026</span>
+        </div>
+        <h1 className="text-6xl font-semibold tracking-tight leading-[1.08]">{DECK_TITLE}</h1>
+        <p className="max-w-2xl text-xl leading-relaxed text-zinc-400">
+          A clear narrative arc structured across a 2×2 visual canvas grid — editable directly as
+          live components and playable fullscreen with keyboard controls.
+        </p>
+      </div>
+    </SlideShell>
+  );
+}
+
+export function ProblemSlide() {
+  const points = [
+    {
+      num: "01",
+      title: "Fragmented Design Artifacts",
+      desc: "Static slides drift away from live UI components within days of every release.",
+    },
+    {
+      num: "02",
+      title: "Slow Visual Alignment",
+      desc: "Long text specs hide layout trade-offs until engineering has already built them.",
+    },
+    {
+      num: "03",
+      title: "Manual Multi-Format Redraws",
+      desc: "Product reviews, pitch decks, and launch visuals all duplicate the same data.",
+    },
+  ];
+  return (
+    <SlideShell index={2} total={4}>
+      <div className="space-y-10">
+        <div className="space-y-2">
+          <p className="text-xs font-semibold tracking-widest text-indigo-600 uppercase">
+            01 · The Problem
+          </p>
+          <h2 className="text-4xl font-semibold tracking-tight">
+            Why static decks slow down product teams
+          </h2>
+        </div>
+        <div className="grid grid-cols-3 gap-6">
+          {points.map((pt) => (
+            <div key={pt.num} className="rounded-2xl border border-zinc-200 bg-zinc-50/70 p-7">
+              <div className="font-mono text-sm font-semibold text-indigo-600">{pt.num}</div>
+              <h3 className="mt-4 text-xl font-semibold text-zinc-900">{pt.title}</h3>
+              <p className="mt-2.5 text-sm leading-relaxed text-zinc-600">{pt.desc}</p>
+            </div>
+          ))}
+        </div>
+      </div>
+    </SlideShell>
+  );
+}
+
+export function SolutionSlide() {
+  const pillars = [
+    { icon: Layers, title: "Live Grid Canvas", desc: "Inspect all slides together in a 2×2 grid." },
+    { icon: Zap, title: "Instant Present Mode", desc: "Fullscreen 16:9 playback with ← / → keys." },
+    { icon: TrendingUp, title: "Design System Backed", desc: "Reuse real components and data tokens." },
+  ];
+  return (
+    <SlideShell index={3} total={4}>
+      <div className="grid grid-cols-12 items-center gap-10">
+        <div className="col-span-5 space-y-4">
+          <p className="text-xs font-semibold tracking-widest text-indigo-600 uppercase">
+            02 · The Approach
+          </p>
+          <h2 className="text-4xl font-semibold tracking-tight leading-tight">
+            One canvas for product UI, decks, and campaign visuals
+          </h2>
+          <p className="text-base leading-relaxed text-zinc-600">
+            Author slides as clean React layouts with deterministic spacing, then iterate visually
+            with AI right on the canvas.
+          </p>
+        </div>
+        <div className="col-span-7 flex flex-col gap-4">
+          {pillars.map((item) => {
+            const Icon = item.icon;
+            return (
+              <div
+                key={item.title}
+                className="flex items-start gap-4 rounded-2xl border border-zinc-200 bg-white p-6 shadow-xs"
+              >
+                <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+                  <Icon className="size-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-semibold text-zinc-900">{item.title}</h3>
+                  <p className="mt-1 text-sm text-zinc-600">{item.desc}</p>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </SlideShell>
+  );
+}
+
+export function MetricsSlide() {
+  const stats = [
+    { label: "Faster design alignment", value: "3.4×", delta: "+68% YoY" },
+    { label: "Reusable visual blocks", value: "100%", delta: "Zero redraws" },
+    { label: "Time to clickable deck", value: "12 min", delta: "Down from 2d" },
+  ];
+  return (
+    <SlideShell index={4} total={4} dark>
+      <div className="space-y-10">
+        <div className="space-y-2">
+          <p className="text-xs font-semibold tracking-widest text-indigo-400 uppercase">
+            03 · Impact & Next Steps
+          </p>
+          <h2 className="text-4xl font-semibold tracking-tight">
+            Measurable leverage across every launch
+          </h2>
+        </div>
+        <div className="grid grid-cols-3 gap-6">
+          {stats.map((s) => (
+            <div
+              key={s.label}
+              className="rounded-2xl border border-zinc-800 bg-zinc-900/80 p-8"
+            >
+              <div className="flex items-center justify-between text-xs text-emerald-400">
+                <span className="font-mono">{s.delta}</span>
+                <ArrowUpRight className="size-4" />
+              </div>
+              <div className="mt-5 text-5xl font-semibold tracking-tight tabular-nums">{s.value}</div>
+              <div className="mt-2 text-sm text-zinc-400">{s.label}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </SlideShell>
+  );
+}
+`;
+
+  const canvas: CanvasDocument = {
+    schemaVersion: "1",
+    activePage: "deck",
+    pages: [{ id: "deck", name: "Deck Slides" }],
+    groups: {
+      "grp-slides": {
+        page: "deck",
+        title: "16:9 Pitch Deck (2×2 Grid)",
+        kind: "flow",
+        frames: ["slide-1-cover", "slide-2-problem", "slide-3-solution", "slide-4-metrics"],
+      },
+    },
+    frames: {
+      "slide-1-cover": {
+        page: "deck",
+        title: "01 · Cover",
+        file: "src/slides/PitchDeck.tsx",
+        export: "CoverSlide",
+        x: 0,
+        y: 0,
+        w: 1280,
+        h: 720,
+      },
+      "slide-2-problem": {
+        page: "deck",
+        title: "02 · Problem",
+        file: "src/slides/PitchDeck.tsx",
+        export: "ProblemSlide",
+        x: 1360,
+        y: 0,
+        w: 1280,
+        h: 720,
+      },
+      "slide-3-solution": {
+        page: "deck",
+        title: "03 · Solution",
+        file: "src/slides/PitchDeck.tsx",
+        export: "SolutionSlide",
+        x: 0,
+        y: 800,
+        w: 1280,
+        h: 720,
+      },
+      "slide-4-metrics": {
+        page: "deck",
+        title: "04 · Impact",
+        file: "src/slides/PitchDeck.tsx",
+        export: "MetricsSlide",
+        x: 1360,
+        y: 800,
+        w: 1280,
+        h: 720,
+      },
+    },
+    edges: [],
+    notes: {},
+  };
+
+  return {
+    canvas,
+    files: {
+      "src/slides/PitchDeck.tsx": deckTsx,
+      "src/App.tsx": `import { CoverSlide } from "./slides/PitchDeck";\n\nexport function App() {\n  return <CoverSlide />;\n}\n`,
+    },
+  };
+}
+
+function createEventPosterFiles(projectName: string): {
+  canvas: CanvasDocument;
+  files: Record<string, string>;
+} {
+  const safeTitle = JSON.stringify(projectName);
+  const postersTsx = `import { Calendar, MapPin, Sparkles } from "lucide-react";
+
+const EVENT_TITLE = ${safeTitle};
+
+export function HeroPoster() {
+  return (
+    <div
+      className="flex h-[1200px] w-[900px] flex-col justify-between bg-[#f5f0e6] p-14 text-zinc-950"
+      style={{ fontFamily: "system-ui, -apple-system, BlinkMacSystemFont, sans-serif" }}
+    >
+      <div className="flex items-center justify-between border-b border-zinc-950/15 pb-6 text-xs font-semibold tracking-[0.22em] uppercase">
+        <span>Annual Design Symposium</span>
+        <span>Edition 04</span>
+      </div>
+
+      <div className="space-y-8">
+        <div className="inline-flex items-center gap-2 rounded-full bg-orange-600 px-4 py-1.5 text-xs font-semibold tracking-wider text-white uppercase">
+          <Sparkles className="size-3.5" />
+          <span>Keynote & Live Studio</span>
+        </div>
+        <h1 className="text-[84px] font-bold tracking-[-0.04em] leading-[0.95]">
+          {EVENT_TITLE}
+        </h1>
+        <p className="max-w-xl text-2xl leading-relaxed text-zinc-700">
+          Craft, systems thinking, and AI-assisted visual prototyping in one afternoon.
+        </p>
+      </div>
+
+      <div className="grid grid-cols-2 gap-6 border-t border-zinc-950/15 pt-8">
+        <div className="flex items-start gap-3">
+          <Calendar className="mt-1 size-5 text-orange-600" />
+          <div>
+            <div className="text-xs font-semibold tracking-wider text-zinc-500 uppercase">Date</div>
+            <div className="mt-1 text-lg font-semibold">Oct 24 · 14:00 – 19:00</div>
+          </div>
+        </div>
+        <div className="flex items-start gap-3">
+          <MapPin className="mt-1 size-5 text-orange-600" />
+          <div>
+            <div className="text-xs font-semibold tracking-wider text-zinc-500 uppercase">Venue</div>
+            <div className="mt-1 text-lg font-semibold">West Bund Art Center, Hall B</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function LineupPoster() {
+  const speakers = [
+    { name: "Lin Shen", role: "Design Systems Lead", topic: "Tokens Beyond Static Specs" },
+    { name: "Maya Chen", role: "Creative Technologist", topic: "Interactive Grids & Motion" },
+    { name: "Kenji Sato", role: "Staff Product Designer", topic: "Co-Designing with Agents" },
+  ];
+  return (
+    <div
+      className="flex h-[1200px] w-[900px] flex-col justify-between bg-zinc-950 p-14 text-zinc-50"
+      style={{ fontFamily: "system-ui, -apple-system, BlinkMacSystemFont, sans-serif" }}
+    >
+      <div className="flex items-center justify-between border-b border-zinc-800 pb-6 text-xs font-semibold tracking-[0.22em] text-zinc-400 uppercase">
+        <span>{EVENT_TITLE}</span>
+        <span>Featured Speakers</span>
+      </div>
+
+      <div className="space-y-8">
+        <h2 className="text-5xl font-bold tracking-tight">Three voices on living interfaces</h2>
+        <div className="divide-y divide-zinc-800 border-y border-zinc-800">
+          {speakers.map((sp, idx) => (
+            <div key={sp.name} className="flex items-baseline justify-between gap-6 py-8">
+              <span className="font-mono text-sm text-orange-500">0{idx + 1}</span>
+              <div className="flex-1">
+                <div className="text-3xl font-semibold">{sp.name}</div>
+                <div className="mt-1 text-sm text-zinc-400">{sp.role}</div>
+              </div>
+              <div className="max-w-xs text-right text-lg font-medium text-zinc-200">{sp.topic}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex items-center justify-between text-xs tracking-widest text-zinc-500 uppercase">
+        <span>Free RSVP · Limited 200 Seats</span>
+        <span>murasaki.studio/events</span>
+      </div>
+    </div>
+  );
+}
+
+export function SchedulePoster() {
+  const slots = [
+    { time: "14:00", title: "Opening Keynote", note: "Main Hall" },
+    { time: "15:15", title: "Live Design System Breakdown", note: "Studio Stage" },
+    { time: "16:30", title: "Interactive Canvas Critique", note: "Workshop Room" },
+    { time: "17:45", title: "Mixer & Open Demos", note: "Atrium" },
+  ];
+  return (
+    <div
+      className="flex h-[1200px] w-[900px] flex-col justify-between bg-orange-600 p-14 text-white"
+      style={{ fontFamily: "system-ui, -apple-system, BlinkMacSystemFont, sans-serif" }}
+    >
+      <div className="flex items-center justify-between border-b border-white/25 pb-6 text-xs font-semibold tracking-[0.22em] uppercase">
+        <span>{EVENT_TITLE}</span>
+        <span>Agenda</span>
+      </div>
+
+      <div className="space-y-8">
+        <h2 className="text-6xl font-bold tracking-tight">Afternoon Schedule</h2>
+        <div className="space-y-4">
+          {slots.map((s) => (
+            <div
+              key={s.time}
+              className="flex items-center justify-between rounded-2xl bg-black/15 px-7 py-6 backdrop-blur-xs"
+            >
+              <span className="font-mono text-2xl font-semibold">{s.time}</span>
+              <span className="flex-1 px-8 text-2xl font-semibold">{s.title}</span>
+              <span className="rounded-full bg-white/20 px-3.5 py-1 text-xs font-medium uppercase tracking-wider">
+                {s.note}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="text-sm font-medium text-white/85">
+        Doors open at 13:30 · Coffee & light refreshments provided.
+      </div>
+    </div>
+  );
+}
+`;
+
+  const canvas: CanvasDocument = {
+    schemaVersion: "1",
+    activePage: "posters",
+    pages: [{ id: "posters", name: "Poster Series" }],
+    groups: {
+      "grp-posters": {
+        page: "posters",
+        title: "3:4 Campaign Poster Series",
+        kind: "variants",
+        frames: ["poster-hero", "poster-lineup", "poster-schedule"],
+      },
+    },
+    frames: {
+      "poster-hero": {
+        page: "posters",
+        title: "01 · Hero Poster",
+        file: "src/posters/EventPosters.tsx",
+        export: "HeroPoster",
+        x: 0,
+        y: 0,
+        w: 900,
+        h: 1200,
+      },
+      "poster-lineup": {
+        page: "posters",
+        title: "02 · Speaker Lineup",
+        file: "src/posters/EventPosters.tsx",
+        export: "LineupPoster",
+        x: 980,
+        y: 0,
+        w: 900,
+        h: 1200,
+      },
+      "poster-schedule": {
+        page: "posters",
+        title: "03 · Schedule",
+        file: "src/posters/EventPosters.tsx",
+        export: "SchedulePoster",
+        x: 1960,
+        y: 0,
+        w: 900,
+        h: 1200,
+      },
+    },
+    edges: [],
+    notes: {},
+  };
+
+  return {
+    canvas,
+    files: {
+      "src/posters/EventPosters.tsx": postersTsx,
+      "src/App.tsx": `import { HeroPoster } from "./posters/EventPosters";\n\nexport function App() {\n  return <HeroPoster />;\n}\n`,
+    },
+  };
+}
+
+function createSaasAppFiles(projectName: string): {
+  canvas: CanvasDocument;
+  files: Record<string, string>;
+} {
+  const safeTitle = JSON.stringify(projectName);
+  const overviewTsx = `import { useRouter } from "@murasaki/runtime";
+import { Activity, ArrowRight, CheckCircle2, Layers, Users } from "lucide-react";
+
+const APP_TITLE = ${safeTitle};
+
+export function OverviewPage() {
+  const router = useRouter();
+  const metrics = [
+    { label: "Active Workspaces", value: "1,284", icon: Layers },
+    { label: "Team Members", value: "48", icon: Users },
+    { label: "Deployment Health", value: "99.94%", icon: Activity },
+  ];
+
+  return (
+    <div
+      className="min-h-screen bg-zinc-50 text-zinc-900"
+      style={{ fontFamily: "system-ui, -apple-system, BlinkMacSystemFont, sans-serif" }}
+    >
+      <header className="flex h-14 items-center justify-between border-b border-zinc-200 bg-white px-8">
+        <div className="flex items-center gap-2.5 text-sm font-semibold">
+          <span className="size-2.5 rounded-full bg-blue-600" />
+          <span>{APP_TITLE}</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => router.push("mobile-summary")}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800"
+        >
+          <span>Open Mobile View</span>
+          <ArrowRight className="size-3.5" />
+        </button>
+      </header>
+      <main className="mx-auto max-w-5xl space-y-6 p-8">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Workspace Overview</h1>
+          <p className="mt-1 text-sm text-zinc-500">
+            Live starter workspace ready for AI iteration and Design System binding.
+          </p>
+        </div>
+        <div className="grid grid-cols-3 gap-4">
+          {metrics.map((m) => {
+            const Icon = m.icon;
+            return (
+              <div key={m.label} className="rounded-xl border border-zinc-200 bg-white p-5 shadow-2xs">
+                <div className="flex items-center justify-between text-xs text-zinc-500">
+                  <span>{m.label}</span>
+                  <Icon className="size-4 text-zinc-400" />
+                </div>
+                <div className="mt-3 text-3xl font-semibold tabular-nums">{m.value}</div>
+              </div>
+            );
+          })}
+        </div>
+        <div className="rounded-xl border border-zinc-200 bg-white p-5 shadow-2xs">
+          <div className="text-sm font-semibold">Recent Releases</div>
+          <div className="mt-3 divide-y divide-zinc-100 text-sm">
+            {["v2.4.0 · Navigation shell refresh", "v2.3.1 · Billing checkout fixes"].map((item) => (
+              <div key={item} className="flex items-center justify-between py-3">
+                <span className="flex items-center gap-2">
+                  <CheckCircle2 className="size-4 text-emerald-600" />
+                  <span>{item}</span>
+                </span>
+                <span className="font-mono text-xs text-zinc-400">Production</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </main>
+    </div>
+  );
+}
+`;
+
+  const mobileTsx = `import { useRouter } from "@murasaki/runtime";
+import { ArrowLeft, CheckCircle2 } from "lucide-react";
+
+const APP_TITLE = ${safeTitle};
+
+export function MobileSummaryPage() {
+  const router = useRouter();
+  return (
+    <div
+      className="min-h-screen bg-white p-5 text-zinc-900"
+      style={{ fontFamily: "system-ui, -apple-system, BlinkMacSystemFont, sans-serif" }}
+    >
+      <div className="flex items-center justify-between border-b border-zinc-100 pb-4">
+        <button
+          type="button"
+          onClick={() => router.push("desktop-overview")}
+          className="inline-flex items-center gap-1 text-xs font-medium text-zinc-600"
+        >
+          <ArrowLeft className="size-3.5" />
+          <span>Overview</span>
+        </button>
+        <span className="text-xs font-semibold">{APP_TITLE}</span>
+      </div>
+      <div className="mt-5 space-y-4">
+        <div className="rounded-2xl bg-zinc-950 p-5 text-white">
+          <div className="text-xs text-zinc-400">Deployment Health</div>
+          <div className="mt-2 text-3xl font-semibold tabular-nums">99.94%</div>
+        </div>
+        <div className="space-y-2">
+          <div className="text-xs font-semibold text-zinc-500 uppercase">Status</div>
+          {["API Gateway · Healthy", "Realtime Workers · Healthy"].map((row) => (
+            <div
+              key={row}
+              className="flex items-center gap-2.5 rounded-xl border border-zinc-200 px-3.5 py-3 text-sm"
+            >
+              <CheckCircle2 className="size-4 text-emerald-600" />
+              <span>{row}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+`;
+
+  const canvas: CanvasDocument = {
+    schemaVersion: "1",
+    activePage: "overview",
+    pages: [{ id: "overview", name: "App Screens" }],
+    groups: {},
+    frames: {
+      "desktop-overview": {
+        page: "overview",
+        title: "Desktop · Overview",
+        file: "src/pages/OverviewPage.tsx",
+        export: "OverviewPage",
+        x: 0,
+        y: 0,
+        w: 1440,
+        h: 900,
+      },
+      "mobile-summary": {
+        page: "overview",
+        title: "Mobile · Companion",
+        file: "src/pages/MobileSummaryPage.tsx",
+        export: "MobileSummaryPage",
+        x: 1520,
+        y: 0,
+        w: 393,
+        h: 852,
+      },
+    },
+    edges: [
+      {
+        id: "e-overview-mobile",
+        page: "overview",
+        from: "desktop-overview",
+        to: "mobile-summary",
+        label: "Mobile view",
+      },
+    ],
+    notes: {},
+  };
+
+  return {
+    canvas,
+    files: {
+      "src/pages/OverviewPage.tsx": overviewTsx,
+      "src/pages/MobileSummaryPage.tsx": mobileTsx,
+      "src/App.tsx": `import { OverviewPage } from "./pages/OverviewPage";\n\nexport function App() {\n  return <OverviewPage />;\n}\n`,
+    },
+  };
+}
+
 /**
- * Write the initial zero-node_modules Murasaki workspace powered by the pre-bundled @ui-sdk runtime
- * and out-of-tree read-only DesignSystem package references (ADR-0005).
+ * Write a clean zero-node_modules Murasaki workspace powered by the pre-bundled @ui-sdk runtime.
  */
 export async function writeStarterProject(
   sandboxDir: string,
@@ -486,29 +789,32 @@ export async function writeStarterProject(
   const emptyExceptions: ExceptionLedger = { exceptions: [] };
   const emptyProposals: ProposalsIndex = { proposals: [] };
 
+  const templateKind = input.template ?? "blank";
+  const templateBundle =
+    templateKind === "pitch-deck"
+      ? createPitchDeckFiles(input.name)
+      : templateKind === "event-poster"
+        ? createEventPosterFiles(input.name)
+        : templateKind === "saas-app"
+          ? createSaasAppFiles(input.name)
+          : {
+              canvas: createInitialCanvasJson(),
+              files: {
+                "src/pages/HomePage.tsx": createHomePageTsx(input.name, primary?.id),
+                "src/App.tsx": createAppTsx(),
+              },
+            };
+
   await Promise.all([
     writeJsonAtomic(path.join(sandboxDir, "murasaki.project.json"), manifest),
     writeJsonAtomic(path.join(sandboxDir, "package.json"), createProjectPackageJson(input.id)),
     writeFileAtomic(path.join(sandboxDir, ".gitignore"), createProjectGitignore()),
     writeJsonAtomic(path.join(sandboxDir, "tsconfig.json"), createTsConfig()),
-    writeFileAtomic(
-      path.join(sandboxDir, "src", "primitives", "priority-filter.ts"),
-      createPriorityFilterPrimitiveTs(),
-    ),
-    writeFileAtomic(
-      path.join(sandboxDir, "src", "pages", "HomePage.tsx"),
-      createHomePageTsx(primary?.id),
-    ),
-    writeJsonAtomic(
-      path.join(sandboxDir, "murasaki.canvas.json"),
-      createInitialCanvasJson(input.name),
-    ),
+    writeJsonAtomic(path.join(sandboxDir, "murasaki.canvas.json"), templateBundle.canvas),
     writeJsonAtomic(path.join(sandboxDir, "murasaki.flows.json"), createInitialFlowsJson()),
-    writeJsonAtomic(
-      path.join(sandboxDir, "src", "mocks", "home.mock.json"),
-      createHomeMockJson(input.name),
+    ...Object.entries(templateBundle.files).map(([rel, content]) =>
+      writeFileAtomic(path.join(sandboxDir, rel), content),
     ),
-    writeFileAtomic(path.join(sandboxDir, "src", "App.tsx"), createAppTsx()),
     writeJsonAtomic(path.join(sandboxDir, ".murasaki", "ddr.json"), emptyDdr),
     writeJsonAtomic(path.join(sandboxDir, ".murasaki", "exceptions.json"), emptyExceptions),
     writeJsonAtomic(path.join(sandboxDir, ".murasaki", "proposals.json"), emptyProposals),

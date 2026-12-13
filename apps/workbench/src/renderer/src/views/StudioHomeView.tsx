@@ -1,26 +1,35 @@
 import {
-  ArrowUpRightIcon,
+  ArrowUpIcon,
   BookOpenIcon,
   BoxIcon,
   ClockIcon,
-  GitBranchIcon,
-  LayersIcon,
+  CopyIcon,
+  ImageIcon,
+  LayoutGridIcon,
   MoreHorizontalIcon,
-  PlusIcon,
+  PresentationIcon,
   RotateCcwIcon,
   SearchIcon,
+  SparklesIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useMemo, useState } from "react";
-import { Button } from "@/components/ui/button";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AgentHarnessPicker } from "@/components/AgentHarnessPicker";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+  DesignSystemPicker,
+  type DesignSystemSelectionItem,
+} from "@/components/DesignSystemPicker";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -28,19 +37,30 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { Kbd } from "@/components/ui/kbd";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { Textarea } from "@/components/ui/textarea";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/store/workbench-store";
 
 type HomeScope = "all" | "projects" | "design-systems";
-type HomeSidebarSelection = "overview" | "trash" | `project:${string}` | `ds:${string}`;
 
-interface ConfirmDeleteTarget {
+interface ConfirmAssetTarget {
   kind: "project" | "design-system";
   id: string;
   name: string;
+}
+
+const FALLBACK_DS_SWATCHES = ["#2563eb", "#0f172a", "#64748b", "#f8fafc"];
+
+function formatShortDate(iso: string | undefined): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}/${month}/${day}`;
 }
 
 function formatTrashedTime(iso: string | undefined): string {
@@ -55,21 +75,22 @@ function formatTrashedTime(iso: string | undefined): string {
   });
 }
 
-interface StudioHomeViewProps {
-  onNewDesignSystem: () => void;
-  onNewProject: () => void;
-}
-
-export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeViewProps) {
+export function StudioHomeView() {
   const { t } = useI18n();
   const {
+    homeSection,
+    setHomeSection,
     designSystems,
     trashedDesignSystems,
     projects,
     trashedProjects,
     openProjectWorkspace,
     openDesignSystemWorkspace,
-    setCommandPaletteOpen,
+    createFromHomePrompt,
+    initProject,
+    ensureProjectPreview,
+    duplicateProject,
+    duplicateDesignSystem,
     trashProject,
     restoreProject,
     deleteProjectPermanently,
@@ -80,47 +101,60 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
     busy,
   } = useWorkbenchStore();
 
-  const [selection, setSelection] = useState<HomeSidebarSelection>("overview");
   const [scope, setScope] = useState<HomeScope>("all");
   const [query, setQuery] = useState("");
-  const [confirmDelete, setConfirmDelete] = useState<ConfirmDeleteTarget | null>(null);
+  const [promptKind, setPromptKind] = useState<"project" | "design-system">("project");
+  const [promptText, setPromptText] = useState("");
+  const [promptDesignSystems, setPromptDesignSystems] = useState<DesignSystemSelectionItem[]>([]);
+  const [confirmTrash, setConfirmTrash] = useState<ConfirmAssetTarget | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<ConfirmAssetTarget | null>(null);
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
+
+  const attemptedPreviewIdsRef = useRef<Set<string>>(new Set());
 
   const totalCount = projects.length + designSystems.length;
   const trashedCount = trashedProjects.length + trashedDesignSystems.length;
-  const isTrashView = selection === "trash";
+  const isTrashView = homeSection === "trash";
+
+  // Quietly generate clean first-screen covers in series for existing projects missing preview.jpg
+  useEffect(() => {
+    if (isTrashView) return;
+    const pending = projects.filter(
+      (p) =>
+        (p.frameCount ?? 0) > 0 && !p.previewDataUrl && !attemptedPreviewIdsRef.current.has(p.id),
+    );
+    if (pending.length === 0) return;
+
+    let cancelled = false;
+    void (async () => {
+      for (const project of pending) {
+        if (cancelled) break;
+        attemptedPreviewIdsRef.current.add(project.id);
+        await ensureProjectPreview(project.id);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isTrashView, projects, ensureProjectPreview]);
 
   const filteredProjects = useMemo(() => {
+    if (scope === "design-systems") return [];
     const q = query.trim().toLowerCase();
-    return projects.filter((project) => {
-      if (selection.startsWith("ds:")) {
-        return project.designSystems.some((ref) => ref.id === selection.slice(3));
-      }
-      if (selection.startsWith("project:")) {
-        return project.id === selection.slice(8);
-      }
-      if (scope === "design-systems") return false;
-      if (!q) return true;
-      return (
-        project.name.toLowerCase().includes(q) ||
-        project.id.toLowerCase().includes(q) ||
-        project.designSystems.some((ref) => ref.id.toLowerCase().includes(q))
-      );
-    });
-  }, [projects, selection, scope, query]);
+    if (!q) return projects;
+    return projects.filter(
+      (project) => project.name.toLowerCase().includes(q) || project.id.toLowerCase().includes(q),
+    );
+  }, [projects, scope, query]);
 
   const filteredDesignSystems = useMemo(() => {
+    if (scope === "projects") return [];
     const q = query.trim().toLowerCase();
-    return designSystems.filter((ds) => {
-      if (selection.startsWith("project:")) return false;
-      if (selection.startsWith("ds:")) {
-        return ds.id === selection.slice(3);
-      }
-      if (scope === "projects") return false;
-      if (!q) return true;
-      return ds.name.toLowerCase().includes(q) || ds.id.toLowerCase().includes(q);
-    });
-  }, [designSystems, selection, scope, query]);
+    if (!q) return designSystems;
+    return designSystems.filter(
+      (ds) => ds.name.toLowerCase().includes(q) || ds.id.toLowerCase().includes(q),
+    );
+  }, [designSystems, scope, query]);
 
   const trashedItems = useMemo(() => {
     const items = [
@@ -145,23 +179,21 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
   }, [trashedProjects, trashedDesignSystems, t]);
 
   const affectedProjectsForConfirm = useMemo(() => {
-    if (confirmDelete?.kind !== "design-system") return [];
+    const target = confirmTrash ?? confirmDelete;
+    if (target?.kind !== "design-system") return [];
     return [...projects, ...trashedProjects].filter((p) =>
-      p.designSystems.some((ref) => ref.id === confirmDelete.id),
+      p.designSystems.some((ref) => ref.id === target.id),
     );
-  }, [confirmDelete, projects, trashedProjects]);
+  }, [confirmTrash, confirmDelete, projects, trashedProjects]);
 
-  const handleTrashProject = async (id: string) => {
-    const ok = await trashProject(id);
-    if (ok && selection === `project:${id}`) {
-      setSelection("overview");
-    }
-  };
-
-  const handleTrashDesignSystem = async (id: string) => {
-    const ok = await trashDesignSystem(id);
-    if (ok && selection === `ds:${id}`) {
-      setSelection("overview");
+  const handleConfirmTrash = async () => {
+    if (!confirmTrash) return;
+    const target = confirmTrash;
+    setConfirmTrash(null);
+    if (target.kind === "project") {
+      await trashProject(target.id);
+    } else {
+      await trashDesignSystem(target.id);
     }
   };
 
@@ -181,20 +213,22 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
     await emptyTrash();
   };
 
-  const headingTitle = useMemo(() => {
-    if (selection === "trash") {
-      return t("home.trash");
-    }
-    if (selection.startsWith("project:")) {
-      return projects.find((p) => p.id === selection.slice(8))?.name ?? t("home.projectFallback");
-    }
-    if (selection.startsWith("ds:")) {
-      return designSystems.find((d) => d.id === selection.slice(3))?.name ?? t("home.dsFallback");
-    }
-    return t("nav.workspace");
-  }, [selection, projects, designSystems, t]);
-
   const isEmpty = projects.length === 0 && designSystems.length === 0;
+
+  const handlePromptCreate = async () => {
+    const text = promptText.trim();
+    if (!text || busy) return;
+    const ok = await createFromHomePrompt({
+      kind: promptKind,
+      prompt: text,
+      ...(promptKind === "project" && promptDesignSystems.length > 0
+        ? { designSystems: promptDesignSystems }
+        : {}),
+    });
+    if (ok) {
+      setPromptText("");
+    }
+  };
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden bg-background">
@@ -205,12 +239,12 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
             <button
               type="button"
               onClick={() => {
-                setSelection("overview");
+                setHomeSection("overview");
                 setScope("all");
               }}
               className={cn(
                 "flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-[13px] transition-colors",
-                selection === "overview"
+                !isTrashView
                   ? "bg-sidebar-accent font-medium text-foreground"
                   : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground",
               )}
@@ -220,18 +254,8 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
               <span className="tabular-nums text-[11px] text-muted-foreground">{totalCount}</span>
             </button>
 
-            <div className="mt-5 mb-1.5 flex items-center justify-between px-2.5">
-              <span className="text-[11px] font-medium text-muted-foreground">
-                {t("home.projects")}
-              </span>
-              <button
-                type="button"
-                onClick={onNewProject}
-                className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
-                title={t("home.newProjectTooltip")}
-              >
-                <PlusIcon className="size-3.5" />
-              </button>
+            <div className="mt-5 mb-1.5 px-2.5 text-[11px] font-medium text-muted-foreground">
+              {t("home.projects")}
             </div>
 
             {projects.length === 0 ? (
@@ -239,64 +263,57 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
                 {t("home.noProjectsYet")}
               </p>
             ) : (
-              projects.map((project) => {
-                const key: HomeSidebarSelection = `project:${project.id}`;
-                return (
-                  <div
-                    key={project.id}
-                    className={cn(
-                      "group relative flex h-8 items-center rounded-md transition-colors",
-                      selection === key
-                        ? "bg-sidebar-accent font-medium text-foreground"
-                        : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground",
-                    )}
+              projects.map((project) => (
+                <div
+                  key={project.id}
+                  className="group relative flex h-8 items-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-foreground"
+                >
+                  <button
+                    type="button"
+                    onClick={() => void openProjectWorkspace(project.id)}
+                    className="flex h-full min-w-0 flex-1 items-center gap-2 px-2.5 pr-7 text-left text-[13px]"
                   >
-                    <button
-                      type="button"
-                      onClick={() => setSelection(key)}
-                      onDoubleClick={() => void openProjectWorkspace(project.id)}
-                      className="flex h-full min-w-0 flex-1 items-center gap-2 px-2.5 pr-7 text-left text-[13px]"
-                    >
-                      <BoxIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                      <span className="min-w-0 flex-1 truncate">{project.name}</span>
-                    </button>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <button
-                          type="button"
-                          aria-label={t("home.itemActionsAria", { name: project.name })}
-                          className="absolute right-1 flex size-6 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-background/70 hover:text-foreground group-hover:opacity-100 data-[state=open]:opacity-100"
-                        >
-                          <MoreHorizontalIcon className="size-3.5" />
-                        </button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" className="w-44">
-                        <DropdownMenuItem
-                          onClick={() => void handleTrashProject(project.id)}
-                          className="text-destructive focus:text-destructive"
-                        >
-                          <Trash2Icon className="size-3.5" />
-                          <span>{t("home.moveToTrash")}</span>
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </div>
-                );
-              })
+                    <BoxIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate">{project.name}</span>
+                  </button>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        aria-label={t("home.itemActionsAria", { name: project.name })}
+                        className="absolute right-1 flex size-6 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-background/70 hover:text-foreground group-hover:opacity-100 data-[state=open]:opacity-100"
+                      >
+                        <MoreHorizontalIcon className="size-3.5" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-44">
+                      <DropdownMenuItem onClick={() => void duplicateProject(project.id)}>
+                        <CopyIcon className="size-3.5" />
+                        <span>{t("home.duplicate")}</span>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onSelect={() =>
+                          requestAnimationFrame(() =>
+                            setConfirmTrash({
+                              kind: "project",
+                              id: project.id,
+                              name: project.name,
+                            }),
+                          )
+                        }
+                        className="text-destructive focus:text-destructive"
+                      >
+                        <Trash2Icon className="size-3.5" />
+                        <span>{t("home.moveToTrash")}</span>
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              ))
             )}
 
-            <div className="mt-5 mb-1.5 flex items-center justify-between px-2.5">
-              <span className="text-[11px] font-medium text-muted-foreground">
-                {t("home.designSystems")}
-              </span>
-              <button
-                type="button"
-                onClick={onNewDesignSystem}
-                className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
-                title={t("home.newDsTooltip")}
-              >
-                <PlusIcon className="size-3.5" />
-              </button>
+            <div className="mt-5 mb-1.5 px-2.5 text-[11px] font-medium text-muted-foreground">
+              {t("home.designSystems")}
             </div>
 
             {designSystems.length === 0 ? (
@@ -304,62 +321,62 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
                 {t("home.noSystemsYet")}
               </p>
             ) : (
-              designSystems.map((ds) => {
-                const key: HomeSidebarSelection = `ds:${ds.id}`;
-                return (
-                  <div
-                    key={ds.id}
-                    className={cn(
-                      "group relative flex h-8 items-center rounded-md transition-colors",
-                      selection === key
-                        ? "bg-sidebar-accent font-medium text-foreground"
-                        : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground",
-                    )}
+              designSystems.map((ds) => (
+                <div
+                  key={ds.id}
+                  className="group relative flex h-8 items-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-foreground"
+                >
+                  <button
+                    type="button"
+                    onClick={() => void openDesignSystemWorkspace(ds.id)}
+                    className="flex h-full min-w-0 flex-1 items-center gap-2 px-2.5 pr-7 text-left text-[13px]"
                   >
-                    <button
-                      type="button"
-                      onClick={() => setSelection(key)}
-                      onDoubleClick={() => void openDesignSystemWorkspace(ds.id)}
-                      className="flex h-full min-w-0 flex-1 items-center gap-2 px-2.5 pr-7 text-left text-[13px]"
-                    >
-                      <BookOpenIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                      <span className="min-w-0 flex-1 truncate">{ds.name}</span>
-                      <span className="font-mono tabular-nums text-[11px] text-muted-foreground group-hover:hidden">
-                        {ds.currentVersion ? `v${ds.currentVersion}` : t("common.draft")}
-                      </span>
-                    </button>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <button
-                          type="button"
-                          aria-label={t("home.itemActionsAria", { name: ds.name })}
-                          className="absolute right-1 flex size-6 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-background/70 hover:text-foreground group-hover:opacity-100 data-[state=open]:opacity-100"
-                        >
-                          <MoreHorizontalIcon className="size-3.5" />
-                        </button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" className="w-44">
-                        <DropdownMenuItem
-                          onClick={() => void handleTrashDesignSystem(ds.id)}
-                          className="text-destructive focus:text-destructive"
-                        >
-                          <Trash2Icon className="size-3.5" />
-                          <span>{t("home.moveToTrash")}</span>
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </div>
-                );
-              })
+                    <BookOpenIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate">{ds.name}</span>
+                  </button>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        aria-label={t("home.itemActionsAria", { name: ds.name })}
+                        className="absolute right-1 flex size-6 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-background/70 hover:text-foreground group-hover:opacity-100 data-[state=open]:opacity-100"
+                      >
+                        <MoreHorizontalIcon className="size-3.5" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-44">
+                      <DropdownMenuItem onClick={() => void duplicateDesignSystem(ds.id)}>
+                        <CopyIcon className="size-3.5" />
+                        <span>{t("home.duplicate")}</span>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onSelect={() =>
+                          requestAnimationFrame(() =>
+                            setConfirmTrash({
+                              kind: "design-system",
+                              id: ds.id,
+                              name: ds.name,
+                            }),
+                          )
+                        }
+                        className="text-destructive focus:text-destructive"
+                      >
+                        <Trash2Icon className="size-3.5" />
+                        <span>{t("home.moveToTrash")}</span>
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              ))
             )}
           </nav>
         </ScrollArea>
 
-        {/* Trash Nav & Quiet command palette footer */}
-        <div className="mt-2 flex flex-col gap-1 border-t pt-2">
+        {/* Trash Nav */}
+        <div className="mt-2 border-t pt-2">
           <button
             type="button"
-            onClick={() => setSelection("trash")}
+            onClick={() => setHomeSection("trash")}
             className={cn(
               "flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-[13px] transition-colors",
               isTrashView
@@ -373,17 +390,6 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
               <span className="tabular-nums text-[11px] text-muted-foreground">{trashedCount}</span>
             )}
           </button>
-
-          <div className="flex items-center justify-between px-2.5 pt-1 text-[11px] text-muted-foreground">
-            <span className="truncate">{t("nav.commandPalette")}</span>
-            <button
-              type="button"
-              onClick={() => setCommandPaletteOpen(true)}
-              className="transition-opacity hover:opacity-85"
-            >
-              <Kbd>⌘K</Kbd>
-            </button>
-          </div>
         </div>
       </aside>
 
@@ -394,7 +400,7 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div className="flex items-baseline gap-3">
               <h1 className="text-[22px] font-semibold tracking-tight text-foreground">
-                {headingTitle}
+                {isTrashView ? t("home.trash") : t("nav.workspace")}
               </h1>
               <span className="tabular-nums text-xs text-muted-foreground">
                 {isTrashView
@@ -412,40 +418,192 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
               </span>
             </div>
 
-            <div className="flex items-center gap-2">
-              {isTrashView ? (
+            {isTrashView && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={trashedCount === 0 || busy}
+                onClick={() => setConfirmEmptyTrash(true)}
+                className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+              >
+                <Trash2Icon data-icon="inline-start" />
+                {t("home.emptyTrash")}
+              </Button>
+            )}
+          </div>
+
+          {!isTrashView && (
+            <section className="rounded-2xl border bg-card p-4 shadow-2xs">
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-medium text-foreground">
+                  <SparklesIcon className="size-3.5 text-primary" />
+                  <span>{t("home.heroTitle")}</span>
+                </div>
+                <div className="inline-flex h-7 items-center gap-0.5 rounded-lg bg-muted p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setPromptKind("project")}
+                    className={cn(
+                      "inline-flex h-6 items-center gap-1 rounded-md px-2.5 text-xs transition-colors",
+                      promptKind === "project"
+                        ? "bg-card font-medium text-foreground shadow-2xs"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    <BoxIcon className="size-3" />
+                    <span>{t("home.promptModeProject")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPromptKind("design-system")}
+                    className={cn(
+                      "inline-flex h-6 items-center gap-1 rounded-md px-2.5 text-xs transition-colors",
+                      promptKind === "design-system"
+                        ? "bg-card font-medium text-foreground shadow-2xs"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    <BookOpenIcon className="size-3" />
+                    <span>{t("home.promptModeDs")}</span>
+                  </button>
+                </div>
+              </div>
+
+              <Textarea
+                rows={3}
+                value={promptText}
+                onChange={(e) => setPromptText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+                  if (!e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+                    e.preventDefault();
+                    void handlePromptCreate();
+                  }
+                }}
+                placeholder={
+                  promptKind === "project"
+                    ? t("home.promptPlaceholderProject")
+                    : t("home.promptPlaceholderDs")
+                }
+                className="min-h-20 resize-none border-0 bg-muted/35 p-3 text-[13.5px] shadow-none focus-visible:ring-1"
+              />
+
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {promptKind === "project" && (
+                    <DesignSystemPicker
+                      multiple
+                      designSystems={designSystems}
+                      value={promptDesignSystems}
+                      onChange={setPromptDesignSystems}
+                      allowStandalone
+                      side="bottom"
+                      align="start"
+                    />
+                  )}
+                  <AgentHarnessPicker side="bottom" align="start" />
+                </div>
                 <Button
                   size="sm"
-                  variant="outline"
-                  disabled={trashedCount === 0 || busy}
-                  onClick={() => setConfirmEmptyTrash(true)}
-                  className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  disabled={busy || !promptText.trim()}
+                  onClick={() => void handlePromptCreate()}
                 >
-                  <Trash2Icon data-icon="inline-start" />
-                  {t("home.emptyTrash")}
+                  <ArrowUpIcon data-icon="inline-start" />
+                  {t("home.promptSubmit")}
                 </Button>
-              ) : (
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button size="sm">
-                      <PlusIcon data-icon="inline-start" />
-                      {t("home.newBtn")}
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="min-w-48">
-                    <DropdownMenuItem onClick={onNewProject} className="whitespace-nowrap">
-                      <BoxIcon className="size-3.5 shrink-0" />
-                      <span>{t("home.newPureUiProject")}</span>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={onNewDesignSystem} className="whitespace-nowrap">
-                      <BookOpenIcon className="size-3.5 shrink-0" />
-                      <span>{t("home.newDesignSystem")}</span>
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              )}
-            </div>
-          </div>
+              </div>
+            </section>
+          )}
+
+          {!isTrashView && (
+            <section className="flex flex-col gap-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-muted-foreground">
+                  {t("home.templatesHeading")}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                {(
+                  [
+                    {
+                      id: "pitch-deck" as const,
+                      title: t("home.templatePitchDeckTitle"),
+                      desc: t("home.templatePitchDeckDesc"),
+                      badge: t("home.templatePitchDeckBadge"),
+                      icon: PresentationIcon,
+                      swatch: "bg-zinc-900 text-indigo-300",
+                    },
+                    {
+                      id: "event-poster" as const,
+                      title: t("home.templatePosterTitle"),
+                      desc: t("home.templatePosterDesc"),
+                      badge: t("home.templatePosterBadge"),
+                      icon: ImageIcon,
+                      swatch: "bg-[#f5f0e6] text-orange-600",
+                    },
+                    {
+                      id: "saas-app" as const,
+                      title: t("home.templateSaasTitle"),
+                      desc: t("home.templateSaasDesc"),
+                      badge: t("home.templateSaasBadge"),
+                      icon: LayoutGridIcon,
+                      swatch: "bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-300",
+                    },
+                  ] as const
+                ).map((tpl) => {
+                  const Icon = tpl.icon;
+                  return (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        const existingIds = new Set([
+                          ...projects.map((p) => p.id),
+                          ...trashedProjects.map((p) => p.id),
+                        ]);
+                        let slug = `${tpl.id}-demo`;
+                        let n = 2;
+                        while (existingIds.has(slug)) {
+                          slug = `${tpl.id}-demo-${n}`;
+                          n += 1;
+                        }
+                        void initProject({
+                          id: slug,
+                          name: tpl.title,
+                          description: tpl.desc,
+                          template: tpl.id,
+                        });
+                      }}
+                      className="group flex items-start gap-3 rounded-xl border bg-card/80 p-3 text-left transition-all hover:border-foreground/25 hover:bg-card hover:shadow-2xs disabled:pointer-events-none disabled:opacity-50"
+                    >
+                      <span
+                        className={cn(
+                          "mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/60",
+                          tpl.swatch,
+                        )}
+                      >
+                        <Icon className="size-4" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-xs font-medium text-foreground">
+                            {tpl.title}
+                          </span>
+                          <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                            {tpl.badge}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 line-clamp-1 text-[11px] text-muted-foreground">
+                          {tpl.desc}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
           {isTrashView ? (
             trashedCount === 0 ? (
@@ -554,12 +712,12 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
                         key={item.id}
                         type="button"
                         onClick={() => {
-                          setSelection("overview");
+                          setHomeSection("overview");
                           setScope(item.id);
                         }}
                         className={cn(
                           "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors",
-                          scope === item.id && selection === "overview"
+                          scope === item.id
                             ? "bg-card font-medium text-foreground shadow-2xs"
                             : "text-muted-foreground hover:text-foreground",
                         )}
@@ -584,168 +742,37 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
                 </div>
               )}
 
-              {/* First-Run Onboarding */}
-              {isEmpty ? (
-                <div className="mt-8 grid max-w-2xl grid-cols-1 gap-4 sm:grid-cols-2">
-                  <button
-                    type="button"
-                    onClick={onNewDesignSystem}
-                    className="group flex flex-col gap-3 rounded-xl border bg-card p-5 text-left transition-colors hover:border-foreground/20"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="flex size-8 items-center justify-center rounded-lg bg-muted text-foreground">
-                        <BookOpenIcon className="size-4" />
-                      </span>
-                      <span className="font-mono text-[11px] text-muted-foreground">
-                        {t("home.step1")}
-                      </span>
-                    </div>
-                    <div>
-                      <div className="text-sm font-medium text-foreground">
-                        {t("home.onboardDsTitle")}
-                      </div>
-                      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                        {t("home.onboardDsDesc")}
-                      </p>
-                    </div>
-                    <span className="mt-auto inline-flex items-center gap-1 text-xs font-medium text-primary">
-                      {t("home.onboardDsAction")} <ArrowUpRightIcon className="size-3.5" />
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={onNewProject}
-                    className="group flex flex-col gap-3 rounded-xl border bg-card p-5 text-left transition-colors hover:border-foreground/20"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="flex size-8 items-center justify-center rounded-lg bg-muted text-foreground">
-                        <BoxIcon className="size-4" />
-                      </span>
-                      <span className="font-mono text-[11px] text-muted-foreground">
-                        {t("home.step2")}
-                      </span>
-                    </div>
-                    <div>
-                      <div className="text-sm font-medium text-foreground">
-                        {t("home.onboardProjTitle")}
-                      </div>
-                      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                        {t("home.onboardProjDesc")}
-                      </p>
-                    </div>
-                    <span className="mt-auto inline-flex items-center gap-1 text-xs font-medium text-primary">
-                      {t("home.onboardProjAction")} <ArrowUpRightIcon className="size-3.5" />
-                    </span>
-                  </button>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {/* Gallery Grid */}
+              {!isEmpty && (
+                <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
                   {/* Project Cards */}
-                  {filteredProjects.map((project) => {
-                    const dsSummary =
-                      project.designSystems.map((r) => `${r.id}@${r.version}`).join(" + ") ||
-                      (project.hasLocalDesignSystem ? t("ds.sourceLocal") : t("common.standalone"));
-                    return (
-                      <div
-                        key={project.id}
-                        className="group relative flex flex-col overflow-hidden rounded-xl border bg-card text-left transition-all hover:border-foreground/20 hover:shadow-xs"
-                      >
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <button
-                              type="button"
-                              aria-label={t("home.itemActionsAria", { name: project.name })}
-                              className="absolute top-2.5 right-2.5 z-10 flex size-7 items-center justify-center rounded-md border bg-card/90 text-muted-foreground opacity-0 shadow-2xs backdrop-blur-xs transition-opacity hover:bg-card hover:text-foreground group-hover:opacity-100 data-[state=open]:opacity-100"
-                            >
-                              <MoreHorizontalIcon className="size-3.5" />
-                            </button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="w-44">
-                            <DropdownMenuItem
-                              onClick={() => void handleTrashProject(project.id)}
-                              className="text-destructive focus:text-destructive"
-                            >
-                              <Trash2Icon className="size-3.5" />
-                              <span>{t("home.moveToTrash")}</span>
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-
-                        <button
-                          type="button"
-                          onClick={() => void openProjectWorkspace(project.id)}
-                          className="flex flex-1 flex-col text-left"
-                        >
-                          {/* Miniature Studio Canvas Preview */}
-                          <div className="canvas-dot-grid relative flex h-40 w-full items-center justify-center overflow-hidden border-b px-5 py-4">
-                            <div className="flex items-center gap-2.5">
-                              <div className="flex h-24 w-32 flex-col gap-1.5 rounded-md border bg-card p-2 shadow-2xs transition-transform duration-200 group-hover:-translate-y-0.5">
-                                <div className="flex items-center justify-between">
-                                  <span className="h-1.5 w-12 rounded-full bg-foreground/20" />
-                                  <span className="h-2.5 w-6 rounded-xs bg-primary/80" />
-                                </div>
-                                <div className="grid grid-cols-2 gap-1.5 pt-1">
-                                  <div className="h-8 rounded-xs border bg-muted/60" />
-                                  <div className="h-8 rounded-xs border bg-muted/60" />
-                                </div>
-                                <div className="mt-auto h-3 rounded-xs bg-muted/50" />
-                              </div>
-                              <div className="h-px w-4 bg-foreground/20" />
-                              <div className="flex h-24 w-20 flex-col gap-1.5 rounded-md border bg-card p-2 shadow-2xs transition-transform duration-200 group-hover:-translate-y-0.5">
-                                <span className="h-1.5 w-10 rounded-full bg-foreground/15" />
-                                <div className="mt-1 flex-1 rounded-xs border border-dashed bg-muted/40" />
-                              </div>
-                            </div>
-                          </div>
-
-                          {/* Metadata */}
-                          <div className="flex flex-col gap-1.5 p-3.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="truncate text-[13px] font-medium text-foreground">
-                                {project.name}
-                              </span>
-                              <ArrowUpRightIcon className="size-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-foreground" />
-                            </div>
-                            <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                              <span className="flex min-w-0 items-center gap-1.5 truncate font-mono">
-                                <LayersIcon className="size-3 shrink-0" />
-                                <span className="truncate">{dsSummary}</span>
-                              </span>
-                              {project.activeDraft ? (
-                                <span className="inline-flex shrink-0 items-center gap-1 font-mono text-foreground/80">
-                                  <GitBranchIcon className="size-3" />
-                                  {project.activeDraft}
-                                </span>
-                              ) : (
-                                <span className="shrink-0 font-mono">main</span>
-                              )}
-                            </div>
-                          </div>
-                        </button>
-                      </div>
-                    );
-                  })}
-
-                  {/* DesignSystem Cards */}
-                  {filteredDesignSystems.map((ds) => (
-                    <div
-                      key={ds.id}
-                      className="group relative flex flex-col overflow-hidden rounded-xl border bg-card text-left transition-all hover:border-foreground/20 hover:shadow-xs"
-                    >
+                  {filteredProjects.map((project) => (
+                    <div key={project.id} className="group relative flex flex-col">
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
                           <button
                             type="button"
-                            aria-label={t("home.itemActionsAria", { name: ds.name })}
+                            aria-label={t("home.itemActionsAria", { name: project.name })}
                             className="absolute top-2.5 right-2.5 z-10 flex size-7 items-center justify-center rounded-md border bg-card/90 text-muted-foreground opacity-0 shadow-2xs backdrop-blur-xs transition-opacity hover:bg-card hover:text-foreground group-hover:opacity-100 data-[state=open]:opacity-100"
                           >
                             <MoreHorizontalIcon className="size-3.5" />
                           </button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end" className="w-44">
+                          <DropdownMenuItem onClick={() => void duplicateProject(project.id)}>
+                            <CopyIcon className="size-3.5" />
+                            <span>{t("home.duplicate")}</span>
+                          </DropdownMenuItem>
                           <DropdownMenuItem
-                            onClick={() => void handleTrashDesignSystem(ds.id)}
+                            onSelect={() =>
+                              requestAnimationFrame(() =>
+                                setConfirmTrash({
+                                  kind: "project",
+                                  id: project.id,
+                                  name: project.name,
+                                }),
+                              )
+                            }
                             className="text-destructive focus:text-destructive"
                           >
                             <Trash2Icon className="size-3.5" />
@@ -756,58 +783,187 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
 
                       <button
                         type="button"
-                        onClick={() => void openDesignSystemWorkspace(ds.id)}
+                        onClick={() => void openProjectWorkspace(project.id)}
                         className="flex flex-1 flex-col text-left"
                       >
-                        {/* Miniature Specimen Preview */}
-                        <div className="relative flex h-40 w-full flex-col justify-between border-b bg-muted/40 p-5">
-                          <div className="flex items-center gap-2">
-                            <span className="size-6 rounded-md bg-foreground" />
-                            <span className="size-6 rounded-md bg-primary" />
-                            <span className="size-6 rounded-md border bg-card" />
-                            <span className="size-6 rounded-md bg-muted-foreground/30" />
-                          </div>
-                          <div className="flex flex-col gap-1">
-                            <span className="font-mono text-[11px] text-muted-foreground">
-                              {t("home.livingSystemSubtitle")}
-                            </span>
-                            <span className="text-base font-medium tracking-tight text-foreground">
-                              {ds.name}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
-                            <span className="rounded bg-card px-1.5 py-0.5 font-mono border">
-                              {ds.currentVersion ? `v${ds.currentVersion}` : t("common.unreleased")}
-                            </span>
-                            <span className="tabular-nums">
-                              {t("home.releaseCount", { count: ds.releaseCount })}
-                            </span>
-                          </div>
+                        <div className="aspect-[16/10] w-full overflow-hidden rounded-xl border bg-muted/25 shadow-2xs transition-all group-hover:border-foreground/20 group-hover:shadow-sm">
+                          {project.previewDataUrl ? (
+                            <img
+                              src={project.previewDataUrl}
+                              alt={project.name}
+                              className="h-full w-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.015]"
+                            />
+                          ) : (
+                            <div className="canvas-dot-grid flex h-full w-full items-center justify-center px-6 py-4">
+                              <div className="flex items-center gap-2.5">
+                                <div className="flex h-24 w-32 flex-col gap-1.5 rounded-md border bg-card p-2 shadow-2xs transition-transform duration-200 group-hover:-translate-y-0.5">
+                                  <div className="flex items-center justify-between">
+                                    <span className="h-1.5 w-12 rounded-full bg-foreground/20" />
+                                    <span className="h-2.5 w-6 rounded-xs bg-primary/80" />
+                                  </div>
+                                  <div className="grid grid-cols-2 gap-1.5 pt-1">
+                                    <div className="h-8 rounded-xs border bg-muted/60" />
+                                    <div className="h-8 rounded-xs border bg-muted/60" />
+                                  </div>
+                                  <div className="mt-auto h-3 rounded-xs bg-muted/50" />
+                                </div>
+                                <div className="h-px w-4 bg-foreground/20" />
+                                <div className="flex h-24 w-20 flex-col gap-1.5 rounded-md border bg-card p-2 shadow-2xs transition-transform duration-200 group-hover:-translate-y-0.5">
+                                  <span className="h-1.5 w-10 rounded-full bg-foreground/15" />
+                                  <div className="mt-1 flex-1 rounded-xs border border-dashed bg-muted/40" />
+                                </div>
+                              </div>
+                            </div>
+                          )}
                         </div>
 
-                        {/* Metadata */}
-                        <div className="flex flex-col gap-1.5 p-3.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="truncate text-[13px] font-medium text-foreground">
-                              {ds.name}
+                        <div className="flex flex-col gap-1 px-0.5 pt-2.5">
+                          <span className="truncate text-[13.5px] font-medium text-foreground">
+                            {project.name}
+                          </span>
+                          <div className="flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground">
+                            <span className="tabular-nums">
+                              {formatShortDate(project.createdAt)}
                             </span>
-                            <ArrowUpRightIcon className="size-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-foreground" />
-                          </div>
-                          <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                            <span className="flex min-w-0 items-center gap-1.5 truncate font-mono">
-                              <BookOpenIcon className="size-3 shrink-0" />
-                              <span className="truncate">{ds.id}</span>
-                            </span>
-                            <span className="shrink-0 font-mono">
-                              {ds.currentVersion
-                                ? `v${ds.currentVersion}`
-                                : t("common.workingTree")}
+                            <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground">
+                              {t("home.badgeProject")}
                             </span>
                           </div>
                         </div>
                       </button>
                     </div>
                   ))}
+
+                  {/* DesignSystem Cards */}
+                  {filteredDesignSystems.map((ds) => {
+                    const swatches = Array.from(
+                      new Set(
+                        ds.previewColors && ds.previewColors.length > 0
+                          ? ds.previewColors
+                          : FALLBACK_DS_SWATCHES,
+                      ),
+                    ).slice(0, 4);
+                    const primary = swatches[0] ?? "#2563eb";
+                    const secondary = swatches[1] ?? swatches[0] ?? "#0f172a";
+                    return (
+                      <div key={ds.id} className="group relative flex flex-col">
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <button
+                              type="button"
+                              aria-label={t("home.itemActionsAria", { name: ds.name })}
+                              className="absolute top-2.5 right-2.5 z-10 flex size-7 items-center justify-center rounded-md border bg-card/90 text-muted-foreground opacity-0 shadow-2xs backdrop-blur-xs transition-opacity hover:bg-card hover:text-foreground group-hover:opacity-100 data-[state=open]:opacity-100"
+                            >
+                              <MoreHorizontalIcon className="size-3.5" />
+                            </button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end" className="w-44">
+                            <DropdownMenuItem onClick={() => void duplicateDesignSystem(ds.id)}>
+                              <CopyIcon className="size-3.5" />
+                              <span>{t("home.duplicate")}</span>
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              onSelect={() =>
+                                requestAnimationFrame(() =>
+                                  setConfirmTrash({
+                                    kind: "design-system",
+                                    id: ds.id,
+                                    name: ds.name,
+                                  }),
+                                )
+                              }
+                              className="text-destructive focus:text-destructive"
+                            >
+                              <Trash2Icon className="size-3.5" />
+                              <span>{t("home.moveToTrash")}</span>
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+
+                        <button
+                          type="button"
+                          onClick={() => void openDesignSystemWorkspace(ds.id)}
+                          className="flex flex-1 flex-col text-left"
+                        >
+                          {/* Brand-Book Specimen Cover driven by Real Tokens */}
+                          <div
+                            style={{
+                              backgroundImage: `linear-gradient(135deg, color-mix(in srgb, ${primary} 12%, var(--card)) 0%, color-mix(in srgb, ${secondary} 10%, var(--card)) 100%)`,
+                            }}
+                            className="relative flex aspect-[16/10] w-full gap-3 overflow-hidden rounded-xl border p-4 shadow-2xs transition-all group-hover:border-foreground/20 group-hover:shadow-sm"
+                          >
+                            {/* Left: Typography + Micro UI Specimen */}
+                            <div className="flex min-w-0 flex-1 flex-col justify-between rounded-lg border border-black/6 bg-card/85 p-3 shadow-2xs backdrop-blur-xs transition-transform duration-200 group-hover:-translate-y-0.5 dark:border-white/10">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex flex-col gap-1">
+                                  <span className="text-[26px] font-semibold leading-none tracking-tight text-foreground">
+                                    Aa
+                                  </span>
+                                  <span className="h-1.5 w-16 rounded-full bg-foreground/15" />
+                                </div>
+                                <span
+                                  style={{ backgroundColor: primary }}
+                                  className="inline-flex h-4 w-7 items-center justify-end rounded-full p-0.5 opacity-90"
+                                >
+                                  <span className="size-3 rounded-full bg-white shadow-2xs" />
+                                </span>
+                              </div>
+
+                              <div className="flex flex-col gap-2">
+                                <div className="flex h-6 items-center gap-1.5 rounded-md border bg-background/80 px-2">
+                                  <span
+                                    style={{ backgroundColor: primary }}
+                                    className="size-1.5 rounded-full"
+                                  />
+                                  <span className="h-1.5 w-14 rounded-full bg-muted-foreground/25" />
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <span
+                                    style={{ backgroundColor: primary }}
+                                    className="flex h-6 flex-1 items-center justify-center rounded-md shadow-2xs"
+                                  >
+                                    <span className="h-1.5 w-8 rounded-full bg-white/85" />
+                                  </span>
+                                  <span
+                                    style={{
+                                      backgroundColor: `color-mix(in srgb, ${secondary} 16%, transparent)`,
+                                    }}
+                                    className="flex h-6 w-12 items-center justify-center rounded-md border border-black/5 dark:border-white/10"
+                                  >
+                                    <span className="h-1.5 w-6 rounded-full bg-foreground/30" />
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Right: Stacked Palette Strip */}
+                            <div className="flex w-[30%] shrink-0 flex-col gap-1.5">
+                              {swatches.map((hex) => (
+                                <div
+                                  key={hex}
+                                  title={hex}
+                                  style={{ backgroundColor: hex }}
+                                  className="flex-1 rounded-md border border-black/10 shadow-2xs dark:border-white/15"
+                                />
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-col gap-1 px-0.5 pt-2.5">
+                            <span className="truncate text-[13.5px] font-medium text-foreground">
+                              {ds.name}
+                            </span>
+                            <div className="flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground">
+                              <span className="tabular-nums">{formatShortDate(ds.createdAt)}</span>
+                              <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground">
+                                {t("home.badgeDesignSystem")}
+                              </span>
+                            </div>
+                          </div>
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 
@@ -821,23 +977,25 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
         </div>
       </ScrollArea>
 
-      {/* Permanent Delete Confirmation Modal */}
-      <Dialog
-        open={Boolean(confirmDelete)}
-        onOpenChange={(open) => !open && setConfirmDelete(null)}
+      {/* Move to Trash Confirmation */}
+      <AlertDialog
+        open={Boolean(confirmTrash)}
+        onOpenChange={(open) => {
+          if (!open) setConfirmTrash(null);
+        }}
       >
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>
-              {t("home.confirmDeleteTitle", { name: confirmDelete?.name ?? "" })}
-            </DialogTitle>
-            <DialogDescription>
-              {confirmDelete?.kind === "project"
-                ? t("home.confirmDeleteProjectDesc")
-                : t("home.confirmDeleteDsDesc")}
-            </DialogDescription>
-          </DialogHeader>
-          {affectedProjectsForConfirm.length > 0 && (
+        <AlertDialogContent size="sm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("home.confirmTrashTitle", { name: confirmTrash?.name ?? "" })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {confirmTrash?.kind === "project"
+                ? t("home.confirmTrashProjectDesc")
+                : t("home.confirmTrashDsDesc")}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {confirmTrash?.kind === "design-system" && affectedProjectsForConfirm.length > 0 && (
             <div className="rounded-lg border bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
               {t("home.confirmDeleteDsDetachedHint", {
                 count: affectedProjectsForConfirm.length,
@@ -845,44 +1003,79 @@ export function StudioHomeView({ onNewDesignSystem, onNewProject }: StudioHomeVi
               })}
             </div>
           )}
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setConfirmDelete(null)}>
-              {t("common.cancel")}
-            </Button>
-            <Button
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={busy}
+              onClick={() => void handleConfirmTrash()}
+            >
+              {t("home.confirmTrashAction")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Permanent Delete Confirmation */}
+      <AlertDialog
+        open={Boolean(confirmDelete)}
+        onOpenChange={(open) => {
+          if (!open) setConfirmDelete(null);
+        }}
+      >
+        <AlertDialogContent size="sm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("home.confirmDeleteTitle", { name: confirmDelete?.name ?? "" })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {confirmDelete?.kind === "project"
+                ? t("home.confirmDeleteProjectDesc")
+                : t("home.confirmDeleteDsDesc")}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {confirmDelete?.kind === "design-system" && affectedProjectsForConfirm.length > 0 && (
+            <div className="rounded-lg border bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+              {t("home.confirmDeleteDsDetachedHint", {
+                count: affectedProjectsForConfirm.length,
+                projects: affectedProjectsForConfirm.map((p) => p.name).join(", "),
+              })}
+            </div>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction
               variant="destructive"
               disabled={busy}
               onClick={() => void handleConfirmDelete()}
             >
               {t("home.deletePermanently")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
-      {/* Empty Trash Confirmation Modal */}
-      <Dialog open={confirmEmptyTrash} onOpenChange={setConfirmEmptyTrash}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>{t("home.confirmEmptyTrashTitle")}</DialogTitle>
-            <DialogDescription>
+      {/* Empty Trash Confirmation */}
+      <AlertDialog open={confirmEmptyTrash} onOpenChange={setConfirmEmptyTrash}>
+        <AlertDialogContent size="sm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("home.confirmEmptyTrashTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>
               {t("home.confirmEmptyTrashDesc", { count: trashedCount })}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setConfirmEmptyTrash(false)}>
-              {t("common.cancel")}
-            </Button>
-            <Button
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction
               variant="destructive"
               disabled={busy}
               onClick={() => void handleConfirmEmptyTrash()}
             >
               {t("home.emptyTrash")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, symlink } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { chromium } from "playwright-core";
@@ -68,6 +68,23 @@ describe("Seam 2: Workbench Canvas Selection, Comments, Multi-Variant Bar & Live
       id: "req-other",
       title: "Other Isolated Draft",
     });
+
+    await writeFile(
+      path.join(draftA.worktreePath, "src", "pages", "HomePage.tsx"),
+      [
+        'import { Button } from "@ds/studio-ds/button";',
+        "",
+        "export function HomePage() {",
+        "  return (",
+        '    <main className="p-6">',
+        "      <Button onClick={() => undefined}>Create Record</Button>",
+        "    </main>",
+        "  );",
+        "}",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
 
     await symlink(REPO_NODE_MODULES, path.join(proj.sandboxPath, "node_modules"));
     await symlink(REPO_NODE_MODULES, path.join(draftA.worktreePath, "node_modules"));
@@ -146,14 +163,8 @@ describe("Seam 2: Workbench Canvas Selection, Comments, Multi-Variant Bar & Live
       // 2. Test VariationService: create 2 variants -> live switch rendered in Chromium -> Discard restores Original -> Keep commits cleanly
       const homePagePath = path.join(draftA.worktreePath, "src", "pages", "HomePage.tsx");
       const originalSource = await readFile(homePagePath, "utf8");
-      const variantAContent = originalSource.replace(
-        "{mockData.primaryActionLabel}",
-        "Variant A Save",
-      );
-      const variantBContent = originalSource.replace(
-        "{mockData.primaryActionLabel}",
-        "Variant B Launch",
-      );
+      const variantAContent = originalSource.replace("Create Record", "Variant A Save");
+      const variantBContent = originalSource.replace("Create Record", "Variant B Launch");
 
       const variationService = new VariationService({ homeDir, draftService });
       const varSet = await variationService.createSet("crm-ui", "req-11", {

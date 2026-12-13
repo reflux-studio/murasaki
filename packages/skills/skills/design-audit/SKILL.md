@@ -6,7 +6,7 @@ description: "Run deterministic Baseline Audit and perform evidence-backed seman
 
 # design-audit: Cross-Page Consistency & Baseline Audit
 
-Use this skill after designing or editing a page in an active `Draft` to verify both deterministic hygiene and 1-to-N product continuity before presenting work for human review.
+Use this skill after designing or editing a page in an active `Draft` to verify both deterministic hygiene and 1-to-N product continuity before presenting work for human approval.
 
 ## Core Rules
 

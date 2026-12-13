@@ -51,14 +51,10 @@ describe("CanvasService and Native ESM RenderTarget Runtime (ADR-0005)", () => {
     const loaded = await canvasService.load({ projectId: proj.id });
     expect(loaded.persisted).toBe(true);
     expect(loaded.discoveredModules.some((m) => m.file === "src/pages/HomePage.tsx")).toBe(true);
-    expect(loaded.canvas.frames["overview-empty"]?.file).toBe("src/pages/HomePage.tsx");
-    expect(loaded.canvas.frames["overview-empty"]?.props?.empty).toBe(true);
-    expect(loaded.canvas.edges.length).toBe(1);
+    expect(Object.keys(loaded.canvas.frames)).toHaveLength(0);
 
     const flows = await canvasService.loadFlows({ projectId: proj.id });
-    expect(flows.flows.length).toBe(1);
-    expect(flows.flows[0]?.id).toBe("create-record-walkthrough");
-    expect(flows.flows[0]?.startFrameId).toBe("overview-default");
+    expect(flows.flows).toHaveLength(0);
 
     // Save custom update
     const updatedCanvas = {

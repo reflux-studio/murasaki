@@ -82,7 +82,7 @@ describe("Seam 2: Side-by-Side V1/V2 Concurrent Worktrees, DOM Diff Highlight, E
     await writeFile(
       v2HomePage,
       basePage.replace(
-        "{titleOverride ? titleOverride : mockData.pageTitle}",
+        '<h1 className="text-xl font-semibold tracking-tight m-0">{"Review App"}</h1>',
         '<span style={{ color: "#0f766e" }}>V2 Updated Operations Console</span><div data-murasaki-added="banner">Live V2 Banner</div>',
       ),
     );

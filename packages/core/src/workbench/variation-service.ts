@@ -109,8 +109,13 @@ export class VariationService {
     this.draftService = options.draftService ?? new DraftService({ homeDir: options.homeDir });
   }
 
+  private async resolveActiveWorktree(projectId: string, draftId: string): Promise<string> {
+    const draft = await this.draftService.requireActiveDraft(projectId, draftId);
+    return draft.worktreePath;
+  }
+
   private async readLedger(projectId: string, draftId: string): Promise<VariationsLedger> {
-    await this.draftService.requireActiveDraft(projectId, draftId);
+    await this.resolveActiveWorktree(projectId, draftId);
     const filePath = this.homeStore.getVariationsStatePath(projectId, draftId);
     if (!existsSync(filePath)) {
       return emptyLedger(projectId, draftId);
@@ -136,8 +141,8 @@ export class VariationService {
     draftId: string,
     input: CreateVariationSetInput,
   ): Promise<VariationSetRecord> {
-    const draft = await this.draftService.requireActiveDraft(projectId, draftId);
-    const { absPath, posixRelPath } = resolveSafeWorktreeFile(draft.worktreePath, input.targetFile);
+    const worktreePath = await this.resolveActiveWorktree(projectId, draftId);
+    const { absPath, posixRelPath } = resolveSafeWorktreeFile(worktreePath, input.targetFile);
     if (!existsSync(absPath)) {
       throw new GovernanceError(
         "VARIATION_TARGET_MISSING",
@@ -222,7 +227,7 @@ export class VariationService {
     setId: string,
     variantId: string,
   ): Promise<VariationSetRecord> {
-    const draft = await this.draftService.requireActiveDraft(projectId, draftId);
+    const worktreePath = await this.resolveActiveWorktree(projectId, draftId);
     const ledger = await this.readLedger(projectId, draftId);
     const idx = ledger.sets.findIndex((s) => s.id === setId);
     if (idx === -1) {
@@ -234,7 +239,7 @@ export class VariationService {
       throw new GovernanceError("VARIATION_SET_NOT_FOUND", `Variation set "${setId}" not found.`);
     }
 
-    const { absPath } = resolveSafeWorktreeFile(draft.worktreePath, setRecord.targetFile);
+    const { absPath } = resolveSafeWorktreeFile(worktreePath, setRecord.targetFile);
     const nextContent =
       variantId === ORIGINAL_VARIANT_ID
         ? setRecord.originalContent
@@ -268,7 +273,7 @@ export class VariationService {
     setId: string,
     variantId?: string,
   ): Promise<{ keptVariantId: string; targetFile: string }> {
-    const draft = await this.draftService.requireActiveDraft(projectId, draftId);
+    const worktreePath = await this.resolveActiveWorktree(projectId, draftId);
     const ledger = await this.readLedger(projectId, draftId);
     const setRecord = ledger.sets.find((s) => s.id === setId);
     if (!setRecord) {
@@ -276,7 +281,7 @@ export class VariationService {
     }
 
     const chosenId = variantId ?? setRecord.activeVariantId;
-    const { absPath } = resolveSafeWorktreeFile(draft.worktreePath, setRecord.targetFile);
+    const { absPath } = resolveSafeWorktreeFile(worktreePath, setRecord.targetFile);
     const chosenContent =
       chosenId === ORIGINAL_VARIANT_ID
         ? setRecord.originalContent
@@ -309,14 +314,14 @@ export class VariationService {
     draftId: string,
     setId: string,
   ): Promise<{ restoredTargetFile: string }> {
-    const draft = await this.draftService.requireActiveDraft(projectId, draftId);
+    const worktreePath = await this.resolveActiveWorktree(projectId, draftId);
     const ledger = await this.readLedger(projectId, draftId);
     const setRecord = ledger.sets.find((s) => s.id === setId);
     if (!setRecord) {
       throw new GovernanceError("VARIATION_SET_NOT_FOUND", `Variation set "${setId}" not found.`);
     }
 
-    const { absPath } = resolveSafeWorktreeFile(draft.worktreePath, setRecord.targetFile);
+    const { absPath } = resolveSafeWorktreeFile(worktreePath, setRecord.targetFile);
     await writeFileAtomic(absPath, setRecord.originalContent);
     await this.writeLedger({
       ...ledger,

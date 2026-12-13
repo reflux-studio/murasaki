@@ -57,17 +57,13 @@ describe("Trash lifecycle & node_modules-style project-local DS decoupling", () 
       designSystemId: "acme-ds",
     });
 
-    // Local node_modules-style DS snapshot is installed & gitignored
+    // Local DS snapshot lives under <projectWorkspace>/design-systems/<id>@<version>, keeping main/ git status spotless
     const localDsMarker = path.join(
-      proj.sandboxPath,
-      ".murasaki",
-      "ds",
+      projectService.homeStore.getProjectDesignSystemsDir("crm-app"),
       "acme-ds@0.1.0",
       ".murasaki-store-ready",
     );
     expect(existsSync(localDsMarker)).toBe(true);
-    const gitignore = await readFile(path.join(proj.sandboxPath, ".gitignore"), "utf8");
-    expect(gitignore).toContain(".murasaki/ds/");
     const gitStatus = await execFileAsync("git", ["status", "--porcelain"], {
       cwd: proj.sandboxPath,
     });
@@ -89,14 +85,15 @@ describe("Trash lifecycle & node_modules-style project-local DS decoupling", () 
     });
 
     const db = new MurasakiStateDb(homeDir);
-    db.ensureDefaultThread({
-      draftKey: "crm-app::req-11",
+    const thread = db.createThread({
+      draftKey: "crm-app",
       projectId: "crm-app",
       draftId: "req-11",
+      activeAdapterId: "codex",
     });
     db.insertMessage({
       id: "m1",
-      draftKey: "crm-app::req-11",
+      draftKey: thread.id,
       seq: 1,
       role: "user",
       text: "Hello",
@@ -138,13 +135,13 @@ describe("Trash lifecycle & node_modules-style project-local DS decoupling", () 
     expect(delRes.deleted).toBe(true);
     expect(await projectService.list({ trashed: "all" })).toHaveLength(0);
     expect(existsSync(proj.sandboxPath)).toBe(false);
+    expect(existsSync(projectService.homeStore.getProjectWorkspaceDir("crm-app"))).toBe(false);
     expect(existsSync(projectService.homeStore.getProjectWorktreesDir("crm-app"))).toBe(false);
-    expect(existsSync(projectService.homeStore.getDraftStatePath("crm-app"))).toBe(false);
     expect(existsSync(handoffPath)).toBe(false);
 
     const dbCheck = new MurasakiStateDb(homeDir);
-    expect(dbCheck.listThreads("crm-app::req-11")).toHaveLength(0);
-    expect(dbCheck.listMessages("crm-app::req-11")).toHaveLength(0);
+    expect(dbCheck.listThreads("crm-app")).toHaveLength(0);
+    expect(dbCheck.listMessages(thread.id)).toHaveLength(0);
     expect(dbCheck.listCommentThreads("crm-app::req-11")).toHaveLength(0);
     dbCheck.close();
   });
@@ -220,7 +217,14 @@ describe("Trash lifecycle & node_modules-style project-local DS decoupling", () 
     // 3. If both upstream DS and local .murasaki/ds/ are missing -> reports missingUpstreams (Media Offline)
     await dsService.deletePermanently("core-ds");
     await projectService.unbindDesignSystem("portal-app", "core-ds");
-    expect(existsSync(path.join(proj.sandboxPath, ".murasaki", "ds", "core-ds@0.1.0"))).toBe(false);
+    expect(
+      existsSync(
+        path.join(
+          projectService.homeStore.getProjectDesignSystemsDir("portal-app"),
+          "core-ds@0.1.0",
+        ),
+      ),
+    ).toBe(false);
 
     // Simulate missing ref in manifest when local snapshot was also deleted
     const proj2 = await projectService.init({ id: "orphan-app", name: "Orphan App" });

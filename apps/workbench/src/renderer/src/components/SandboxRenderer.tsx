@@ -63,6 +63,7 @@ export interface AgentActStep {
 
 export interface SandboxRendererHandle {
   reload: () => void;
+  reloadCss: () => void;
   setProps: (props: Record<string, unknown>) => void;
   collectDomSnapshot: () => Promise<DomNodeSnapshot[]>;
   agentSnapshot: () => Promise<{ available: boolean; items: AgentSnapshotItem[]; error?: string }>;
@@ -290,6 +291,9 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
         reload: () => {
           isReadyNotifiedRef.current = false;
           setReloadNonce((n) => n + 1);
+        },
+        reloadCss: () => {
+          postToFrame({ type: "css-reload" });
         },
         setProps: (props) => {
           livePropsRef.current = props;

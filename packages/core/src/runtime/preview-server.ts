@@ -62,6 +62,7 @@ export interface StartPreviewServerInput {
 
 export interface StartDesignSystemServerInput {
   designSystemId: string;
+  draftId?: string;
 }
 
 export interface PreviewServerStatusItem extends ManagedServerRecord {
@@ -86,6 +87,7 @@ interface ActiveSandbox {
   lastChangeKind: "code" | "css";
   debounceTimer: ReturnType<typeof setTimeout> | null;
   pendingCssOnly: boolean;
+  pendingFiles: Set<string>;
   closed: boolean;
 }
 
@@ -110,8 +112,8 @@ function makeProjectServerKey(projectId: string, draftId?: string): string {
   return draftId ? `${projectId}::${draftId}` : projectId;
 }
 
-function makeDesignSystemServerKey(designSystemId: string): string {
-  return `ds::${designSystemId}`;
+function makeDesignSystemServerKey(designSystemId: string, draftId?: string): string {
+  return draftId ? `ds::${designSystemId}::${draftId}` : `ds::${designSystemId}`;
 }
 
 function isProcessAlive(pid: number): boolean {
@@ -227,7 +229,7 @@ async function collectFiles(
 
 function extractTailwindCandidates(sourceTexts: string[]): string[] {
   const candidates = new Set<string>();
-  const tokenRe = /[A-Za-z0-9_:@[\]/.#%-]+/g;
+  const tokenRe = /[A-Za-z0-9_:@[\]()/.#%-]+/g;
   for (const text of sourceTexts) {
     for (const match of text.matchAll(tokenRe)) {
       const tok = match[0];
@@ -273,7 +275,8 @@ async function buildWorkspaceStylesCss(
   }
 
   const codeAbsFiles: string[] = [];
-  const cssAbsFiles: string[] = [];
+  const upstreamCssAbsFiles: string[] = [];
+  const workspaceCssAbsFiles: string[] = [];
 
   for (const pair of scanPairs) {
     if (!existsSync(pair.dir)) continue;
@@ -282,20 +285,26 @@ async function buildWorkspaceStylesCss(
       collectFiles(pair.base, pair.dir, CSS_FILE_RE),
     ]);
     for (const rel of foundCode) codeAbsFiles.push(path.join(pair.base, rel));
-    // Only pull authored CSS from the workspace itself (tokens are synthesized from merged DTCG)
+    // Collect upstream DS stylesheets (e.g. semantic utility classes) before workspace CSS overrides
     if (pair.base === rootDir) {
-      for (const rel of foundCss) cssAbsFiles.push(path.join(pair.base, rel));
+      for (const rel of foundCss) workspaceCssAbsFiles.push(path.join(pair.base, rel));
+    } else {
+      for (const rel of foundCss) upstreamCssAbsFiles.push(path.join(pair.base, rel));
     }
   }
 
-  const [sourceTexts, workspaceCssParts] = await Promise.all([
-    Promise.all(codeAbsFiles.map((abs) => readFile(abs, "utf8").catch(() => ""))),
+  const readCssList = (absPaths: string[]) =>
     Promise.all(
-      cssAbsFiles.map(async (abs) => {
+      absPaths.map(async (abs) => {
         const raw = await readFile(abs, "utf8").catch(() => "");
         return raw.replace(/@import\s+["']tailwindcss["'];?\s*/g, "").trim();
       }),
-    ),
+    );
+
+  const [sourceTexts, upstreamCssParts, workspaceCssParts] = await Promise.all([
+    Promise.all(codeAbsFiles.map((abs) => readFile(abs, "utf8").catch(() => ""))),
+    readCssList(upstreamCssAbsFiles),
+    readCssList(workspaceCssAbsFiles),
   ]);
 
   // Synthesize merged CSS variables from either the resolved multi-DS tokens (for projects)
@@ -327,7 +336,13 @@ async function buildWorkspaceStylesCss(
     compiledTw = "";
   }
 
-  return [runtime.uiSdkWebCss, compiledTw, mergedTokensCss, ...workspaceCssParts]
+  return [
+    runtime.uiSdkWebCss,
+    compiledTw,
+    mergedTokensCss,
+    ...upstreamCssParts,
+    ...workspaceCssParts,
+  ]
     .filter(Boolean)
     .join("\n\n");
 }
@@ -462,7 +477,11 @@ export class PreviewRuntimeManager {
       });
     this.draftService =
       options.draftService ??
-      new DraftService({ homeDir: options.homeDir, projectService: this.projectService });
+      new DraftService({
+        homeDir: options.homeDir,
+        projectService: this.projectService,
+        designSystemService: this.designSystemService,
+      });
   }
 
   private runSerialized<T>(fn: () => Promise<T>): Promise<T> {
@@ -541,10 +560,17 @@ export class PreviewRuntimeManager {
     });
   }
 
-  private broadcastFileChange(sandbox: ActiveSandbox, kind: "code" | "css", file?: string): void {
+  private broadcastFileChange(sandbox: ActiveSandbox, kind: "code" | "css", files: string[]): void {
     sandbox.changeVersion += 1;
     sandbox.lastChangeKind = kind;
-    const payload = `event: change\ndata: ${JSON.stringify({ kind, file, version: sandbox.changeVersion, ts: Date.now() })}\n\n`;
+    const primaryFile = files[files.length - 1];
+    const payload = `event: change\ndata: ${JSON.stringify({
+      kind,
+      file: primaryFile,
+      files,
+      version: sandbox.changeVersion,
+      ts: Date.now(),
+    })}\n\n`;
     for (const res of sandbox.sseClients) {
       try {
         res.write(payload);
@@ -901,6 +927,7 @@ export default ${JSON.stringify(rawCss)};
           return;
         }
         targetRootDir = upstream.rootDir;
+        targetCache = this.storeTransformCache;
         targetCacheKeyPrefix = `${upstream.id}@${upstream.version}`;
       }
 
@@ -1065,15 +1092,19 @@ export default ${JSON.stringify(rawCss)};
   }
 
   async startDesignSystem(input: StartDesignSystemServerInput): Promise<ManagedServerRecord> {
-    const inspected = await this.designSystemService.inspect(input.designSystemId);
-    const key = makeDesignSystemServerKey(input.designSystemId);
+    const resolved = await this.draftService.resolveAssetTargetDir(
+      "design-system",
+      input.designSystemId,
+      input.draftId,
+    );
+    const key = makeDesignSystemServerKey(input.designSystemId, resolved.draft?.id);
     return this.startDirectory({
       key,
       kind: "design-system",
       projectId: key,
-      draftId: null,
+      draftId: resolved.draft?.id ?? null,
       designSystemId: input.designSystemId,
-      dir: inspected.sandboxPath,
+      dir: resolved.dir,
     });
   }
 
@@ -1128,7 +1159,39 @@ export default ${JSON.stringify(rawCss)};
         lastChangeKind: "code",
         debounceTimer: null,
         pendingCssOnly: true,
+        pendingFiles: new Set<string>(),
         closed: false,
+      };
+
+      const scheduleReload = (cacheKeyToClear: string, rel: string, invalidateDs: boolean) => {
+        sandbox.transformCache.delete(cacheKeyToClear);
+        if (rel.startsWith("design-system/")) {
+          sandbox.transformCache.delete(
+            `${record.key}::local:${rel.slice("design-system/".length)}`,
+          );
+        }
+        sandbox.cachedStylesCss = null;
+        if (invalidateDs) {
+          sandbox.cachedResolvedDs = null;
+        }
+        sandbox.pendingFiles.add(rel);
+        const isCssOrToken = rel.endsWith(".css") || rel.endsWith("tokens.dtcg.json");
+        if (!isCssOrToken) {
+          sandbox.pendingCssOnly = false;
+        }
+        if (sandbox.debounceTimer) {
+          clearTimeout(sandbox.debounceTimer);
+        }
+        sandbox.debounceTimer = setTimeout(() => {
+          sandbox.debounceTimer = null;
+          const kind = sandbox.pendingCssOnly ? "css" : "code";
+          const files = Array.from(sandbox.pendingFiles);
+          sandbox.pendingFiles.clear();
+          sandbox.pendingCssOnly = true;
+          if (!sandbox.closed) {
+            this.broadcastFileChange(sandbox, kind, files);
+          }
+        }, 350);
       };
 
       try {
@@ -1137,29 +1200,11 @@ export default ${JSON.stringify(rawCss)};
           const rel = filename.replace(/\\/g, "/");
           const firstSeg = rel.split("/")[0];
           if (firstSeg && IGNORED_DIRS.has(firstSeg)) return;
-
-          sandbox.transformCache.delete(`${record.key}:${rel}`);
-          sandbox.cachedStylesCss = null;
-          if (rel === "murasaki.project.json" || rel.startsWith("design-system/")) {
-            sandbox.cachedResolvedDs = null;
-          }
-
-          const isCssOrToken = rel.endsWith(".css") || rel.endsWith("tokens.dtcg.json");
-          if (!isCssOrToken) {
-            sandbox.pendingCssOnly = false;
-          }
-
-          if (sandbox.debounceTimer) {
-            clearTimeout(sandbox.debounceTimer);
-          }
-          sandbox.debounceTimer = setTimeout(() => {
-            sandbox.debounceTimer = null;
-            const kind = sandbox.pendingCssOnly ? "css" : "code";
-            sandbox.pendingCssOnly = true;
-            if (!sandbox.closed) {
-              this.broadcastFileChange(sandbox, kind, rel);
-            }
-          }, 80);
+          scheduleReload(
+            `${record.key}:${rel}`,
+            rel,
+            rel === "murasaki.project.json" || rel.startsWith("design-system/"),
+          );
         });
       } catch {
         sandbox.watcher = null;
@@ -1179,8 +1224,8 @@ export default ${JSON.stringify(rawCss)};
     return this.stopByKey(makeProjectServerKey(input.projectId, input.draftId));
   }
 
-  async stopDesignSystem(designSystemId: string): Promise<{ stopped: boolean }> {
-    return this.stopByKey(makeDesignSystemServerKey(designSystemId));
+  async stopDesignSystem(designSystemId: string, draftId?: string): Promise<{ stopped: boolean }> {
+    return this.stopByKey(makeDesignSystemServerKey(designSystemId, draftId));
   }
 
   async stopByKey(key: string): Promise<{ stopped: boolean }> {

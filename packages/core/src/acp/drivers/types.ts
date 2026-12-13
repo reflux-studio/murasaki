@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import type * as acp from "@agentclientprotocol/sdk";
 import type { AgentProtocol, DiscoveredAgentAdapter, ProviderModelChoice } from "../adapters.js";
+import type { AgentPermissionMode, AgentSandboxPolicy } from "../sandbox-guard.js";
 
 export type McpLaunchSpec =
   | {
@@ -68,6 +69,7 @@ export interface AgentTurnInput {
 
 export interface AgentTurnCallbacks {
   onDelta: (delta: string) => void;
+  onThoughtDelta?: (delta: string) => void;
   onToolCall: (record: AcpToolCallRecord) => void;
   onPermissionRequest: (
     request: AcpPermissionRequestInput,
@@ -90,6 +92,8 @@ export interface AgentDriverSession {
   isAlive(): boolean;
   sendTurn(input: AgentTurnInput, callbacks: AgentTurnCallbacks): Promise<AgentTurnResult>;
   setConfigOption(configId: string, value: string | boolean): Promise<AcpConfigOptionView[]>;
+  setPermissionMode?(mode: AgentPermissionMode): void;
+  setSandboxPolicy?(policy: AgentSandboxPolicy): void;
   cancelTurn(): Promise<void>;
   dispose(): Promise<void>;
 }
@@ -102,6 +106,7 @@ export interface AgentDriverContext {
   priorNativeThreadId?: string | null;
   model?: string;
   effort?: string;
+  sandboxPolicy?: AgentSandboxPolicy;
 }
 
 /**

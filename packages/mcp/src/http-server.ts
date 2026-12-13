@@ -64,6 +64,8 @@ export async function startMurasakiLoopbackMcpServer(
 ): Promise<MurasakiLoopbackMcpServer> {
   const bearerToken = options.bearerToken ?? randomBytes(32).toString("hex");
   const { port: requestedPort = 0, bearerToken: _ignoredToken, ...serverOptions } = options;
+  const approvedConflictContinuations =
+    serverOptions.approvedConflictContinuations ?? new Map<string, number>();
 
   const httpServer = createServer(async (req, res) => {
     const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -103,12 +105,47 @@ export async function startMurasakiLoopbackMcpServer(
       }
     }
 
+    const reqAbort = new AbortController();
+    req.on("aborted", () => {
+      reqAbort.abort();
+    });
+
+    const requestApproval = serverOptions.requestInlineApproval;
+    const requestQuestions = serverOptions.requestUserQuestions;
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
     });
-    const mcpServer = createMurasakiMcpServer(serverOptions);
+    const mcpServer = createMurasakiMcpServer({
+      ...serverOptions,
+      approvedConflictContinuations,
+      ...(requestApproval
+        ? {
+            requestInlineApproval: (input) =>
+              requestApproval({
+                ...input,
+                signal: input.signal
+                  ? AbortSignal.any([reqAbort.signal, input.signal])
+                  : reqAbort.signal,
+              }),
+          }
+        : {}),
+      ...(requestQuestions
+        ? {
+            requestUserQuestions: (input) =>
+              requestQuestions({
+                ...input,
+                signal: input.signal
+                  ? AbortSignal.any([reqAbort.signal, input.signal])
+                  : reqAbort.signal,
+              }),
+          }
+        : {}),
+    });
 
     res.on("close", () => {
+      if (!res.writableEnded) {
+        reqAbort.abort();
+      }
       void transport.close().catch(() => undefined);
       void mcpServer.close().catch(() => undefined);
     });

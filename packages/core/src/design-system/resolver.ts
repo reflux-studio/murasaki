@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { chmod, cp, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, readdir, readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { readJsonFile } from "../infra/atomic-file.js";
 import {
@@ -295,37 +295,27 @@ export async function makeTreeWritableRecursive(dir: string): Promise<void> {
   }
 }
 
-export function getProjectLocalDsDir(projectRootDir: string, id: string, version: string): string {
-  return path.join(projectRootDir, ".murasaki", "ds", `${id}@${version}`);
-}
-
-async function ensureGitInfoExclude(projectRootDir: string, pattern: string): Promise<void> {
-  const gitInfoDir = path.join(projectRootDir, ".git", "info");
-  if (!existsSync(gitInfoDir)) return;
-  const excludePath = path.join(gitInfoDir, "exclude");
-  const current = existsSync(excludePath)
-    ? await readFile(excludePath, "utf8").catch(() => "")
-    : "";
-  const lines = current.split(/\r?\n/).map((line) => line.trim());
-  if (lines.includes(pattern)) return;
-  const suffix = current.length > 0 && !current.endsWith("\n") ? "\n" : "";
-  await writeFile(excludePath, `${current}${suffix}${pattern}\n`, "utf8").catch(() => undefined);
+export function getProjectLocalDsDir(
+  projectWorkspaceDir: string,
+  id: string,
+  version: string,
+): string {
+  return path.join(projectWorkspaceDir, "design-systems", `${id}@${version}`);
 }
 
 /**
- * Install an immutable, project-local copy of a materialized DesignSystem release
- * into `<project>/.murasaki/ds/<id>@<version>/` (analogous to `node_modules`).
+ * Install an immutable, project-workspace-local copy of a materialized DesignSystem release
+ * into `<projectWorkspace>/design-systems/<id>@<version>/` (outside Git working trees).
  */
 export async function installProjectDesignSystemSnapshot(
-  projectRootDir: string,
+  projectWorkspaceDir: string,
   storeDir: string,
   id: string,
   version: string,
 ): Promise<string> {
-  const targetDir = getProjectLocalDsDir(projectRootDir, id, version);
+  const targetDir = getProjectLocalDsDir(projectWorkspaceDir, id, version);
   const markerPath = path.join(targetDir, ".murasaki-store-ready");
   if (existsSync(markerPath)) {
-    await ensureGitInfoExclude(projectRootDir, ".murasaki/ds/");
     return targetDir;
   }
 
@@ -340,7 +330,6 @@ export async function installProjectDesignSystemSnapshot(
       await rm(targetDir, { recursive: true, force: true });
     }
     await rename(tmpDir, targetDir);
-    await ensureGitInfoExclude(projectRootDir, ".murasaki/ds/");
     return targetDir;
   } catch (error) {
     await makeTreeWritableRecursive(tmpDir).catch(() => undefined);
@@ -350,13 +339,13 @@ export async function installProjectDesignSystemSnapshot(
 }
 
 /**
- * Remove all project-local snapshots for a given DesignSystem id when unbound.
+ * Remove all workspace-local snapshots for a given DesignSystem id when unbound.
  */
 export async function removeProjectDesignSystemSnapshots(
-  projectRootDir: string,
+  projectWorkspaceDir: string,
   designSystemId: string,
 ): Promise<void> {
-  const dsRoot = path.join(projectRootDir, ".murasaki", "ds");
+  const dsRoot = path.join(projectWorkspaceDir, "design-systems");
   if (!existsSync(dsRoot)) return;
   const entries = await readdir(dsRoot, { withFileTypes: true });
   for (const item of entries) {
@@ -368,10 +357,32 @@ export async function removeProjectDesignSystemSnapshots(
   }
 }
 
+function resolveProjectWorkspaceRootForDir(
+  workspaceDir: string,
+  manifestId: string | null,
+  dsService: DesignSystemService,
+): string {
+  if (manifestId) {
+    const candidate = dsService.homeStore.getProjectWorkspaceDir(manifestId);
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  const baseName = path.basename(workspaceDir);
+  if (baseName === "main") {
+    return path.resolve(workspaceDir, "..");
+  }
+  if (path.basename(path.dirname(workspaceDir)) === "drafts") {
+    return path.resolve(workspaceDir, "../..");
+  }
+  return workspaceDir;
+}
+
 /**
- * Resolve the effective, layered DesignSystem for a Project workspace by combining:
- * 1. Pinned external DesignSystem releases from project-local `.murasaki/ds/<id>@<version>/` (in order, auto-installed from global store if needed)
- * 2. Optional local workspace `design-system/` layer (highest precedence; can extend or override).
+ * Resolve the effective, layered DesignSystem for a Project working tree (`main/` or `drafts/<id>/`)
+ * by combining:
+ * 1. Pinned external DesignSystem releases from `<projectWorkspace>/design-systems/<id>@<version>/`
+ * 2. Optional local working-tree `design-system/` layer (highest precedence; can extend or override).
  */
 export async function resolveWorkspaceDesignSystem(options: {
   workspaceDir: string;
@@ -401,25 +412,20 @@ export async function resolveWorkspaceDesignSystem(options: {
   const trashedUpstreams: DesignSystemRef[] = [];
   const missingUpstreams: DesignSystemRef[] = [];
 
+  const projectWorkspaceRoot = resolveProjectWorkspaceRootForDir(
+    workspaceDir,
+    manifestId,
+    dsService,
+  );
+
   for (const ref of refs) {
     try {
-      const wsLocalDir = getProjectLocalDsDir(workspaceDir, ref.id, ref.version);
-      const projectSandboxDir = manifestId
-        ? dsService.homeStore.getProjectSandboxDir(manifestId)
-        : null;
-      const sandboxLocalDir = projectSandboxDir
-        ? getProjectLocalDsDir(projectSandboxDir, ref.id, ref.version)
-        : null;
+      const wsLocalDir = getProjectLocalDsDir(projectWorkspaceRoot, ref.id, ref.version);
       const entry = await dsService.homeStore.getDesignSystemEntry(ref.id);
 
       let resolvedRootDir: string | null = null;
       if (existsSync(path.join(wsLocalDir, ".murasaki-store-ready"))) {
         resolvedRootDir = wsLocalDir;
-      } else if (
-        sandboxLocalDir &&
-        existsSync(path.join(sandboxLocalDir, ".murasaki-store-ready"))
-      ) {
-        resolvedRootDir = sandboxLocalDir;
       } else if (entry) {
         const storeDir = dsService.homeStore.getDesignSystemStoreDir(ref.id, ref.version);
         const storeMarker = path.join(storeDir, ".murasaki-store-ready");
@@ -427,10 +433,8 @@ export async function resolveWorkspaceDesignSystem(options: {
           await dsService.ensureMaterializedRelease(ref.id, ref.version);
         }
         if (existsSync(storeMarker)) {
-          const installRoot =
-            projectSandboxDir && existsSync(projectSandboxDir) ? projectSandboxDir : workspaceDir;
           resolvedRootDir = await installProjectDesignSystemSnapshot(
-            installRoot,
+            projectWorkspaceRoot,
             storeDir,
             ref.id,
             ref.version,
@@ -476,34 +480,6 @@ export async function resolveWorkspaceDesignSystem(options: {
   const localLayer = await readLocalLayerIfPresent(localRootDir);
   if (localLayer) {
     layers.push(localLayer);
-  }
-
-  // Fallback for legacy projects that still carry a copied src/design-system/snapshot.json without materialized upstreams
-  if (layers.length === 0) {
-    const legacySnapshotPath = path.join(workspaceDir, "src", "design-system", "snapshot.json");
-    if (existsSync(legacySnapshotPath)) {
-      try {
-        const legacy = await readJsonFile<DesignSystemSnapshot>(legacySnapshotPath);
-        layers.push({
-          sourceId: legacy.manifest.id,
-          sourceLabel: legacy.manifest.currentVersion
-            ? `${legacy.manifest.id}@${legacy.manifest.currentVersion}`
-            : legacy.manifest.id,
-          sourceKind: "upstream",
-          sourceVersion: legacy.manifest.currentVersion ?? undefined,
-          rootDir: workspaceDir,
-          foundation: legacy.foundation,
-          principlesMarkdown: legacy.foundation.principlesMarkdown,
-          tokens: legacy.tokens,
-          components: legacy.components,
-          patterns: legacy.patterns,
-          exemplars: legacy.exemplars,
-          ddrs: legacy.ddrs,
-        });
-      } catch {
-        // Ignore
-      }
-    }
   }
 
   let mergedFoundation: Foundation = DEFAULT_EMPTY_FOUNDATION;

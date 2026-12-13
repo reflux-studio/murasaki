@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import semver from "semver";
 import {
@@ -15,6 +15,7 @@ import {
 import { writeFileAtomic, writeJsonAtomic } from "../infra/atomic-file.js";
 import {
   commitAll,
+  countCommitsBetween,
   createAnnotatedTag,
   deleteTag,
   getHeadSha,
@@ -62,8 +63,105 @@ export interface DesignSystemSummary {
   sandboxPath: string;
   currentVersion: string | null;
   releaseCount: number;
+  versions?: string[];
+  previewColors?: string[];
+  componentCount?: number;
+  tokenCount?: number;
   createdAt: string;
   trashedAt?: string;
+}
+
+const COLOR_VALUE_RE =
+  /^(?:#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})|(?:rgba?|hsla?|oklch|oklab|lab|lch|color)\([^)]+\))$/i;
+
+function extractPreviewColorsFromTokens(tokens: unknown): {
+  previewColors: string[];
+  tokenCount: number;
+} {
+  if (!tokens || typeof tokens !== "object" || Array.isArray(tokens)) {
+    return { previewColors: [], tokenCount: 0 };
+  }
+  const flatMap = new Map<string, { type: string; value: unknown }>();
+  const walk = (node: Record<string, unknown>, prefix: string) => {
+    for (const [k, v] of Object.entries(node)) {
+      if (k.startsWith("$") || typeof v !== "object" || v === null || Array.isArray(v)) {
+        continue;
+      }
+      const rec = v as Record<string, unknown>;
+      const nextPath = prefix ? `${prefix}.${k}` : k;
+      if ("$value" in rec) {
+        flatMap.set(nextPath, { type: String(rec.$type ?? ""), value: rec.$value });
+      } else {
+        walk(rec, nextPath);
+      }
+    }
+  };
+  walk(tokens as Record<string, unknown>, "");
+
+  const resolveValue = (val: unknown, visited = new Set<string>()): string | null => {
+    if (typeof val !== "string") return null;
+    const trimmed = val.trim();
+    const match = /^\{([a-zA-Z0-9_.-]+)\}$/.exec(trimmed);
+    if (match?.[1]) {
+      if (visited.has(match[1]) || visited.size >= 8) return null;
+      const target = flatMap.get(match[1]);
+      if (!target) return null;
+      const nextVisited = new Set(visited);
+      nextVisited.add(match[1]);
+      return resolveValue(target.value, nextVisited);
+    }
+    return COLOR_VALUE_RE.test(trimmed) ? trimmed : null;
+  };
+
+  const colorEntries: Array<{ path: string; color: string }> = [];
+  for (const [tokenPath, entry] of flatMap.entries()) {
+    const resolved = resolveValue(entry.value);
+    if (!resolved) continue;
+    if (entry.type === "color" || COLOR_VALUE_RE.test(resolved)) {
+      colorEntries.push({ path: tokenPath.toLowerCase(), color: resolved });
+    }
+  }
+
+  const picked: string[] = [];
+  const seenColors = new Set<string>();
+  const pickByMatcher = (matcher: (p: string) => boolean) => {
+    for (const item of colorEntries) {
+      const norm = item.color.toLowerCase();
+      if (!seenColors.has(norm) && matcher(item.path)) {
+        picked.push(item.color);
+        seenColors.add(norm);
+        return;
+      }
+    }
+  };
+
+  pickByMatcher((p) =>
+    /(?:^|[.-])(primary|brand|accent|blue600|blue500|indigo|violet|emerald600|teal)(?:[.-]|$)/.test(
+      p,
+    ),
+  );
+  pickByMatcher((p) =>
+    /(?:^|[.-])(secondary|positive|success|emerald|amber|rose|orange|purple|status)(?:[.-]|$)/.test(
+      p,
+    ),
+  );
+  pickByMatcher((p) =>
+    /(?:text\.primary|foreground|ink|slate900|slate950|gray900|neutral900|black)/.test(p),
+  );
+  pickByMatcher((p) =>
+    /(?:bg\.canvas|bg\.surface|background|surface|canvas|card|white|slate50|slate100)/.test(p),
+  );
+
+  for (const item of colorEntries) {
+    if (picked.length >= 4) break;
+    const norm = item.color.toLowerCase();
+    if (!seenColors.has(norm)) {
+      picked.push(item.color);
+      seenColors.add(norm);
+    }
+  }
+
+  return { previewColors: picked, tokenCount: flatMap.size };
 }
 
 export interface InspectDesignSystemResult {
@@ -265,8 +363,9 @@ export class DesignSystemService {
 
     const id = idCheck.data;
     const existing = await this.homeStore.getDesignSystemEntry(id);
+    const workspaceDir = this.homeStore.getDesignSystemWorkspaceDir(id);
     const sandboxPath = this.homeStore.getDesignSystemSandboxDir(id);
-    if (existing || existsSync(sandboxPath)) {
+    if (existing || existsSync(workspaceDir)) {
       throw new DesignSystemAlreadyExistsError(id, { inTrash: Boolean(existing?.trashedAt) });
     }
 
@@ -309,7 +408,7 @@ export class DesignSystemService {
       };
     } catch (error) {
       await this.homeStore.unregisterDesignSystem(id).catch(() => undefined);
-      await rm(sandboxPath, { recursive: true, force: true }).catch(() => undefined);
+      await rm(workspaceDir, { recursive: true, force: true }).catch(() => undefined);
       throw error;
     }
   }
@@ -324,6 +423,33 @@ export class DesignSystemService {
     try {
       const manifestRaw = await readFile(path.join(entry.sandboxPath, "murasaki.ds.json"), "utf8");
       const manifest = JSON.parse(manifestRaw) as DesignSystemManifest;
+      const versions = manifest.releases
+        .map((r) => r.version)
+        .filter((v) => semver.valid(v) !== null)
+        .sort(semver.rcompare);
+
+      let previewColors: string[] = [];
+      let tokenCount = 0;
+      try {
+        const tokensRaw = await readFile(
+          path.join(entry.sandboxPath, "tokens", "tokens.dtcg.json"),
+          "utf8",
+        );
+        const extracted = extractPreviewColorsFromTokens(JSON.parse(tokensRaw) as unknown);
+        previewColors = extracted.previewColors;
+        tokenCount = extracted.tokenCount;
+      } catch {
+        // Optional token metadata fallback
+      }
+
+      let componentCount = 0;
+      try {
+        const compEntries = await readdir(path.join(entry.sandboxPath, "components"));
+        componentCount = compEntries.filter((f) => f.endsWith(".component.json")).length;
+      } catch {
+        // Optional component metadata fallback
+      }
+
       return {
         id: manifest.id,
         name: manifest.name,
@@ -331,6 +457,10 @@ export class DesignSystemService {
         sandboxPath: entry.sandboxPath,
         currentVersion: manifest.currentVersion,
         releaseCount: manifest.releases.length,
+        versions,
+        previewColors,
+        componentCount,
+        tokenCount,
         createdAt: manifest.createdAt,
         ...(entry.trashedAt ? { trashedAt: entry.trashedAt } : {}),
       };
@@ -345,9 +475,98 @@ export class DesignSystemService {
         sandboxPath: entry.sandboxPath,
         currentVersion: null,
         releaseCount: 0,
+        versions: [],
+        previewColors: [],
+        componentCount: 0,
+        tokenCount: 0,
         createdAt: entry.createdAt,
         trashedAt: entry.trashedAt,
       };
+    }
+  }
+
+  private async allocateCopyId(sourceId: string, explicitId?: string): Promise<string> {
+    if (explicitId) {
+      const check = DesignSystemIdSchema.safeParse(explicitId);
+      if (!check.success) {
+        throw new InvalidDesignSystemIdError(explicitId);
+      }
+      const existing = await this.homeStore.getDesignSystemEntry(check.data);
+      const wsDir = this.homeStore.getDesignSystemWorkspaceDir(check.data);
+      if (existing || existsSync(wsDir)) {
+        throw new DesignSystemAlreadyExistsError(check.data, {
+          inTrash: Boolean(existing?.trashedAt),
+        });
+      }
+      return check.data;
+    }
+
+    const base = `${sourceId}-copy`.slice(0, 56).replace(/-+$/, "");
+    for (let i = 1; i <= 99; i += 1) {
+      const candidate = i === 1 ? base : `${base}-${i}`.slice(0, 64);
+      const check = DesignSystemIdSchema.safeParse(candidate);
+      if (!check.success) continue;
+      const existing = await this.homeStore.getDesignSystemEntry(check.data);
+      const wsDir = this.homeStore.getDesignSystemWorkspaceDir(check.data);
+      if (!existing && !existsSync(wsDir)) {
+        return check.data;
+      }
+    }
+    throw new DesignSystemAlreadyExistsError(`${sourceId}-copy`);
+  }
+
+  async duplicate(
+    sourceId: string,
+    input?: { id?: string; name?: string },
+  ): Promise<DesignSystemSummary> {
+    const sourceEntry = await this.requireEntry(sourceId);
+    const sourceSummary = await this.readSummaryFromEntry(sourceEntry);
+    const newId = await this.allocateCopyId(sourceId, input?.id);
+    const newName = input?.name?.trim() || `${sourceSummary.name} Copy`;
+    const newWorkspaceDir = this.homeStore.getDesignSystemWorkspaceDir(newId);
+    const newSandboxPath = this.homeStore.getDesignSystemSandboxDir(newId);
+    const createdAt = new Date().toISOString();
+
+    try {
+      await mkdir(newSandboxPath, { recursive: true });
+      const excluded = new Set([".git", "node_modules", "dist"]);
+      const entries = await readdir(sourceEntry.sandboxPath);
+      for (const item of entries) {
+        if (excluded.has(item)) continue;
+        await cp(path.join(sourceEntry.sandboxPath, item), path.join(newSandboxPath, item), {
+          recursive: true,
+        });
+      }
+
+      const manifestPath = path.join(newSandboxPath, "murasaki.ds.json");
+      const rawManifest = JSON.parse(await readFile(manifestPath, "utf8")) as DesignSystemManifest;
+      const nextManifest: DesignSystemManifest = {
+        ...rawManifest,
+        id: newId,
+        name: newName,
+        createdAt,
+        currentVersion: null,
+        releases: [],
+      };
+      await writeJsonAtomic(manifestPath, nextManifest);
+      await initRepo(newSandboxPath);
+      await commitAll(newSandboxPath, `chore: duplicate design system from ${sourceId}`);
+      await this.homeStore.registerDesignSystem({
+        id: newId,
+        name: newName,
+        sandboxPath: newSandboxPath,
+        createdAt,
+      });
+      return this.readSummaryFromEntry({
+        id: newId,
+        name: newName,
+        sandboxPath: newSandboxPath,
+        createdAt,
+      });
+    } catch (error) {
+      await this.homeStore.unregisterDesignSystem(newId).catch(() => undefined);
+      await rm(newWorkspaceDir, { recursive: true, force: true }).catch(() => undefined);
+      throw error;
     }
   }
 
@@ -399,9 +618,12 @@ export class DesignSystemService {
 
     await this.homeStore.unregisterDesignSystem(id);
 
-    if (existsSync(entry.sandboxPath)) {
-      await this.makeTreeWritable(entry.sandboxPath).catch(() => undefined);
-      await rm(entry.sandboxPath, { recursive: true, force: true });
+    const workspaceDir = this.homeStore.getDesignSystemWorkspaceDir(id);
+    for (const dir of new Set([workspaceDir, entry.sandboxPath])) {
+      if (existsSync(dir)) {
+        await this.makeTreeWritable(dir).catch(() => undefined);
+        await rm(dir, { recursive: true, force: true });
+      }
     }
 
     const removedStoreDirs: string[] = [];
@@ -425,18 +647,63 @@ export class DesignSystemService {
     };
   }
 
-  async validate(id: string): Promise<ValidationResult> {
+  async validate(id: string, options: { dirOverride?: string } = {}): Promise<ValidationResult> {
     const entry = await this.requireEntry(id);
-    const result = await readWorkingDirSnapshot(entry.sandboxPath);
+    const targetDir = options.dirOverride ?? entry.sandboxPath;
+    const result = await readWorkingDirSnapshot(targetDir);
+    const issues: ValidationIssue[] = [...result.issues];
+
+    if (result.valid && result.snapshot) {
+      const rootAbs = path.resolve(targetDir);
+      const verifyTargetFile = (layer: string, itemPath: string, relFile: string) => {
+        const clean = relFile.replace(/^\/+/, "");
+        const abs = path.resolve(rootAbs, clean);
+        const rel = path.relative(rootAbs, abs);
+        if (!clean || rel.startsWith("..") || path.isAbsolute(rel) || !existsSync(abs)) {
+          issues.push({
+            layer,
+            path: itemPath,
+            message: `Referenced entry file "${relFile}" does not exist in DesignSystem directory.`,
+          });
+        }
+      };
+
+      for (const comp of result.snapshot.components) {
+        if (comp.entry?.file) {
+          verifyTargetFile("components", `${comp.id}.entry.file`, comp.entry.file);
+        }
+        for (const demo of comp.demos ?? []) {
+          if (demo.file) {
+            verifyTargetFile("components", `${comp.id}.demos.${demo.id}.file`, demo.file);
+          }
+        }
+      }
+      for (const pat of result.snapshot.patterns) {
+        if (pat.entry?.file) {
+          verifyTargetFile("patterns", `${pat.id}.entry.file`, pat.entry.file);
+        }
+        for (const demo of pat.demos ?? []) {
+          if (demo.file) {
+            verifyTargetFile("patterns", `${pat.id}.demos.${demo.id}.file`, demo.file);
+          }
+        }
+      }
+      for (const ex of result.snapshot.exemplars) {
+        if (ex.entry?.file) {
+          verifyTargetFile("exemplars", `${ex.id}.entry.file`, ex.entry.file);
+        }
+      }
+    }
+
     return {
-      valid: result.valid,
-      issues: result.issues,
+      valid: result.valid && issues.length === 0,
+      issues,
     };
   }
 
   async inspect(
     id: string,
-    options: { version?: string } = {},
+    options: { version?: string; dirOverride?: string } = {},
   ): Promise<InspectDesignSystemResult> {
     const entry = await this.requireEntry(id);
 
@@ -468,7 +735,8 @@ export class DesignSystemService {
       };
     }
 
-    const loaded = await readWorkingDirSnapshot(entry.sandboxPath);
+    const targetDir = options.dirOverride ?? entry.sandboxPath;
+    const loaded = await readWorkingDirSnapshot(targetDir);
     if (!loaded.valid || !loaded.snapshot) {
       throw new DesignSystemValidationError(id, loaded.issues);
     }
@@ -476,7 +744,7 @@ export class DesignSystemService {
     const currentVersion = loaded.snapshot.manifest.currentVersion;
     return {
       id,
-      sandboxPath: entry.sandboxPath,
+      sandboxPath: targetDir,
       source: "working",
       version: currentVersion,
       tag: currentVersion ? `v${currentVersion}` : null,
@@ -506,8 +774,16 @@ export class DesignSystemService {
       });
     }
 
-    if (manifest.currentVersion !== null && !(await hasWorkingChanges(entry.sandboxPath))) {
-      throw new NothingToReleaseError(id, manifest.currentVersion);
+    if (manifest.currentVersion !== null) {
+      const dirty = await hasWorkingChanges(entry.sandboxPath);
+      const commitsSinceTag = await countCommitsBetween(
+        entry.sandboxPath,
+        `v${manifest.currentVersion}`,
+        "HEAD",
+      ).catch(() => 0);
+      if (!dirty && commitsSinceTag === 0) {
+        throw new NothingToReleaseError(id, manifest.currentVersion);
+      }
     }
 
     const manifestPath = path.join(entry.sandboxPath, "murasaki.ds.json");

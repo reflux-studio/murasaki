@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from "electron";
 import type {
   AcpSessionEvent,
   CommentsChangedEvent,
+  DraftLifecycleEvent,
   MurasakiDesktopApi,
 } from "../shared/ipc-types.js";
 
@@ -10,6 +11,7 @@ const murasakiApi: MurasakiDesktopApi = {
     list: () => ipcRenderer.invoke("murasaki:ds:list"),
     listTrashed: () => ipcRenderer.invoke("murasaki:ds:listTrashed"),
     init: (input) => ipcRenderer.invoke("murasaki:ds:init", input),
+    duplicate: (id, name) => ipcRenderer.invoke("murasaki:ds:duplicate", id, name),
     trash: (id) => ipcRenderer.invoke("murasaki:ds:trash", id),
     restore: (id) => ipcRenderer.invoke("murasaki:ds:restore", id),
     deletePermanently: (id) => ipcRenderer.invoke("murasaki:ds:deletePermanently", id),
@@ -28,6 +30,7 @@ const murasakiApi: MurasakiDesktopApi = {
     list: () => ipcRenderer.invoke("murasaki:project:list"),
     listTrashed: () => ipcRenderer.invoke("murasaki:project:listTrashed"),
     init: (input) => ipcRenderer.invoke("murasaki:project:init", input),
+    duplicate: (id, name) => ipcRenderer.invoke("murasaki:project:duplicate", id, name),
     trash: (id) => ipcRenderer.invoke("murasaki:project:trash", id),
     restore: (id) => ipcRenderer.invoke("murasaki:project:restore", id),
     deletePermanently: (id) => ipcRenderer.invoke("murasaki:project:deletePermanently", id),
@@ -41,12 +44,20 @@ const murasakiApi: MurasakiDesktopApi = {
       ipcRenderer.invoke("murasaki:project:bindDesignSystem", id, designSystemId, version),
     unbindDesignSystem: (id, designSystemId) =>
       ipcRenderer.invoke("murasaki:project:unbindDesignSystem", id, designSystemId),
-    previewUpgrade: (id, targetVersion) =>
-      ipcRenderer.invoke("murasaki:project:previewUpgrade", id, targetVersion),
-    upgradeDesignSystem: (id, targetVersion) =>
-      ipcRenderer.invoke("murasaki:project:upgradeDesignSystem", id, targetVersion),
+    previewUpgrade: (id, targetVersion, designSystemId) =>
+      ipcRenderer.invoke("murasaki:project:previewUpgrade", id, targetVersion, designSystemId),
+    upgradeDesignSystem: (id, targetVersion, designSystemId) =>
+      ipcRenderer.invoke("murasaki:project:upgradeDesignSystem", id, targetVersion, designSystemId),
+    capturePreview: (projectId, options) =>
+      ipcRenderer.invoke("murasaki:project:capturePreview", projectId, options),
     exportProject: (id, outputDir) =>
       ipcRenderer.invoke("murasaki:project:exportProject", id, outputDir),
+  },
+  dialog: {
+    pickFiles: (assetId) => ipcRenderer.invoke("murasaki:dialog:pickFiles", assetId),
+    pickDirectory: () => ipcRenderer.invoke("murasaki:dialog:pickDirectory"),
+    savePastedAttachment: (input) =>
+      ipcRenderer.invoke("murasaki:dialog:savePastedAttachment", input),
   },
   draft: {
     list: (projectId, options) => ipcRenderer.invoke("murasaki:draft:list", projectId, options),
@@ -55,12 +66,33 @@ const murasakiApi: MurasakiDesktopApi = {
       ipcRenderer.invoke("murasaki:draft:switch", projectId, draftId),
     discard: (projectId, draftId) =>
       ipcRenderer.invoke("murasaki:draft:discard", projectId, draftId),
+    open: (input) => ipcRenderer.invoke("murasaki:draft:open", input),
+    listAsset: (kind, assetId, options) =>
+      ipcRenderer.invoke("murasaki:draft:listAsset", kind, assetId, options),
+    switchAsset: (kind, assetId, draftId) =>
+      ipcRenderer.invoke("murasaki:draft:switchAsset", kind, assetId, draftId),
+    finalize: (input) => ipcRenderer.invoke("murasaki:draft:finalize", input),
+    discardAsset: (kind, assetId, draftId) =>
+      ipcRenderer.invoke("murasaki:draft:discardAsset", kind, assetId, draftId),
+    listVersions: (kind, assetId) =>
+      ipcRenderer.invoke("murasaki:draft:listVersions", kind, assetId),
+    onChanged: (listener) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: DraftLifecycleEvent) => {
+        listener(payload);
+      };
+      ipcRenderer.on("murasaki:draft-changed", wrapped);
+      return () => {
+        ipcRenderer.removeListener("murasaki:draft-changed", wrapped);
+      };
+    },
   },
   runtime: {
     start: (projectId, draftId) => ipcRenderer.invoke("murasaki:runtime:start", projectId, draftId),
-    startDesignSystem: (designSystemId) =>
-      ipcRenderer.invoke("murasaki:runtime:startDesignSystem", designSystemId),
+    startDesignSystem: (designSystemId, draftId) =>
+      ipcRenderer.invoke("murasaki:runtime:startDesignSystem", designSystemId, draftId),
     stop: (projectId, draftId) => ipcRenderer.invoke("murasaki:runtime:stop", projectId, draftId),
+    stopDesignSystem: (designSystemId, draftId) =>
+      ipcRenderer.invoke("murasaki:runtime:stopDesignSystem", designSystemId, draftId),
     status: () => ipcRenderer.invoke("murasaki:runtime:status"),
     captureRoute: (input) => ipcRenderer.invoke("murasaki:runtime:captureRoute", input),
   },
@@ -145,6 +177,7 @@ const murasakiApi: MurasakiDesktopApi = {
       ipcRenderer.invoke("murasaki:acp:listThreads", projectId, draftId),
     createThread: (input) => ipcRenderer.invoke("murasaki:acp:createThread", input),
     switchThread: (input) => ipcRenderer.invoke("murasaki:acp:switchThread", input),
+    switchThreadDraft: (input) => ipcRenderer.invoke("murasaki:acp:switchThreadDraft", input),
     deleteThread: (input) => ipcRenderer.invoke("murasaki:acp:deleteThread", input),
     selectPreference: (input) => ipcRenderer.invoke("murasaki:acp:selectPreference", input),
     ensureSession: (input) => ipcRenderer.invoke("murasaki:acp:ensureSession", input),
@@ -153,6 +186,8 @@ const murasakiApi: MurasakiDesktopApi = {
       ipcRenderer.invoke("murasaki:acp:getSession", projectId, draftId),
     setConfigOption: (projectId, draftId, configId, value) =>
       ipcRenderer.invoke("murasaki:acp:setConfigOption", projectId, draftId, configId, value),
+    setPermissionMode: (projectId, draftId, mode) =>
+      ipcRenderer.invoke("murasaki:acp:setPermissionMode", projectId, draftId, mode),
     sendPrompt: (userText, context) =>
       ipcRenderer.invoke("murasaki:acp:sendPrompt", userText, context),
     removeQueuedPrompt: (projectId, draftId, queueId) =>
@@ -161,6 +196,8 @@ const murasakiApi: MurasakiDesktopApi = {
       ipcRenderer.invoke("murasaki:acp:promoteQueuedPrompt", projectId, draftId, queueId),
     resolvePermission: (projectId, draftId, requestId, decision) =>
       ipcRenderer.invoke("murasaki:acp:resolvePermission", projectId, draftId, requestId, decision),
+    resolveQuestion: (projectId, draftId, requestId, decision) =>
+      ipcRenderer.invoke("murasaki:acp:resolveQuestion", projectId, draftId, requestId, decision),
     cancelTurn: (projectId, draftId) =>
       ipcRenderer.invoke("murasaki:acp:cancelTurn", projectId, draftId),
     rollbackToMessage: (projectId, draftId, messageId) =>
@@ -184,11 +221,15 @@ const murasakiApi: MurasakiDesktopApi = {
   trash: {
     empty: () => ipcRenderer.invoke("murasaki:trash:empty"),
   },
+  utility: {
+    deriveMeta: (input) => ipcRenderer.invoke("murasaki:utility:deriveMeta", input),
+  },
   system: {
     getInfo: () => ipcRenderer.invoke("murasaki:system:getInfo"),
     getSettings: () => ipcRenderer.invoke("murasaki:system:getSettings"),
     saveSettings: (patch) => ipcRenderer.invoke("murasaki:system:saveSettings", patch),
     cleanupOrphans: () => ipcRenderer.invoke("murasaki:system:cleanupOrphans"),
+    openPath: (targetPath) => ipcRenderer.invoke("murasaki:system:openPath", targetPath),
   },
 };
 

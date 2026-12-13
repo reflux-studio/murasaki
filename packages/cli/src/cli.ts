@@ -4,6 +4,7 @@ import {
   AuditService,
   capturePreviewRoute,
   DesignSystemService,
+  type DraftAssetKind,
   DraftService,
   exportDtcgTokens,
   GovernanceProposalKindSchema,
@@ -35,7 +36,11 @@ interface CoreContext {
 function createCoreContext(opts: GlobalOptions): CoreContext {
   const ds = new DesignSystemService({ homeDir: opts.home });
   const project = new ProjectService({ homeDir: opts.home, designSystemService: ds });
-  const draft = new DraftService({ homeDir: opts.home, projectService: project });
+  const draft = new DraftService({
+    homeDir: opts.home,
+    projectService: project,
+    designSystemService: ds,
+  });
   const audit = new AuditService({
     homeDir: opts.home,
     projectService: project,
@@ -300,11 +305,11 @@ function registerProjectCommands(program: Command): void {
   project
     .command("init")
     .description(
-      "Create a zero-node_modules pure-UI Project sandbox pinned to a released DesignSystem version",
+      "Create an isolated Project workspace (optionally pinned to a DesignSystem version)",
     )
     .argument("<id>", "Project slug id")
     .requiredOption("--name <name>", "Human-readable Project name")
-    .requiredOption("--ds <dsId>", "DesignSystem id to bind")
+    .option("--ds <dsId>", "Optional DesignSystem id to bind")
     .option("--ds-version <semver>", "Explicit DesignSystem SemVer version to pin")
     .option("--description <desc>", "Short project description")
     .action(
@@ -455,14 +460,66 @@ function registerProjectCommands(program: Command): void {
     });
 }
 
+function resolveAssetTarget(opts: { projectId?: string; dsId?: string }): {
+  kind: DraftAssetKind;
+  assetId: string;
+} {
+  if (opts.dsId && opts.projectId) {
+    throw new MurasakiError("INVALID_INPUT", "Specify either --project or --ds, not both.");
+  }
+  if (opts.dsId) {
+    return { kind: "design-system", assetId: opts.dsId };
+  }
+  if (opts.projectId) {
+    return { kind: "project", assetId: opts.projectId };
+  }
+  throw new MurasakiError("INVALID_INPUT", "Specify a Project id or DesignSystem id.");
+}
+
 function registerDraftCommands(program: Command): void {
   const draft = program
     .command("draft")
-    .description("Manage isolated requirement Draft workspaces");
+    .description("Manage isolated single-asset Drafts (1 Draft = 1 Commit = 1 Tag)");
+
+  draft
+    .command("open")
+    .description("Open an isolated Draft for a Project or DesignSystem")
+    .requiredOption("--title <title>", "Natural-language Draft title")
+    .option("--project <projectId>", "Target Project id")
+    .option("--ds <designSystemId>", "Target DesignSystem id")
+    .option("--id <draftId>", "Optional explicit Draft slug id")
+    .option("--description <desc>", "Draft summary")
+    .action(
+      async (
+        cmdOpts: {
+          title: string;
+          project?: string;
+          ds?: string;
+          id?: string;
+          description?: string;
+        },
+        cmd: Command,
+      ) => {
+        const globals = cmd.optsWithGlobals<GlobalOptions>();
+        const target = resolveAssetTarget({ projectId: cmdOpts.project, dsId: cmdOpts.ds });
+        const record = await createCoreContext(globals).draft.openDraft({
+          kind: target.kind,
+          assetId: target.assetId,
+          title: cmdOpts.title,
+          id: cmdOpts.id,
+          description: cmdOpts.description,
+        });
+        printOutput(
+          globals,
+          { ok: true, draft: record },
+          `Opened Draft "${record.title}" (${record.id}) at ${record.worktreePath}`,
+        );
+      },
+    );
 
   draft
     .command("create")
-    .description("Create an isolated Draft workspace for a requirement")
+    .description("Create an isolated Draft workspace for a Project")
     .argument("<projectId>", "Project id")
     .argument("<draftId>", "Draft id")
     .requiredOption("--title <title>", "Requirement title")
@@ -490,59 +547,175 @@ function registerDraftCommands(program: Command): void {
 
   draft
     .command("list")
-    .description("List requirement Drafts for a Project")
-    .argument("<projectId>", "Project id")
+    .description("List Drafts for a Project or DesignSystem")
+    .argument("[projectId]", "Project id")
+    .option("--project <projectId>", "Project id")
+    .option("--ds <designSystemId>", "DesignSystem id")
     .option("--all", "Include merged and discarded Drafts", false)
-    .action(async (projectId: string, cmdOpts: { all?: boolean }, cmd: Command) => {
-      const globals = cmd.optsWithGlobals<GlobalOptions>();
-      const result = await createCoreContext(globals).draft.list(projectId, {
-        includeClosed: cmdOpts.all,
-      });
-      const human =
-        result.drafts.length === 0
-          ? `No drafts found for "${projectId}".`
-          : result.drafts
-              .map(
-                (d) =>
-                  `${d.id === result.activeDraftId ? "*" : " "} ${d.id}\t${d.status}\t${d.title}\t${d.worktreePath}`,
-              )
-              .join("\n");
-      printOutput(globals, { ok: true, ...result }, human);
-    });
+    .action(
+      async (
+        projectIdArg: string | undefined,
+        cmdOpts: { project?: string; ds?: string; all?: boolean },
+        cmd: Command,
+      ) => {
+        const globals = cmd.optsWithGlobals<GlobalOptions>();
+        const target = resolveAssetTarget({
+          projectId: cmdOpts.project ?? projectIdArg,
+          dsId: cmdOpts.ds,
+        });
+        const result = await createCoreContext(globals).draft.listDrafts(
+          target.kind,
+          target.assetId,
+          {
+            includeClosed: cmdOpts.all,
+          },
+        );
+        const human =
+          result.drafts.length === 0
+            ? `No drafts found for "${target.assetId}".`
+            : result.drafts
+                .map(
+                  (d) =>
+                    `${d.id === result.activeDraftId ? "*" : " "} ${d.id}\t${d.status}\t${d.title}\t${d.worktreePath}`,
+                )
+                .join("\n");
+        printOutput(globals, { ok: true, ...result }, human);
+      },
+    );
 
   draft
     .command("switch")
-    .description("Set the active requirement Draft for a Project")
-    .argument("<projectId>", "Project id")
+    .description("Set the active Draft for a Project or DesignSystem")
+    .argument("<assetOrProjectId>", "Project id (or asset id)")
     .argument("<draftId>", "Draft id")
-    .action(async (projectId: string, draftId: string, _cmdOpts: unknown, cmd: Command) => {
+    .option("--ds", "Target DesignSystem instead of Project", false)
+    .action(async (assetId: string, draftId: string, cmdOpts: { ds?: boolean }, cmd: Command) => {
       const globals = cmd.optsWithGlobals<GlobalOptions>();
-      const record = await createCoreContext(globals).draft.switch(projectId, draftId);
+      const record = await createCoreContext(globals).draft.switchAssetDraft(
+        cmdOpts.ds ? "design-system" : "project",
+        assetId,
+        draftId,
+      );
       printOutput(
         globals,
         { ok: true, draft: record },
-        `Switched active Draft of "${projectId}" to "${record.id}"`,
+        `Switched active Draft of "${assetId}" to "${record?.id ?? draftId}"`,
       );
     });
 
   draft
     .command("discard")
-    .description("Cleanly discard a Draft workspace without touching Project main")
-    .argument("<projectId>", "Project id")
-    .argument("<draftId>", "Draft id")
-    .action(async (projectId: string, draftId: string, _cmdOpts: unknown, cmd: Command) => {
-      const globals = cmd.optsWithGlobals<GlobalOptions>();
-      const record = await createCoreContext(globals).draft.discard(projectId, draftId);
-      printOutput(
-        globals,
-        { ok: true, draft: record },
-        `Discarded Draft "${record.id}" from "${projectId}"`,
-      );
-    });
+    .description("Cleanly discard a Draft workspace without touching the official version")
+    .argument("[projectId]", "Project id")
+    .argument("[draftId]", "Draft id")
+    .option("--project <projectId>", "Project id")
+    .option("--ds <designSystemId>", "DesignSystem id")
+    .option("--draft <draftId>", "Draft id")
+    .action(
+      async (
+        projectIdArg: string | undefined,
+        draftIdArg: string | undefined,
+        cmdOpts: { project?: string; ds?: string; draft?: string },
+        cmd: Command,
+      ) => {
+        const globals = cmd.optsWithGlobals<GlobalOptions>();
+        const target = resolveAssetTarget({
+          projectId: cmdOpts.project ?? projectIdArg,
+          dsId: cmdOpts.ds,
+        });
+        const draftId = cmdOpts.draft ?? draftIdArg;
+        if (!draftId) {
+          throw new MurasakiError("INVALID_INPUT", "Draft id is required.");
+        }
+        const record = await createCoreContext(globals).draft.discardDraft({
+          kind: target.kind,
+          assetId: target.assetId,
+          draftId,
+        });
+        printOutput(
+          globals,
+          { ok: true, draft: record },
+          `Discarded Draft "${record.id}" from "${target.assetId}"`,
+        );
+      },
+    );
+
+  draft
+    .command("finalize")
+    .description(
+      "Finalize an active Draft into the official version (1 Draft = 1 Commit = 1 Tag; pure deterministic)",
+    )
+    .argument("[projectId]", "Project id")
+    .argument("[draftId]", "Draft id")
+    .option("--project <projectId>", "Project id")
+    .option("--ds <designSystemId>", "DesignSystem id")
+    .option("--draft <draftId>", "Draft id")
+    .option("--summary <msg>", "Summary message for the commit and version tag")
+    .option("--message <msg>", "Alias for --summary")
+    .addOption(
+      new Option("--bump <level>", "Version bump (patch|minor|major)").choices([
+        "patch",
+        "minor",
+        "major",
+      ]),
+    )
+    .option(
+      "--continue",
+      "Continue finalizing after resolving conflicts in the Draft worktree",
+      false,
+    )
+    .action(
+      async (
+        projectIdArg: string | undefined,
+        draftIdArg: string | undefined,
+        cmdOpts: {
+          project?: string;
+          ds?: string;
+          draft?: string;
+          summary?: string;
+          message?: string;
+          bump?: ReleaseBump;
+          continue?: boolean;
+        },
+        cmd: Command,
+      ) => {
+        const globals = cmd.optsWithGlobals<GlobalOptions>();
+        const target = resolveAssetTarget({
+          projectId: cmdOpts.project ?? projectIdArg,
+          dsId: cmdOpts.ds,
+        });
+        const draftId = cmdOpts.draft ?? draftIdArg;
+        if (!draftId) {
+          throw new MurasakiError("INVALID_INPUT", "Draft id is required.");
+        }
+        const result = await createCoreContext(globals).draft.finalizeDraft({
+          kind: target.kind,
+          assetId: target.assetId,
+          draftId,
+          summary: cmdOpts.summary ?? cmdOpts.message,
+          bump: cmdOpts.bump,
+          continueAfterConflict: cmdOpts.continue,
+        });
+        if (result.status === "conflict") {
+          process.exitCode = 1;
+          printOutput(
+            globals,
+            { ok: false, ...result },
+            `Conflicts in ${result.worktreePath}: ${result.conflictedFiles.join(", ")}`,
+          );
+          return;
+        }
+        printOutput(
+          globals,
+          { ok: true, ...result },
+          `Finalized Draft "${draftId}" into "${target.assetId}" as ${result.versionTag} (${result.mergeCommitSha.slice(0, 7)})`,
+        );
+      },
+    );
 
   draft
     .command("merge")
-    .description("Atomically accept and merge an isolated Draft into Project main")
+    .description("Finalize an active Project Draft into Project main")
     .argument("<projectId>", "Project id")
     .argument("<draftId>", "Draft id")
     .option("--message <msg>", "Acceptance summary message")

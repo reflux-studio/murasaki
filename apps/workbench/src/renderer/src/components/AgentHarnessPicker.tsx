@@ -6,6 +6,7 @@ import {
   RefreshCwIcon,
   SearchIcon,
   SettingsIcon,
+  SlidersHorizontalIcon,
   SparklesIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -15,8 +16,27 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { useWorkbenchStore } from "@/store/workbench-store";
+import { resolveActiveAcpTarget, useWorkbenchStore } from "@/store/workbench-store";
 import type { AcpConfigOptionView } from "../../../shared/ipc-types";
+
+export interface AgentHarnessPickerValue {
+  adapterId?: string;
+  model?: string;
+  effort?: string;
+}
+
+export interface AgentHarnessPickerProps {
+  value?: AgentHarnessPickerValue;
+  onChange?: (next: AgentHarnessPickerValue) => void;
+  allowNone?: boolean;
+  noneLabel?: string;
+  noneDescription?: string;
+  showEffort?: boolean;
+  disabled?: boolean;
+  side?: "top" | "bottom";
+  align?: "start" | "end";
+  triggerClassName?: string;
+}
 
 function shortAdapterName(name: string): string {
   return name.replace(/\s*\(ACP\)\s*$/i, "").replace(/\s+CLI$/i, "");
@@ -31,10 +51,23 @@ function findOptionLabel(option: AcpConfigOptionView | undefined): string | null
   return match?.name ?? String(option.currentValue);
 }
 
-export function AgentHarnessPicker() {
+export function AgentHarnessPicker({
+  value,
+  onChange,
+  allowNone = false,
+  noneLabel,
+  noneDescription,
+  showEffort = true,
+  disabled = false,
+  side = "top",
+  align = "start",
+  triggerClassName,
+}: AgentHarnessPickerProps = {}) {
   const { t } = useI18n();
   const {
+    workspaceMode,
     selectedProjectId,
+    selectedDsId,
     activeDraftId,
     adapters,
     probingAdapters,
@@ -53,29 +86,55 @@ export function AgentHarnessPicker() {
   const [open, setOpen] = useState(false);
   const [modelQuery, setModelQuery] = useState("");
 
+  const isControlled = Boolean(onChange);
   const enabledAdapters = useMemo(() => adapters.filter((a) => a.enabled), [adapters]);
-  const draftKey =
-    selectedProjectId && activeDraftId ? `${selectedProjectId}::${activeDraftId}` : null;
+  const acpTarget = isControlled
+    ? null
+    : resolveActiveAcpTarget({
+        workspaceMode,
+        selectedProjectId,
+        selectedDsId,
+        activeDraftId,
+      });
+  const draftKey = acpTarget?.draftKey ?? null;
   const session = draftKey ? acpSessions[draftKey] : undefined;
-  const activeAdapter =
-    enabledAdapters.find((a) => a.id === selectedAdapterId) ??
-    enabledAdapters[0] ??
-    adapters.find((a) => a.id === selectedAdapterId);
-  const effectiveAdapterId = activeAdapter?.id ?? selectedAdapterId;
+
+  const isNoneSelected = Boolean(isControlled && allowNone && !value?.adapterId);
+  const activeAdapter = useMemo(() => {
+    if (isControlled) {
+      if (allowNone && !value?.adapterId) return undefined;
+      return (
+        enabledAdapters.find((a) => a.id === value?.adapterId) ??
+        adapters.find((a) => a.id === value?.adapterId) ??
+        (allowNone ? undefined : enabledAdapters[0])
+      );
+    }
+    return (
+      enabledAdapters.find((a) => a.id === selectedAdapterId) ??
+      enabledAdapters[0] ??
+      adapters.find((a) => a.id === selectedAdapterId)
+    );
+  }, [isControlled, allowNone, value?.adapterId, enabledAdapters, adapters, selectedAdapterId]);
+
+  const effectiveAdapterId = isNoneSelected
+    ? ""
+    : (activeAdapter?.id ?? (isControlled ? (value?.adapterId ?? "") : selectedAdapterId));
   const sessionMatchesAdapter = Boolean(
-    session?.connected && session.adapterId === effectiveAdapterId,
+    !isControlled && session?.connected && session.adapterId === effectiveAdapterId,
   );
 
   // Build model & effort options cleanly from cached probe catalog first, falling back to live session configOptions
   const liveConfigOptions = sessionMatchesAdapter ? (session?.configOptions ?? []) : [];
 
   const cachedModelOption: AcpConfigOptionView | undefined = useMemo(() => {
+    if (isNoneSelected) return undefined;
     if (activeAdapter && activeAdapter.models.length > 0) {
-      const currentVal =
-        selectedModelByAdapter[effectiveAdapterId] ??
-        activeAdapter.defaultModel ??
-        activeAdapter.models[0]?.value ??
-        "";
+      const currentVal = isControlled
+        ? (value?.model ?? activeAdapter.defaultModel ?? activeAdapter.models[0]?.value ?? "")
+        : (selectedModelByAdapter[effectiveAdapterId] ??
+          activeAdapter.defaultModel ??
+          activeAdapter.models[0]?.value ??
+          "");
       return {
         id: "model",
         name: "Model",
@@ -90,20 +149,31 @@ export function AgentHarnessPicker() {
         })),
       };
     }
+    if (isControlled) return undefined;
     return liveConfigOptions.find((o) => o.category === "model" || o.id === "model");
-  }, [activeAdapter, effectiveAdapterId, selectedModelByAdapter, liveConfigOptions]);
+  }, [
+    isNoneSelected,
+    activeAdapter,
+    isControlled,
+    value?.model,
+    effectiveAdapterId,
+    selectedModelByAdapter,
+    liveConfigOptions,
+  ]);
 
   const cachedThoughtOption: AcpConfigOptionView | undefined = useMemo(() => {
+    if (!showEffort || isNoneSelected) return undefined;
     if (activeAdapter && activeAdapter.models.length > 0) {
       const modelId = String(cachedModelOption?.currentValue ?? "");
       const modelObj =
         activeAdapter.models.find((m) => m.value === modelId) ?? activeAdapter.models[0];
       if (modelObj?.efforts && modelObj.efforts.length > 0) {
-        const currentEffort =
-          selectedEffortByAdapter[effectiveAdapterId] ??
-          modelObj.defaultEffort ??
-          modelObj.efforts[0]?.value ??
-          "";
+        const currentEffort = isControlled
+          ? (value?.effort ?? modelObj.defaultEffort ?? modelObj.efforts[0]?.value ?? "")
+          : (selectedEffortByAdapter[effectiveAdapterId] ??
+            modelObj.defaultEffort ??
+            modelObj.efforts[0]?.value ??
+            "");
         return {
           id: "reasoning_effort",
           name: t("harness.optionsFallback"),
@@ -118,12 +188,17 @@ export function AgentHarnessPicker() {
         };
       }
     }
+    if (isControlled) return undefined;
     return liveConfigOptions.find(
       (o) => o.category === "thought_level" || o.id === "reasoning_effort" || o.id === "thinking",
     );
   }, [
+    showEffort,
+    isNoneSelected,
     activeAdapter,
     cachedModelOption,
+    isControlled,
+    value?.effort,
     effectiveAdapterId,
     selectedEffortByAdapter,
     liveConfigOptions,
@@ -132,14 +207,16 @@ export function AgentHarnessPicker() {
 
   const extraOptions = useMemo(
     () =>
-      liveConfigOptions.filter(
-        (o) =>
-          o.id !== cachedModelOption?.id &&
-          o.id !== cachedThoughtOption?.id &&
-          o.category !== "mode" &&
-          o.id !== "mode",
-      ),
-    [liveConfigOptions, cachedModelOption, cachedThoughtOption],
+      isControlled
+        ? []
+        : liveConfigOptions.filter(
+            (o) =>
+              o.id !== cachedModelOption?.id &&
+              o.id !== cachedThoughtOption?.id &&
+              o.category !== "mode" &&
+              o.id !== "mode",
+          ),
+    [isControlled, liveConfigOptions, cachedModelOption, cachedThoughtOption],
   );
 
   const filteredModels = useMemo(() => {
@@ -155,9 +232,10 @@ export function AgentHarnessPicker() {
   }, [cachedModelOption, modelQuery]);
 
   const currentModelLabel = findOptionLabel(cachedModelOption);
-  const currentThoughtLabel = findOptionLabel(cachedThoughtOption);
-  const hasRightPane = Boolean(cachedThoughtOption || extraOptions.length > 0);
-  const isTurnBusy = acpConnecting || Boolean(session?.isRunning);
+  const currentThoughtLabel = showEffort ? findOptionLabel(cachedThoughtOption) : null;
+  const hasRightPane = showEffort && Boolean(cachedThoughtOption || extraOptions.length > 0);
+  const isTurnBusy = !isControlled && (acpConnecting || Boolean(session?.isRunning));
+  const isDisabled = disabled || isTurnBusy;
 
   useEffect(() => {
     if (isTurnBusy && open) {
@@ -165,49 +243,106 @@ export function AgentHarnessPicker() {
     }
   }, [isTurnBusy, open]);
 
+  const handleSelectAdapter = (adapterId: string) => {
+    if (isControlled && onChange) {
+      const target = adapters.find((a) => a.id === adapterId);
+      const nextModel = target?.defaultModel ?? target?.models[0]?.value;
+      const modelMeta = target?.models.find((m) => m.value === nextModel) ?? target?.models[0];
+      onChange({
+        adapterId,
+        model: nextModel,
+        ...(showEffort ? { effort: target?.defaultEffort ?? modelMeta?.defaultEffort } : {}),
+      });
+      return;
+    }
+    void switchAcpAdapter(adapterId);
+  };
+
+  const handleSelectModel = (modelValue: string) => {
+    if (isControlled && onChange) {
+      const modelMeta = activeAdapter?.models.find((m) => m.value === modelValue);
+      onChange({
+        adapterId: effectiveAdapterId || undefined,
+        model: modelValue,
+        ...(showEffort ? { effort: modelMeta?.defaultEffort ?? value?.effort } : {}),
+      });
+      if (!showEffort) {
+        setOpen(false);
+      }
+      return;
+    }
+    if (cachedModelOption) {
+      void setAcpConfigOption(cachedModelOption.id, modelValue);
+    }
+  };
+
+  const handleSelectOption = (optionId: string, optionValue: string) => {
+    if (isControlled && onChange) {
+      onChange({
+        adapterId: effectiveAdapterId || undefined,
+        model: String(cachedModelOption?.currentValue ?? "") || undefined,
+        effort: optionValue,
+      });
+      return;
+    }
+    void setAcpConfigOption(optionId, optionValue);
+  };
+
   return (
     <Popover
       open={open}
       onOpenChange={(nextOpen) => {
-        if (nextOpen && isTurnBusy) return;
+        if (nextOpen && isDisabled) return;
         setOpen(nextOpen);
       }}
     >
       <PopoverTrigger asChild>
         <button
           type="button"
-          disabled={!activeDraftId || isTurnBusy}
+          disabled={isDisabled}
           title={isTurnBusy ? t("harness.busyTooltip") : t("harness.triggerTooltip")}
           className={cn(
             "inline-flex h-7 max-w-[225px] min-w-0 items-center gap-1.5 rounded-lg border border-transparent bg-muted/65 px-2 text-xs text-foreground transition-colors hover:border-border hover:bg-muted disabled:pointer-events-none disabled:opacity-50",
             open && "border-border bg-muted",
+            triggerClassName,
           )}
         >
-          {acpConnecting ? (
-            <Loader2Icon className="size-3.5 shrink-0 animate-spin text-primary" />
+          {isNoneSelected ? (
+            <>
+              <SlidersHorizontalIcon className="size-3.5 shrink-0 text-muted-foreground" />
+              <span className="truncate font-medium text-muted-foreground">
+                {noneLabel ?? t("settings.utilityModelNone")}
+              </span>
+            </>
           ) : (
-            <ProviderIcon
-              adapterId={effectiveAdapterId}
-              protocol={activeAdapter?.protocol}
-              className="size-3.5 shrink-0"
-            />
-          )}
-          <span className="truncate font-medium">
-            {currentModelLabel ??
-              shortAdapterName(activeAdapter?.name ?? t("harness.agentFallback"))}
-          </span>
-          {currentThoughtLabel && (
-            <span className="shrink-0 text-[11px] text-muted-foreground">
-              {currentThoughtLabel}
-            </span>
+            <>
+              {!isControlled && acpConnecting ? (
+                <Loader2Icon className="size-3.5 shrink-0 animate-spin text-primary" />
+              ) : (
+                <ProviderIcon
+                  adapterId={effectiveAdapterId}
+                  protocol={activeAdapter?.protocol}
+                  className="size-3.5 shrink-0"
+                />
+              )}
+              <span className="truncate font-medium">
+                {currentModelLabel ??
+                  shortAdapterName(activeAdapter?.name ?? t("harness.agentFallback"))}
+              </span>
+              {currentThoughtLabel && (
+                <span className="shrink-0 text-[11px] text-muted-foreground">
+                  {currentThoughtLabel}
+                </span>
+              )}
+            </>
           )}
           <ChevronDownIcon className="size-3 shrink-0 text-muted-foreground" />
         </button>
       </PopoverTrigger>
 
       <PopoverContent
-        side="top"
-        align="start"
+        side={side}
+        align={align}
         sideOffset={8}
         className={cn(
           "overflow-hidden rounded-xl p-0 shadow-xl",
@@ -240,15 +375,38 @@ export function AgentHarnessPicker() {
               </div>
               <ScrollArea className="min-h-0 flex-1">
                 <div className="flex flex-col gap-0.5">
+                  {isControlled && allowNone && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChange?.({ adapterId: undefined, model: undefined, effort: undefined });
+                        setOpen(false);
+                      }}
+                      className={cn(
+                        "relative flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs transition-colors",
+                        isNoneSelected
+                          ? "bg-accent font-medium text-foreground"
+                          : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+                      )}
+                    >
+                      {isNoneSelected && (
+                        <span className="absolute top-1.5 bottom-1.5 left-0.5 w-0.5 rounded-full bg-primary" />
+                      )}
+                      <SlidersHorizontalIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      <span className="min-w-0 flex-1 truncate">
+                        {noneLabel ?? t("settings.utilityModelNone")}
+                      </span>
+                    </button>
+                  )}
                   {enabledAdapters.map((adapter) => {
-                    const selected = adapter.id === effectiveAdapterId;
+                    const selected = !isNoneSelected && adapter.id === effectiveAdapterId;
                     const ready = adapter.available && adapter.authStatus === "ready";
                     return (
                       <button
                         key={adapter.id}
                         type="button"
                         disabled={!adapter.available}
-                        onClick={() => void switchAcpAdapter(adapter.id)}
+                        onClick={() => handleSelectAdapter(adapter.id)}
                         className={cn(
                           "relative flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs transition-colors",
                           selected
@@ -313,7 +471,7 @@ export function AgentHarnessPicker() {
               ) : (
                 <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b px-3 text-[11px] font-medium text-muted-foreground">
                   <span className="shrink-0 whitespace-nowrap">{t("harness.colModel")}</span>
-                  {activeAdapter?.version && (
+                  {!isNoneSelected && activeAdapter?.version && (
                     <span className="min-w-0 truncate font-mono text-[10px] text-muted-foreground/80">
                       v{activeAdapter.version}
                     </span>
@@ -323,14 +481,26 @@ export function AgentHarnessPicker() {
 
               <ScrollArea className="min-h-0 flex-1">
                 <div className="flex flex-col gap-0.5 p-1.5">
-                  {acpError && (
+                  {!isControlled && acpError && (
                     <div className="mb-1 flex items-start gap-1.5 rounded-lg border border-destructive/25 bg-destructive/5 p-2 text-[11px] text-destructive">
                       <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0" />
                       <span className="line-clamp-3 leading-relaxed">{acpError}</span>
                     </div>
                   )}
 
-                  {cachedModelOption && filteredModels.length > 0 ? (
+                  {isNoneSelected ? (
+                    <div className="flex flex-col items-start gap-2 p-3 text-xs text-muted-foreground">
+                      <div className="flex items-center gap-1.5 text-foreground">
+                        <SlidersHorizontalIcon className="size-3.5 text-muted-foreground" />
+                        <span className="font-medium">
+                          {noneLabel ?? t("settings.utilityModelNone")}
+                        </span>
+                      </div>
+                      {noneDescription && (
+                        <p className="leading-relaxed text-[11px]">{noneDescription}</p>
+                      )}
+                    </div>
+                  ) : cachedModelOption && filteredModels.length > 0 ? (
                     (() => {
                       const distinctGroups = new Set(
                         filteredModels.map((m) => m.group).filter(Boolean),
@@ -361,9 +531,7 @@ export function AgentHarnessPicker() {
                             )}
                             <button
                               type="button"
-                              onClick={() =>
-                                void setAcpConfigOption(cachedModelOption.id, choice.value)
-                              }
+                              onClick={() => handleSelectModel(choice.value)}
                               className={cn(
                                 "flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
                                 active
@@ -441,7 +609,7 @@ export function AgentHarnessPicker() {
                               key={choice.value}
                               type="button"
                               onClick={() =>
-                                void setAcpConfigOption(cachedThoughtOption.id, choice.value)
+                                handleSelectOption(cachedThoughtOption.id, choice.value)
                               }
                               className={cn(
                                 "flex h-7 w-full items-center justify-between gap-1.5 rounded-md px-2 text-left text-xs transition-colors",
@@ -470,7 +638,7 @@ export function AgentHarnessPicker() {
                               <button
                                 key={choice.value}
                                 type="button"
-                                onClick={() => void setAcpConfigOption(opt.id, choice.value)}
+                                onClick={() => handleSelectOption(opt.id, choice.value)}
                                 className={cn(
                                   "flex h-7 w-full items-center justify-between gap-1.5 rounded-md px-2 text-left text-xs transition-colors",
                                   active

@@ -3,33 +3,29 @@ import {
   ArrowLeftIcon,
   BookOpenIcon,
   BoxIcon,
-  CheckCircle2Icon,
   CheckIcon,
   ChevronsUpDownIcon,
-  GitBranchIcon,
   PanelLeftIcon,
-  PlusIcon,
-  SearchIcon,
   SettingsIcon,
-  TagIcon,
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
+import { toast } from "sonner";
 import { AcpSidebar } from "@/components/AcpSidebar";
 import { MurasakiLogo } from "@/components/BrandIcons";
-import { CommandPalette } from "@/components/CommandPalette";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
-import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -38,17 +34,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
-import { Kbd } from "@/components/ui/kbd";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
@@ -80,52 +66,34 @@ export function App() {
     projects,
     selectedProjectId,
     projectResolvedDs,
-    drafts,
     activeDraftId,
+    assetVersions,
     settings,
     systemInfo,
     clearMessages,
     setActiveTab,
     setSidebarOpen,
     setSettingsOpen,
-    setCommandPaletteOpen,
     bootstrapAll,
     refreshDesignSystem,
     openProjectWorkspace,
-    initDesignSystem,
-    releaseDesignSystem,
+    openDesignSystemWorkspace,
     trashDesignSystem,
     restoreDesignSystem,
-    initProject,
     trashProject,
     unbindProjectDesignSystem,
     rebindProjectDesignSystem,
-    createDraft,
-    switchDraft,
-    discardDraft,
+    handleDraftLifecycleEvent,
     handleAcpEvent,
   } = useWorkbenchStore();
 
-  const [newDsOpen, setNewDsOpen] = useState(false);
-  const [newDsId, setNewDsId] = useState("acme-ds");
-  const [newDsName, setNewDsName] = useState("Acme Design System");
-  const [autoReleaseInitial, setAutoReleaseInitial] = useState(settings.autoReleaseInitialDs);
-
-  const [releaseOpen, setReleaseOpen] = useState(false);
-  const [releaseBump, setReleaseBump] = useState<"patch" | "minor" | "major">("minor");
-  const [releaseNotes, setReleaseNotes] = useState("DesignSystem milestone release");
-
-  const [newProjOpen, setNewProjOpen] = useState(false);
-  const [newProjId, setNewProjId] = useState("crm-admin");
-  const [newProjName, setNewProjName] = useState("CRM Admin Console");
-  const [newProjDsId, setNewProjDsId] = useState<string>("");
-  const [newProjDsVersion, setNewProjDsVersion] = useState<string>("");
-  const [newProjDsReleases, setNewProjDsReleases] = useState<string[]>([]);
-
-  const [newDraftOpen, setNewDraftOpen] = useState(false);
-  const [newDraftId, setNewDraftId] = useState("req-11");
-  const [newDraftTitle, setNewDraftTitle] = useState("Requirement 11 Drawer Flow");
   const [dismissedDetachedKey, setDismissedDetachedKey] = useState<string | null>(null);
+  const [confirmTrashAsset, setConfirmTrashAsset] = useState<{
+    kind: "project" | "design-system";
+    id: string;
+    name: string;
+  } | null>(null);
+  const [confirmUnbindRefs, setConfirmUnbindRefs] = useState<string[] | null>(null);
 
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     try {
@@ -186,11 +154,18 @@ export function App() {
             void useWorkbenchStore.getState().refreshComments(ev.projectId, ev.draftId);
           })
         : () => undefined;
+    const unsubDraftChanged =
+      typeof window.murasaki.draft?.onChanged === "function"
+        ? window.murasaki.draft.onChanged((ev) => {
+            void handleDraftLifecycleEvent(ev);
+          })
+        : () => undefined;
     return () => {
       unsubAcp();
       unsubComments();
+      unsubDraftChanged();
     };
-  }, [bootstrapAll, handleAcpEvent]);
+  }, [bootstrapAll, handleAcpEvent, handleDraftLifecycleEvent]);
 
   useEffect(() => {
     applyThemePreference(settings.theme);
@@ -205,7 +180,7 @@ export function App() {
     };
   }, [settings.theme]);
 
-  // Global Studio Keyboard Shortcuts (⌘K, ⌘,, ⌘\, ⌘J, 1/2/3)
+  // Global Studio Keyboard Shortcuts (⌘,, ⌘\, ⌘J, 1/2/3)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && useWorkbenchStore.getState().settingsOpen) {
@@ -214,11 +189,6 @@ export function App() {
           setSettingsOpen(false);
           return;
         }
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setCommandPaletteOpen(!useWorkbenchStore.getState().commandPaletteOpen);
-        return;
       }
       if ((e.metaKey || e.ctrlKey) && e.key === ",") {
         e.preventDefault();
@@ -238,71 +208,43 @@ export function App() {
       ) {
         return;
       }
-      if (
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.altKey &&
-        useWorkbenchStore.getState().workspaceMode === "project"
-      ) {
-        if (e.key === "1") setActiveTab("canvas");
-        else if (e.key === "2") setActiveTab("design-system");
-        else if (e.key === "3") setActiveTab("review");
+      const st = useWorkbenchStore.getState();
+      if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (st.workspaceMode === "project") {
+          if (e.key === "1") setActiveTab("canvas");
+          else if (e.key === "2") setActiveTab("design-system");
+          else if (e.key === "3") setActiveTab("review");
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [setCommandPaletteOpen, setSettingsOpen, setSidebarOpen, setActiveTab]);
+  }, [setSettingsOpen, setSidebarOpen, setActiveTab]);
 
   useEffect(() => {
-    if (!statusBanner || errorMessage) return;
-    const timer = window.setTimeout(() => {
+    if (errorMessage) {
+      toast.error(errorMessage);
       clearMessages();
-    }, 3600);
-    return () => window.clearTimeout(timer);
-  }, [statusBanner, errorMessage, clearMessages]);
-
-  useEffect(() => {
-    if (newDsOpen) {
-      setAutoReleaseInitial(settings.autoReleaseInitialDs);
-    }
-  }, [newDsOpen, settings.autoReleaseInitialDs]);
-
-  useEffect(() => {
-    if (!newProjOpen) return;
-    const fallbackDsId = selectedDsId ?? designSystems[0]?.id ?? "";
-    setNewProjDsId((prev) =>
-      prev && designSystems.some((d) => d.id === prev) ? prev : fallbackDsId,
-    );
-  }, [newProjOpen, selectedDsId, designSystems]);
-
-  useEffect(() => {
-    if (!newProjOpen || !newProjDsId) {
-      setNewProjDsReleases([]);
-      setNewProjDsVersion("");
       return;
     }
-    let cancelled = false;
-    void window.murasaki.ds.listVersions(newProjDsId).then((list) => {
-      if (cancelled) return;
-      const versions = list.map((item) => item.version);
-      setNewProjDsReleases(versions);
-      setNewProjDsVersion(versions[versions.length - 1] ?? "");
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [newProjOpen, newProjDsId]);
-
-  const selectedModalDs = useMemo(
-    () => designSystems.find((item) => item.id === newProjDsId),
-    [designSystems, newProjDsId],
-  );
-  const needsInitialRelease = Boolean(
-    selectedModalDs && selectedModalDs.currentVersion === null && newProjDsReleases.length === 0,
-  );
+    if (statusBanner) {
+      toast.success(statusBanner);
+      clearMessages();
+    }
+  }, [errorMessage, statusBanner, clearMessages]);
 
   const activeProject = projects.find((p) => p.id === selectedProjectId);
   const activeDs = designSystems.find((d) => d.id === selectedDsId);
+  const resolvedTheme: "light" | "dark" =
+    settings.theme === "dark"
+      ? "dark"
+      : settings.theme === "light"
+        ? "light"
+        : typeof window !== "undefined" &&
+            typeof window.matchMedia === "function" &&
+            window.matchMedia("(prefers-color-scheme: dark)").matches
+          ? "dark"
+          : "light";
   const isMac =
     systemInfo?.platform === "darwin" || navigator.platform.toLowerCase().includes("mac");
   const isHome = activeTab === "home" || workspaceMode === "home";
@@ -379,27 +321,32 @@ export function App() {
                     <DropdownMenuTrigger asChild>
                       <button
                         type="button"
-                        className="flex h-7 max-w-64 items-center gap-1.5 rounded-md px-2 text-[13px] transition-colors hover:bg-accent"
+                        className="flex h-7 max-w-80 items-center gap-1.5 rounded-md px-2 text-[13px] transition-colors hover:bg-accent"
                       >
                         <BookOpenIcon className="size-3.5 shrink-0 text-muted-foreground" />
                         <span className="truncate font-medium text-foreground">
                           {activeDs?.name ?? t("nav.designSystemFallback")}
                         </span>
-                        <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-                          {selectedDsVersion ? `v${selectedDsVersion}` : t("common.working")}
-                        </span>
+                        {selectedDsVersion && (
+                          <>
+                            <span className="text-muted-foreground/45">/</span>
+                            <span className="truncate text-[13px] text-muted-foreground">
+                              v{selectedDsVersion}
+                            </span>
+                          </>
+                        )}
                         <ChevronsUpDownIcon className="size-3 shrink-0 text-muted-foreground" />
                       </button>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" className="w-60">
+                    <DropdownMenuContent align="start" className="w-68">
                       <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
                         {t("nav.designSystems")}
                       </DropdownMenuLabel>
                       {designSystems.map((ds) => (
                         <DropdownMenuItem
                           key={ds.id}
-                          onClick={() => void refreshDesignSystem(ds.id, undefined)}
-                          className="justify-between"
+                          onClick={() => void openDesignSystemWorkspace(ds.id)}
+                          className="justify-between text-[13px]"
                         >
                           <span className="truncate">{ds.name}</span>
                           {ds.id === selectedDsId && <CheckIcon className="size-3.5" />}
@@ -407,51 +354,38 @@ export function App() {
                       ))}
                       {selectedDsId && (
                         <>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
-                            {t("nav.versionSnapshot")}
-                          </DropdownMenuLabel>
-                          <DropdownMenuItem
-                            onClick={() => void refreshDesignSystem(selectedDsId, undefined)}
-                            className="justify-between"
-                          >
-                            <span>{t("nav.workingTreeLatest")}</span>
-                            {!selectedDsVersion && <CheckIcon className="size-3.5" />}
-                          </DropdownMenuItem>
-                          {dsVersions.map((v) => (
-                            <DropdownMenuItem
-                              key={v.tag}
-                              onClick={() => void refreshDesignSystem(selectedDsId, v.version)}
-                              className="justify-between font-mono text-xs"
-                            >
-                              <span>{v.tag}</span>
-                              {selectedDsVersion === v.version && (
-                                <CheckIcon className="size-3.5" />
-                              )}
-                            </DropdownMenuItem>
-                          ))}
+                          {dsVersions.length > 0 && (
+                            <>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
+                                {t("nav.versionHistory")}
+                              </DropdownMenuLabel>
+                              {dsVersions.map((v) => (
+                                <DropdownMenuItem
+                                  key={v.tag}
+                                  onClick={() => void refreshDesignSystem(selectedDsId, v.version)}
+                                  className="justify-between font-mono text-[13px]"
+                                >
+                                  <span>{v.tag}</span>
+                                  {!activeDraftId && selectedDsVersion === v.version && (
+                                    <CheckIcon className="size-3.5" />
+                                  )}
+                                </DropdownMenuItem>
+                              ))}
+                            </>
+                          )}
                           <DropdownMenuSeparator />
                           <DropdownMenuItem
-                            onSelect={() => requestAnimationFrame(() => setReleaseOpen(true))}
-                          >
-                            <TagIcon className="size-3.5" />
-                            {t("nav.releaseSemverTag")}
-                          </DropdownMenuItem>
-                        </>
-                      )}
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        onSelect={() => requestAnimationFrame(() => setNewDsOpen(true))}
-                      >
-                        <PlusIcon className="size-3.5" />
-                        {t("nav.newDesignSystemMenu")}
-                      </DropdownMenuItem>
-                      {selectedDsId && (
-                        <>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            onClick={() => void trashDesignSystem(selectedDsId)}
-                            className="text-destructive focus:text-destructive"
+                            onSelect={() =>
+                              requestAnimationFrame(() =>
+                                setConfirmTrashAsset({
+                                  kind: "design-system",
+                                  id: selectedDsId,
+                                  name: activeDs?.name ?? selectedDsId,
+                                }),
+                              )
+                            }
+                            className="text-[13px] text-destructive focus:text-destructive"
                           >
                             <Trash2Icon className="size-3.5" />
                             {t("nav.trashCurrentDs")}
@@ -465,20 +399,16 @@ export function App() {
                     <DropdownMenuTrigger asChild>
                       <button
                         type="button"
-                        className="flex h-7 max-w-72 items-center gap-1.5 rounded-md px-2 text-[13px] transition-colors hover:bg-accent"
+                        className="flex h-7 max-w-80 items-center gap-1.5 rounded-md px-2 text-[13px] transition-colors hover:bg-accent"
                       >
                         <BoxIcon className="size-3.5 shrink-0 text-muted-foreground" />
                         <span className="truncate font-medium text-foreground">
                           {activeProject?.name ?? t("nav.noProject")}
                         </span>
-                        <span className="text-muted-foreground/45">/</span>
-                        <span className="truncate font-mono text-xs text-muted-foreground">
-                          {activeDraftId ?? "main"}
-                        </span>
                         <ChevronsUpDownIcon className="size-3 shrink-0 text-muted-foreground" />
                       </button>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" className="w-64">
+                    <DropdownMenuContent align="start" className="w-68">
                       <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
                         {t("nav.projects")}
                       </DropdownMenuLabel>
@@ -486,57 +416,53 @@ export function App() {
                         <DropdownMenuItem
                           key={p.id}
                           onClick={() => void openProjectWorkspace(p.id)}
-                          className="justify-between"
+                          className="justify-between text-[13px]"
                         >
                           <span className="truncate">{p.name}</span>
                           {p.id === selectedProjectId && <CheckIcon className="size-3.5" />}
                         </DropdownMenuItem>
                       ))}
-                      <DropdownMenuItem
-                        onSelect={() => requestAnimationFrame(() => setNewProjOpen(true))}
-                      >
-                        <PlusIcon className="size-3.5" />
-                        {t("nav.newProjectMenu")}
-                      </DropdownMenuItem>
 
                       {selectedProjectId && (
                         <>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
-                            {t("nav.isolatedDrafts", { count: drafts.length })}
-                          </DropdownMenuLabel>
-                          {drafts.map((d) => (
-                            <DropdownMenuItem
-                              key={d.id}
-                              onClick={() => void switchDraft(d.id)}
-                              className="justify-between"
-                            >
-                              <span className="flex min-w-0 items-center gap-1.5 truncate font-mono text-xs">
-                                <GitBranchIcon className="size-3 shrink-0 text-muted-foreground" />
-                                <span className="truncate">{d.id}</span>
-                              </span>
-                              {d.id === activeDraftId && <CheckIcon className="size-3.5" />}
-                            </DropdownMenuItem>
-                          ))}
-                          <DropdownMenuItem
-                            onSelect={() => requestAnimationFrame(() => setNewDraftOpen(true))}
-                          >
-                            <PlusIcon className="size-3.5" />
-                            {t("nav.newDraftMenu")}
-                          </DropdownMenuItem>
-                          {activeDraftId && (
-                            <DropdownMenuItem
-                              onClick={() => void discardDraft(activeDraftId)}
-                              className="text-destructive focus:text-destructive"
-                            >
-                              <Trash2Icon className="size-3.5" />
-                              {t("nav.discardDraft", { draftId: activeDraftId })}
-                            </DropdownMenuItem>
+                          {assetVersions.length > 0 && (
+                            <>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
+                                {t("nav.versionHistory")}
+                              </DropdownMenuLabel>
+                              {assetVersions
+                                .slice(-6)
+                                .reverse()
+                                .map((v) => (
+                                  <DropdownMenuItem
+                                    key={v.tag}
+                                    disabled
+                                    className="justify-between font-mono text-[13px] opacity-70"
+                                  >
+                                    <span>{v.tag}</span>
+                                    {v.notes && (
+                                      <span className="max-w-32 truncate font-sans text-[11px]">
+                                        {v.notes}
+                                      </span>
+                                    )}
+                                  </DropdownMenuItem>
+                                ))}
+                            </>
                           )}
+
                           <DropdownMenuSeparator />
                           <DropdownMenuItem
-                            onClick={() => void trashProject(selectedProjectId)}
-                            className="text-destructive focus:text-destructive"
+                            onSelect={() =>
+                              requestAnimationFrame(() =>
+                                setConfirmTrashAsset({
+                                  kind: "project",
+                                  id: selectedProjectId,
+                                  name: activeProject?.name ?? selectedProjectId,
+                                }),
+                              )
+                            }
+                            className="text-[13px] text-destructive focus:text-destructive"
                           >
                             <Trash2Icon className="size-3.5" />
                             {t("nav.trashCurrentProject")}
@@ -550,7 +476,7 @@ export function App() {
             )}
           </div>
 
-          {/* Center: Minimal Segmented Workspace Switcher (Projects only; hidden in Settings/Home/Standalone DS) */}
+          {/* Center: Minimal Segmented Workspace Switcher */}
           {!settingsOpen && !isHome && !isStandaloneDs && (
             <div className="app-no-drag absolute left-1/2 -translate-x-1/2">
               <div className="inline-flex h-7 items-center gap-0.5 rounded-lg bg-muted p-0.5">
@@ -559,7 +485,7 @@ export function App() {
                     { id: "canvas", label: t("nav.canvas") },
                     { id: "design-system", label: t("nav.designSystem") },
                     { id: "review", label: t("nav.review") },
-                  ] as Array<{ id: WorkbenchTab; label: string }>
+                  ] as Array<{ id: WorkbenchTab; label: string; badgeCount?: number }>
                 ).map((tab) => {
                   const active = activeTab === tab.id;
                   return (
@@ -568,13 +494,18 @@ export function App() {
                       type="button"
                       onClick={() => setActiveTab(tab.id)}
                       className={cn(
-                        "h-6 rounded-md px-2.5 text-xs transition-colors",
+                        "inline-flex h-6 items-center gap-1 rounded-md px-2.5 text-xs transition-colors",
                         active
                           ? "bg-card font-medium text-foreground shadow-2xs"
                           : "text-muted-foreground hover:text-foreground",
                       )}
                     >
-                      {tab.label}
+                      <span>{tab.label}</span>
+                      {tab.badgeCount && tab.badgeCount > 0 ? (
+                        <span className="inline-flex size-4 items-center justify-center rounded-full bg-primary text-[10px] font-medium text-primary-foreground">
+                          {tab.badgeCount}
+                        </span>
+                      ) : null}
                     </button>
                   );
                 })}
@@ -582,17 +513,8 @@ export function App() {
             </div>
           )}
 
-          {/* Right: Quiet Utilities (⌘K, Settings — zero server/port noise) */}
+          {/* Right: Quiet Utilities (Settings) */}
           <div className="app-no-drag flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setCommandPaletteOpen(true)}
-              title={t("nav.commandPalette")}
-              className="flex h-7 items-center gap-1.5 rounded-md border bg-background/70 px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-            >
-              <SearchIcon className="size-3" />
-              <Kbd className="min-h-[18px] border-0 bg-transparent px-0 shadow-none">⌘K</Kbd>
-            </button>
             <button
               type="button"
               onClick={() => setSettingsOpen(!settingsOpen)}
@@ -611,33 +533,6 @@ export function App() {
           </div>
         </header>
 
-        {/* Floating Non-Intrusive Toast Banner (bottom-right, never covers header/pills/dock) */}
-        {(errorMessage || statusBanner) && (
-          <div className="pointer-events-none fixed right-4 bottom-4 z-50">
-            <div
-              role="status"
-              className={cn(
-                "pointer-events-auto flex max-w-md items-center gap-2.5 rounded-xl border bg-card px-3.5 py-2 text-xs shadow-lg",
-                errorMessage ? "border-destructive/40 text-destructive" : "text-foreground",
-              )}
-            >
-              {errorMessage ? (
-                <AlertCircleIcon className="size-3.5 shrink-0" />
-              ) : (
-                <CheckCircle2Icon className="size-3.5 shrink-0 text-live" />
-              )}
-              <span className="line-clamp-2">{errorMessage ?? statusBanner}</span>
-              <button
-                type="button"
-                onClick={clearMessages}
-                className="ml-1 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-              >
-                <XIcon className="size-3" />
-              </button>
-            </div>
-          </div>
-        )}
-
         {/* Main Body: Dedicated Settings Page OR Studio Home OR Two-Pane Workspace */}
         <div className="flex min-h-0 flex-1 overflow-hidden">
           {settingsOpen ? (
@@ -646,16 +541,13 @@ export function App() {
             </ErrorBoundary>
           ) : isHome ? (
             <ErrorBoundary title={t("nav.studioHome")}>
-              <StudioHomeView
-                onNewDesignSystem={() => setNewDsOpen(true)}
-                onNewProject={() => setNewProjOpen(true)}
-              />
+              <StudioHomeView />
             </ErrorBoundary>
           ) : (
             <>
               {sidebarOpen && (
                 <>
-                  <AcpSidebar width={sidebarWidth} onCreateDraft={() => setNewDraftOpen(true)} />
+                  <AcpSidebar width={sidebarWidth} />
                   <hr
                     aria-orientation="vertical"
                     aria-valuenow={sidebarWidth}
@@ -738,13 +630,7 @@ export function App() {
                               size="xs"
                               variant="outline"
                               disabled={busy}
-                              onClick={() => {
-                                void (async () => {
-                                  for (const ref of missing) {
-                                    await unbindProjectDesignSystem(ref.id);
-                                  }
-                                })();
-                              }}
+                              onClick={() => setConfirmUnbindRefs(missing.map((r) => r.id))}
                             >
                               {t("project.unbindDsAction")}
                             </Button>
@@ -819,7 +705,7 @@ export function App() {
                                 size="xs"
                                 variant="ghost"
                                 disabled={busy}
-                                onClick={() => void unbindProjectDesignSystem(primaryRef.id)}
+                                onClick={() => setConfirmUnbindRefs([primaryRef.id])}
                               >
                                 {t("project.unbindDsAction")}
                               </Button>
@@ -844,9 +730,7 @@ export function App() {
                   title={t("errorBoundary.viewTitle", { view: viewTitleLabel })}
                 >
                   {activeTab === "canvas" && <CanvasPreviewView />}
-                  {activeTab === "design-system" && (
-                    <DesignSystemView onOpenRelease={() => setReleaseOpen(true)} />
-                  )}
+                  {activeTab === "design-system" && <DesignSystemView />}
                   {activeTab === "review" && <ReviewDiffView />}
                 </ErrorBoundary>
               </main>
@@ -854,281 +738,80 @@ export function App() {
           )}
         </div>
 
-        {/* Global Overlays */}
-        <CommandPalette />
-
-        {/* Initialize DesignSystem Modal */}
-        <Dialog open={newDsOpen} onOpenChange={setNewDsOpen}>
-          <DialogContent className="max-w-md">
-            <DialogHeader>
-              <DialogTitle>{t("modals.initDs.title")}</DialogTitle>
-              <DialogDescription>{t("modals.initDs.desc")}</DialogDescription>
-            </DialogHeader>
-            <FieldGroup>
-              <Field>
-                <FieldLabel htmlFor="new-ds-id">{t("modals.initDs.idLabel")}</FieldLabel>
-                <Input
-                  id="new-ds-id"
-                  value={newDsId}
-                  onChange={(e) => setNewDsId(e.target.value)}
-                  placeholder={t("modals.initDs.idPlaceholder")}
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="new-ds-name">{t("modals.initDs.nameLabel")}</FieldLabel>
-                <Input
-                  id="new-ds-name"
-                  value={newDsName}
-                  onChange={(e) => setNewDsName(e.target.value)}
-                  placeholder={t("modals.initDs.namePlaceholder")}
-                />
-              </Field>
-              <Field orientation="horizontal">
-                <Checkbox
-                  id="auto-release-ds"
-                  checked={autoReleaseInitial}
-                  onCheckedChange={(checked) => setAutoReleaseInitial(Boolean(checked))}
-                />
-                <FieldLabel htmlFor="auto-release-ds" className="text-xs font-normal">
-                  {t("modals.initDs.autoRelease")}
-                </FieldLabel>
-              </Field>
-            </FieldGroup>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setNewDsOpen(false)}>
-                {t("common.cancel")}
-              </Button>
-              <Button
-                disabled={busy || !newDsId.trim() || !newDsName.trim()}
-                onClick={async () => {
-                  const ok = await initDesignSystem(
-                    { id: newDsId.trim(), name: newDsName.trim() },
-                    { autoReleaseInitial },
-                  );
-                  if (ok) setNewDsOpen(false);
-                }}
-              >
-                {t("modals.initDs.submit")}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-
-        {/* Release DesignSystem SemVer Modal */}
-        <Dialog open={releaseOpen} onOpenChange={setReleaseOpen}>
-          <DialogContent className="max-w-md">
-            <DialogHeader>
-              <DialogTitle>{t("modals.releaseDs.title")}</DialogTitle>
-              <DialogDescription>
-                {t("modals.releaseDs.desc")}{" "}
-                <span className="font-mono text-foreground">{selectedDsId}</span>
-              </DialogDescription>
-            </DialogHeader>
-            <FieldGroup>
-              <Field>
-                <FieldLabel>{t("modals.releaseDs.bumpLabel")}</FieldLabel>
-                <Select
-                  value={releaseBump}
-                  onValueChange={(v) => setReleaseBump(v as "patch" | "minor" | "major")}
-                >
-                  <SelectTrigger size="sm">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      <SelectItem value="patch">{t("modals.releaseDs.bumpPatch")}</SelectItem>
-                      <SelectItem value="minor">{t("modals.releaseDs.bumpMinor")}</SelectItem>
-                      <SelectItem value="major">{t("modals.releaseDs.bumpMajor")}</SelectItem>
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="release-notes">{t("modals.releaseDs.notesLabel")}</FieldLabel>
-                <Input
-                  id="release-notes"
-                  value={releaseNotes}
-                  onChange={(e) => setReleaseNotes(e.target.value)}
-                />
-              </Field>
-            </FieldGroup>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setReleaseOpen(false)}>
-                {t("common.cancel")}
-              </Button>
-              <Button
-                disabled={busy || !selectedDsId}
-                onClick={async () => {
-                  if (!selectedDsId) return;
-                  const ok = await releaseDesignSystem(selectedDsId, releaseBump, releaseNotes);
-                  if (ok) setReleaseOpen(false);
-                }}
-              >
-                {t("modals.releaseDs.submit")}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-
-        {/* Initialize Pure-UI Project Modal */}
-        <Dialog open={newProjOpen} onOpenChange={setNewProjOpen}>
-          <DialogContent className="max-w-md">
-            <DialogHeader>
-              <DialogTitle>{t("modals.newProject.title")}</DialogTitle>
-              <DialogDescription>{t("modals.newProject.desc")}</DialogDescription>
-            </DialogHeader>
-            <FieldGroup>
-              <Field>
-                <FieldLabel htmlFor="new-proj-id">{t("modals.newProject.idLabel")}</FieldLabel>
-                <Input
-                  id="new-proj-id"
-                  value={newProjId}
-                  onChange={(e) => setNewProjId(e.target.value)}
-                  placeholder="crm-admin"
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="new-proj-name">{t("modals.newProject.nameLabel")}</FieldLabel>
-                <Input
-                  id="new-proj-name"
-                  value={newProjName}
-                  onChange={(e) => setNewProjName(e.target.value)}
-                  placeholder="CRM Admin Console"
-                />
-              </Field>
-              <Field>
-                <FieldLabel>{t("modals.newProject.dsLabel")}</FieldLabel>
-                <Select value={newProjDsId} onValueChange={setNewProjDsId}>
-                  <SelectTrigger size="sm">
-                    <SelectValue placeholder={t("modals.newProject.dsPlaceholder")} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      {designSystems.map((ds) => (
-                        <SelectItem key={ds.id} value={ds.id}>
-                          {ds.name} (
-                          {ds.currentVersion ? `v${ds.currentVersion}` : t("common.unreleased")})
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-                {needsInitialRelease && (
-                  <FieldDescription>
-                    {t("modals.newProject.needsReleasePre")}{" "}
-                    <span className="font-mono">v0.1.0</span>{" "}
-                    {t("modals.newProject.needsReleasePost")}
-                  </FieldDescription>
-                )}
-              </Field>
-              {newProjDsReleases.length > 0 && (
-                <Field>
-                  <FieldLabel>{t("modals.newProject.pinnedVersion")}</FieldLabel>
-                  <Select value={newProjDsVersion} onValueChange={setNewProjDsVersion}>
-                    <SelectTrigger size="sm" className="font-mono">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        {newProjDsReleases.map((ver) => (
-                          <SelectItem key={ver} value={ver}>
-                            v{ver}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </Field>
-              )}
-              <Field>
-                <FieldLabel>{t("modals.newProject.runtimeLabel")}</FieldLabel>
-                <div className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-                  {t("modals.newProject.runtimeBuiltin")}{" "}
-                  <span className="font-mono text-foreground">@ui-sdk</span> +{" "}
-                  <span className="font-mono text-foreground">esbuild</span> + Tailwind v4 (
-                  {t("modals.newProject.runtimeZeroDeps")}{" "}
-                  <span className="font-mono">node_modules</span>)
-                </div>
-              </Field>
-            </FieldGroup>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setNewProjOpen(false)}>
-                {t("common.cancel")}
-              </Button>
-              <Button
-                disabled={busy || !newProjId.trim() || !newProjName.trim() || !newProjDsId}
-                onClick={async () => {
-                  const ok = await initProject({
-                    id: newProjId.trim(),
-                    name: newProjName.trim(),
-                    designSystemId: newProjDsId,
-                    designSystemVersion: needsInitialRelease
-                      ? "0.1.0"
-                      : newProjDsVersion || selectedModalDs?.currentVersion || "0.1.0",
-                    releaseInitialIfNeeded: needsInitialRelease,
-                  });
-                  if (ok) {
-                    setNewProjOpen(false);
-                    setActiveTab("canvas");
+        {/* Confirm Trash Project / DesignSystem */}
+        <AlertDialog
+          open={Boolean(confirmTrashAsset)}
+          onOpenChange={(open) => {
+            if (!open) setConfirmTrashAsset(null);
+          }}
+        >
+          <AlertDialogContent size="sm">
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {t("home.confirmTrashTitle", { name: confirmTrashAsset?.name ?? "" })}
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                {confirmTrashAsset?.kind === "project"
+                  ? t("home.confirmTrashProjectDesc")
+                  : t("home.confirmTrashDsDesc")}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+              <AlertDialogAction
+                variant="destructive"
+                onClick={() => {
+                  if (!confirmTrashAsset) return;
+                  const target = confirmTrashAsset;
+                  setConfirmTrashAsset(null);
+                  if (target.kind === "project") {
+                    void trashProject(target.id);
+                  } else {
+                    void trashDesignSystem(target.id);
                   }
                 }}
               >
-                {needsInitialRelease
-                  ? t("modals.newProject.submitReleaseAndCreate")
-                  : t("modals.newProject.submitCreate")}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
+                {t("home.confirmTrashAction")}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
 
-        {/* New Draft Worktree Modal */}
-        <Dialog open={newDraftOpen} onOpenChange={setNewDraftOpen}>
-          <DialogContent className="max-w-md">
-            <DialogHeader>
-              <DialogTitle>{t("modals.newDraft.title")}</DialogTitle>
-              <DialogDescription>{t("modals.newDraft.desc")}</DialogDescription>
-            </DialogHeader>
-            <FieldGroup>
-              <Field>
-                <FieldLabel htmlFor="new-draft-id">{t("modals.newDraft.idLabel")}</FieldLabel>
-                <Input
-                  id="new-draft-id"
-                  value={newDraftId}
-                  onChange={(e) => setNewDraftId(e.target.value)}
-                  placeholder="req-11"
-                  className="font-mono"
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="new-draft-title">{t("modals.newDraft.titleLabel")}</FieldLabel>
-                <Input
-                  id="new-draft-title"
-                  value={newDraftTitle}
-                  onChange={(e) => setNewDraftTitle(e.target.value)}
-                  placeholder="Requirement 11 Drawer Flow"
-                />
-              </Field>
-            </FieldGroup>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setNewDraftOpen(false)}>
-                {t("common.cancel")}
-              </Button>
-              <Button
-                disabled={busy || !newDraftId.trim()}
-                onClick={async () => {
-                  const ok = await createDraft({
-                    id: newDraftId.trim(),
-                    title: newDraftTitle.trim() || newDraftId.trim(),
-                  });
-                  if (ok) setNewDraftOpen(false);
+        {/* Confirm Unbind DesignSystem from Banner */}
+        <AlertDialog
+          open={Boolean(confirmUnbindRefs && confirmUnbindRefs.length > 0)}
+          onOpenChange={(open) => {
+            if (!open) setConfirmUnbindRefs(null);
+          }}
+        >
+          <AlertDialogContent size="sm">
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {t("ds.confirmUnbindTitle", { name: (confirmUnbindRefs ?? []).join(", ") })}
+              </AlertDialogTitle>
+              <AlertDialogDescription>{t("ds.confirmUnbindDesc")}</AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+              <AlertDialogAction
+                variant="destructive"
+                onClick={() => {
+                  const refs = confirmUnbindRefs ?? [];
+                  setConfirmUnbindRefs(null);
+                  void (async () => {
+                    for (const refId of refs) {
+                      await unbindProjectDesignSystem(refId);
+                    }
+                  })();
                 }}
               >
-                {t("modals.newDraft.submit")}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
+                {t("ds.confirmUnbindAction")}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </div>
+      <Toaster position="bottom-right" closeButton richColors theme={resolvedTheme} />
     </TooltipProvider>
   );
 }

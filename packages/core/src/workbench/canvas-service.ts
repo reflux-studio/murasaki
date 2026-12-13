@@ -174,8 +174,13 @@ export class CanvasService {
       new DraftService({ homeDir: options.homeDir, projectService: this.projectService });
   }
 
+  private async resolveDir(input: { projectId: string; draftId?: string }): Promise<string> {
+    const resolved = await this.draftService.resolveTargetDir(input.projectId, input.draftId);
+    return resolved.dir;
+  }
+
   async listModules(input: { projectId: string; draftId?: string }): Promise<DiscoveredModule[]> {
-    const { dir } = await this.draftService.resolveTargetDir(input.projectId, input.draftId);
+    const dir = await this.resolveDir(input);
     const pagesDir = path.join(dir, "src", "pages");
     const srcDir = path.join(dir, "src");
     const [pageFiles, allSrcFiles] = await Promise.all([
@@ -201,7 +206,7 @@ export class CanvasService {
   }
 
   async load(input: { projectId: string; draftId?: string }): Promise<LoadedCanvasResult> {
-    const { dir } = await this.draftService.resolveTargetDir(input.projectId, input.draftId);
+    const dir = await this.resolveDir(input);
     const filePath = path.join(dir, "murasaki.canvas.json");
     const discoveredModules = await this.listModules(input);
 
@@ -229,7 +234,7 @@ export class CanvasService {
     draftId?: string;
     canvas: CanvasDocument;
   }): Promise<LoadedCanvasResult> {
-    const { dir } = await this.draftService.resolveTargetDir(input.projectId, input.draftId);
+    const dir = await this.resolveDir(input);
     const filePath = path.join(dir, "murasaki.canvas.json");
     const validated = CanvasDocumentSchema.parse(input.canvas);
     await writeJsonAtomic(filePath, validated);
@@ -246,7 +251,7 @@ export class CanvasService {
     projectId: string;
     draftId?: string;
   }): Promise<PresentationFlowsDocument> {
-    const { dir } = await this.draftService.resolveTargetDir(input.projectId, input.draftId);
+    const dir = await this.resolveDir(input);
     const filePath = path.join(dir, "murasaki.flows.json");
     if (!existsSync(filePath)) {
       return { schemaVersion: "1", flows: [] };
@@ -260,7 +265,7 @@ export class CanvasService {
     draftId?: string;
     document: PresentationFlowsDocument;
   }): Promise<PresentationFlowsDocument> {
-    const { dir } = await this.draftService.resolveTargetDir(input.projectId, input.draftId);
+    const dir = await this.resolveDir(input);
     const filePath = path.join(dir, "murasaki.flows.json");
     const validated = PresentationFlowsDocumentSchema.parse(input.document);
     await writeJsonAtomic(filePath, validated);

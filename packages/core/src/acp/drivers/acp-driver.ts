@@ -1,4 +1,5 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -13,6 +14,7 @@ import {
   type ProviderModelChoice,
   type ProviderProbeSnapshot,
 } from "../adapters.js";
+import { type AgentSandboxPolicy, resolveInsideAllowedRoots } from "../sandbox-guard.js";
 import {
   type AcpConfigOptionChoice,
   type AcpConfigOptionView,
@@ -25,24 +27,16 @@ import {
   probeBinaryVersion,
 } from "./types.js";
 
-function resolveInsideSandbox(sandboxRoot: string, targetPath: string): string {
-  const root = path.resolve(sandboxRoot);
-  const abs = path.isAbsolute(targetPath)
-    ? path.resolve(targetPath)
-    : path.resolve(root, targetPath);
-  const rel = path.relative(root, abs);
-  if (rel.startsWith("..") || path.isAbsolute(rel)) {
-    throw new SandboxBoundaryError(
-      `ACP filesystem access rejected: "${targetPath}" escapes Draft sandbox "${root}".`,
-    );
+function resolveInsideSandbox(
+  allowedRoots: string[],
+  defaultRoot: string,
+  targetPath: string,
+): string {
+  const checked = resolveInsideAllowedRoots(allowedRoots, defaultRoot, targetPath);
+  if (!checked.ok) {
+    throw new SandboxBoundaryError(checked.reason);
   }
-  const firstSegment = rel.split(path.sep)[0];
-  if (firstSegment === ".git" || firstSegment === ".murasaki") {
-    throw new SandboxBoundaryError(
-      `ACP filesystem access rejected: protected "${firstSegment}" metadata cannot be modified directly.`,
-    );
-  }
-  return abs;
+  return checked.absPath;
 }
 
 export function normalizeConfigOptions(
@@ -331,6 +325,7 @@ export class GenericAcpDriverSession implements AgentDriverSession {
   private readonly connection: acp.ClientConnection;
   private readonly waitForPendingUpdates: () => Promise<void>;
   private readonly supportsImageBlocks: boolean;
+  private sandboxPolicy?: AgentSandboxPolicy;
   private activeCallbacks: AgentTurnCallbacks | null = null;
   private onUnexpectedExit?: () => void;
 
@@ -343,7 +338,9 @@ export class GenericAcpDriverSession implements AgentDriverSession {
     waitForPendingUpdates: () => Promise<void>;
     supportsImageBlocks: boolean;
     configOptions: AcpConfigOptionView[];
+    sandboxPolicy?: AgentSandboxPolicy;
     onBindCallbacks: (getter: () => AgentTurnCallbacks | null) => void;
+    onBindSandboxPolicy: (getter: () => AgentSandboxPolicy | undefined) => void;
     onBindExit: (fn: () => void) => void;
   }) {
     this.adapterId = params.adapterId;
@@ -353,11 +350,17 @@ export class GenericAcpDriverSession implements AgentDriverSession {
     this.connection = params.connection;
     this.waitForPendingUpdates = params.waitForPendingUpdates;
     this.supportsImageBlocks = params.supportsImageBlocks;
+    this.sandboxPolicy = params.sandboxPolicy;
     this.configOptions = params.configOptions;
     params.onBindCallbacks(() => this.activeCallbacks);
+    params.onBindSandboxPolicy(() => this.sandboxPolicy);
     params.onBindExit(() => {
       this.onUnexpectedExit?.();
     });
+  }
+
+  setSandboxPolicy(policy: AgentSandboxPolicy): void {
+    this.sandboxPolicy = policy;
   }
 
   setOnUnexpectedExit(fn: () => void): void {
@@ -431,6 +434,7 @@ export class GenericAcpDriverSession implements AgentDriverSession {
     };
 
     let getCallbacks: () => AgentTurnCallbacks | null = () => null;
+    let getSandboxPolicy: () => AgentSandboxPolicy | undefined = () => context.sandboxPolicy;
     let notifyExit: (() => void) | null = null;
     let driverRef: GenericAcpDriverSession | null = null;
 
@@ -454,12 +458,51 @@ export class GenericAcpDriverSession implements AgentDriverSession {
         });
       })
       .onRequest(acp.methods.client.fs.readTextFile, async (ctx) => {
-        const absPath = resolveInsideSandbox(context.cwd, ctx.params.path);
+        const policy = getSandboxPolicy();
+        const readRoots =
+          policy?.allowedReadRoots && policy.allowedReadRoots.length > 0
+            ? policy.allowedReadRoots
+            : policy?.workspaceRoot
+              ? [policy.workspaceRoot]
+              : [context.cwd];
+        const absPath = resolveInsideSandbox(readRoots, context.cwd, ctx.params.path);
         const content = await readFile(absPath, "utf8");
         return { content };
       })
       .onRequest(acp.methods.client.fs.writeTextFile, async (ctx) => {
-        const absPath = resolveInsideSandbox(context.cwd, ctx.params.path);
+        const policy = getSandboxPolicy();
+        if (policy?.isBaseline || policy?.permissionMode === "ask") {
+          throw new SandboxBoundaryError(
+            "Current session is read-only. Open a Draft and allow edits before modifying files.",
+          );
+        }
+        const writeRoots =
+          policy && policy.allowedWriteRoots.length > 0 ? policy.allowedWriteRoots : [context.cwd];
+        const absPath = resolveInsideSandbox(writeRoots, context.cwd, ctx.params.path);
+        if (policy?.permissionMode === "supervised") {
+          const callbacks = getCallbacks();
+          if (!callbacks) {
+            throw new SandboxBoundaryError(
+              "Cannot write file without an active session confirmation handler.",
+            );
+          }
+          const permRes = await callbacks.onPermissionRequest({
+            toolCallId: `fs-write-${randomUUID().slice(0, 8)}`,
+            title: `Write ${ctx.params.path}`,
+            kind: "edit",
+            rawInput: { path: ctx.params.path },
+            options: [
+              { optionId: "allow_once", name: "Allow", kind: "allow_once" },
+              { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+            ],
+          });
+          if (
+            permRes.outcome.outcome !== "selected" ||
+            !permRes.outcome.optionId.startsWith("allow")
+          ) {
+            throw new SandboxBoundaryError(`Write to "${ctx.params.path}" was denied by user.`);
+          }
+        }
         await mkdir(path.dirname(absPath), { recursive: true });
         await writeFileAtomic(absPath, ctx.params.content);
         return {};
@@ -482,6 +525,11 @@ export class GenericAcpDriverSession implements AgentDriverSession {
           const callbacks = getCallbacks();
           if (!callbacks) return;
 
+          if (update.sessionUpdate === "agent_thought_chunk" && update.content.type === "text") {
+            callbacks.onThoughtDelta?.(update.content.text);
+            return;
+          }
+
           if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
             callbacks.onDelta(update.content.text);
             return;
@@ -490,7 +538,7 @@ export class GenericAcpDriverSession implements AgentDriverSession {
           if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
             const record: AcpToolCallRecord = {
               toolCallId: update.toolCallId,
-              title: update.title ?? update.toolCallId,
+              title: update.title?.trim() ? update.title : "",
               kind: update.kind ?? undefined,
               status:
                 update.status ?? (update.sessionUpdate === "tool_call" ? "pending" : "completed"),
@@ -659,8 +707,12 @@ export class GenericAcpDriverSession implements AgentDriverSession {
             }),
       configOptions,
       supportsImageBlocks,
+      sandboxPolicy: context.sandboxPolicy,
       onBindCallbacks: (getter) => {
         getCallbacks = getter;
+      },
+      onBindSandboxPolicy: (getter) => {
+        getSandboxPolicy = getter;
       },
       onBindExit: (fn) => {
         notifyExit = fn;

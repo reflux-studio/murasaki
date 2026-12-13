@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -79,6 +79,10 @@ function resolveRuntimeMeta() {
     .update(createPreviewBridgeScript())
     .digest("hex")
     .slice(0, 12);
+  const runtimeSourceHash = createHash("sha256")
+    .update(readFileSync(runtimeSourcePath, "utf8"))
+    .digest("hex")
+    .slice(0, 12);
 
   cachedMeta = {
     corePkgDir,
@@ -89,13 +93,14 @@ function resolveRuntimeMeta() {
     versionHash: createHash("sha256")
       .update(
         JSON.stringify({
-          format: "esm-v4",
+          format: "esm-v5",
           react: reactPkg.version ?? "19",
           uiSdkCore: uiSdkCorePkg.version ?? "0.1",
           uiSdkReact: uiSdkReactPkg.version ?? "0.1",
           lucide: lucidePkg.version ?? "1",
           subpaths: uiSdkReactSubpaths.length,
           bridgeHash,
+          runtimeSourceHash,
         }),
       )
       .digest("hex")

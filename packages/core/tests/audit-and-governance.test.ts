@@ -68,7 +68,7 @@ describe("Seam 1: Baseline Audit, DS Delta, Explicit Promote, DDR lifecycle & Ex
     });
     expect(cleanAudit.passed).toBe(true);
     expect(cleanAudit.blockingIssues).toEqual([]);
-    expect(cleanAudit.dsDelta.reusedComponents).toContain("button");
+    expect(cleanAudit.dsDelta.reusedComponents).toEqual([]);
 
     // Add valid page with Button variant="link" -> advisory only, still passes
     const goodPagePath = path.join(draft.worktreePath, "src", "pages", "GoodPage.tsx");
@@ -90,6 +90,7 @@ describe("Seam 1: Baseline Audit, DS Delta, Explicit Promote, DDR lifecycle & Ex
     expect(advisoryAudit.advisories.length).toBe(1);
     expect(advisoryAudit.advisories[0]?.targetRule).toBe("button-vs-link-semantics");
     expect(advisoryAudit.dsDelta.addedPages).toEqual(["src/pages/GoodPage.tsx"]);
+    expect(advisoryAudit.dsDelta.reusedComponents).toContain("button");
 
     // Add drift page with hardcoded hex color, raw pixel dimension, and raw <button>
     const driftPagePath = path.join(draft.worktreePath, "src", "pages", "DriftPage.tsx");

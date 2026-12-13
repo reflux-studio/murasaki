@@ -18,6 +18,7 @@ import {
   Minimize2Icon,
   MonitorIcon,
   PlayIcon,
+  PresentationIcon,
   RefreshCwIcon,
   RotateCcwIcon,
   RotateCwIcon,
@@ -32,6 +33,7 @@ import {
 import {
   type ChangeEvent,
   type CSSProperties,
+  memo,
   type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
@@ -39,6 +41,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useShallow } from "zustand/react/shallow";
 import {
   DEFAULT_DEVICE_PRESET,
   DEVICE_PRESETS,
@@ -76,7 +79,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { type CanvasBounds, usePanZoomCanvas } from "@/hooks/usePanZoomCanvas";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { type CanvasTool, useWorkbenchStore } from "@/store/workbench-store";
+import { type CanvasTool, resolveProjectEditId, useWorkbenchStore } from "@/store/workbench-store";
 import type {
   CanvasFrame,
   CommentAnchor,
@@ -160,9 +163,10 @@ function computePageBounds(
   return { minX, minY, maxX, maxY };
 }
 
-export function CanvasPreviewView() {
+export const CanvasPreviewView = memo(function CanvasPreviewView() {
   const { t } = useI18n();
   const {
+    workspaceMode,
     selectedProjectId,
     activeDraftId,
     systemInfo,
@@ -187,8 +191,9 @@ export function CanvasPreviewView() {
     setRightDrawer,
     setSidebarOpen,
     setSettingsOpen,
-    setCommandPaletteOpen,
     setActiveTab,
+    loadCanvas,
+    ensureProjectPreview,
     resolveSelectedElement,
     clearSelectedElements,
     ensureServerRunning,
@@ -204,11 +209,59 @@ export function CanvasPreviewView() {
     keepVariation,
     discardVariation,
     sendAcpPrompt,
-  } = useWorkbenchStore();
+  } = useWorkbenchStore(
+    useShallow((s) => ({
+      workspaceMode: s.workspaceMode,
+      selectedProjectId: s.selectedProjectId,
+      activeDraftId: s.activeDraftId,
+      systemInfo: s.systemInfo,
+      canvasDoc: s.canvasDoc,
+      activeCanvasPageId: s.activeCanvasPageId,
+      selectedFrameId: s.selectedFrameId,
+      canvasTool: s.canvasTool,
+      rightDrawer: s.rightDrawer,
+      servers: s.servers,
+      presentationFlows: s.presentationFlows,
+      auditBusy: s.auditBusy,
+      selectedElements: s.selectedElements,
+      comments: s.comments,
+      checkedCommentIds: s.checkedCommentIds,
+      activeCommentId: s.activeCommentId,
+      variations: s.variations,
+      auditReport: s.auditReport,
+      busy: s.busy,
+      setCanvasTool: s.setCanvasTool,
+      setActiveCanvasPageId: s.setActiveCanvasPageId,
+      setSelectedFrameId: s.setSelectedFrameId,
+      setRightDrawer: s.setRightDrawer,
+      setSidebarOpen: s.setSidebarOpen,
+      setSettingsOpen: s.setSettingsOpen,
+      setActiveTab: s.setActiveTab,
+      loadCanvas: s.loadCanvas,
+      ensureProjectPreview: s.ensureProjectPreview,
+      resolveSelectedElement: s.resolveSelectedElement,
+      clearSelectedElements: s.clearSelectedElements,
+      ensureServerRunning: s.ensureServerRunning,
+      runBaselineAudit: s.runBaselineAudit,
+      setActiveCommentId: s.setActiveCommentId,
+      toggleCommentChecked: s.toggleCommentChecked,
+      addComment: s.addComment,
+      replyComment: s.replyComment,
+      editComment: s.editComment,
+      toggleCommentStatus: s.toggleCommentStatus,
+      deleteComment: s.deleteComment,
+      activateVariation: s.activateVariation,
+      keepVariation: s.keepVariation,
+      discardVariation: s.discardVariation,
+      sendAcpPrompt: s.sendAcpPrompt,
+    })),
+  );
 
   const frameHandlesRef = useRef<Map<string, SandboxRendererHandle>>(new Map());
   const presentFrameRef = useRef<SandboxRendererHandle | null>(null);
   const autoStartAttemptedRef = useRef<string>("");
+  const reloadTimersRef = useRef<number[]>([]);
+  const canvasReloadTimerRef = useRef<number | null>(null);
 
   // Dedicated full-viewport Present Mode with real multi-page router history & AI Walkthrough
   const [presentNav, setPresentNav] = useState<{
@@ -251,8 +304,13 @@ export function CanvasPreviewView() {
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
   const [editingCommentBody, setEditingCommentBody] = useState("");
 
+  const editRefId = useMemo(
+    () => resolveProjectEditId({ workspaceMode, activeDraftId }),
+    [workspaceMode, activeDraftId],
+  );
+
   const activeServer = servers.find(
-    (s) => s.alive && s.projectId === selectedProjectId && s.draftId === (activeDraftId ?? null),
+    (s) => s.alive && s.projectId === selectedProjectId && s.draftId === (editRefId ?? null),
   );
 
   const currentPresentEntry =
@@ -390,14 +448,140 @@ export function CanvasPreviewView() {
     [canvasDoc, navigatePresent, presentationFlows, t],
   );
 
-  // Transparently auto-start the in-process preview compiler server when entering a Project/Draft canvas
+  // Transparently auto-start the in-process preview compiler server when entering a Project/Change canvas
   useEffect(() => {
     if (!selectedProjectId || activeServer) return;
-    const contextKey = `${selectedProjectId}::${activeDraftId ?? "main"}`;
+    const contextKey = `${selectedProjectId}::${editRefId ?? "main"}`;
     if (autoStartAttemptedRef.current === contextKey) return;
     autoStartAttemptedRef.current = contextKey;
     void ensureServerRunning(undefined, { silent: true });
-  }, [selectedProjectId, activeDraftId, activeServer, ensureServerRunning]);
+  }, [selectedProjectId, editRefId, activeServer, ensureServerRunning]);
+
+  const canvasDocRef = useRef(canvasDoc);
+  canvasDocRef.current = canvasDoc;
+
+  const clearScheduledReloads = useCallback(() => {
+    for (const timer of reloadTimersRef.current) {
+      window.clearTimeout(timer);
+    }
+    reloadTimersRef.current = [];
+  }, []);
+
+  const reloadFrameIdsStaggered = useCallback(
+    (frameIds: string[]) => {
+      clearScheduledReloads();
+      const targets = frameIds.filter((id) => frameHandlesRef.current.has(id));
+      for (let i = 0; i < targets.length; i += 1) {
+        const frameId = targets[i];
+        if (!frameId) continue;
+        const delayMs = Math.floor(i / 2) * 180;
+        if (delayMs === 0) {
+          frameHandlesRef.current.get(frameId)?.reload();
+        } else {
+          const timer = window.setTimeout(() => {
+            frameHandlesRef.current.get(frameId)?.reload();
+          }, delayMs);
+          reloadTimersRef.current.push(timer);
+        }
+      }
+      presentFrameRef.current?.reload();
+    },
+    [clearScheduledReloads],
+  );
+
+  const reloadAllFramesStaggered = useCallback(() => {
+    reloadFrameIdsStaggered(Array.from(frameHandlesRef.current.keys()));
+  }, [reloadFrameIdsStaggered]);
+
+  // Single host-level EventSource shared across all canvas frames to avoid Chromium's 6-connection-per-origin SSE starvation
+  useEffect(() => {
+    const serverUrl = activeServer?.url;
+    if (!serverUrl || typeof EventSource === "undefined") return;
+
+    const es = new EventSource(`${serverUrl}/__murasaki/events`);
+    const onChange = (ev: MessageEvent) => {
+      let files: string[] = [];
+      try {
+        const parsed = JSON.parse(String(ev.data || "{}")) as { files?: unknown };
+        if (Array.isArray(parsed.files)) {
+          files = parsed.files.filter((f): f is string => typeof f === "string");
+        }
+      } catch {
+        files = [];
+      }
+
+      const hasCanvasMetadataChange = files.some(
+        (f) =>
+          f === "murasaki.canvas.json" ||
+          f === "murasaki.flows.json" ||
+          f.endsWith("/murasaki.canvas.json") ||
+          f.endsWith("/murasaki.flows.json"),
+      );
+      if (hasCanvasMetadataChange) {
+        if (canvasReloadTimerRef.current !== null) {
+          window.clearTimeout(canvasReloadTimerRef.current);
+        }
+        canvasReloadTimerRef.current = window.setTimeout(() => {
+          canvasReloadTimerRef.current = null;
+          void loadCanvas();
+        }, 150);
+      }
+
+      const codeOrStyleFiles = files.filter(
+        (f) =>
+          f !== "murasaki.canvas.json" &&
+          f !== "murasaki.flows.json" &&
+          !f.endsWith("/murasaki.canvas.json") &&
+          !f.endsWith("/murasaki.flows.json"),
+      );
+      if (files.length > 0 && codeOrStyleFiles.length === 0) {
+        return;
+      }
+
+      if (codeOrStyleFiles.length > 0 && codeOrStyleFiles.every((f) => f.endsWith(".css"))) {
+        for (const handle of frameHandlesRef.current.values()) {
+          handle.reloadCss();
+        }
+        presentFrameRef.current?.reloadCss();
+        return;
+      }
+
+      const framesMap = canvasDocRef.current?.frames ?? {};
+      const mountedIds = Array.from(frameHandlesRef.current.keys());
+      const allAreKnownFrameEntries =
+        codeOrStyleFiles.length > 0 &&
+        codeOrStyleFiles.every((f) =>
+          Object.values(framesMap).some((fr) => f === fr.file || f.endsWith(`/${fr.file}`)),
+        );
+
+      if (allAreKnownFrameEntries) {
+        const matchingIds = mountedIds.filter((id) => {
+          const fr = framesMap[id];
+          if (!fr) return false;
+          return codeOrStyleFiles.some((f) => f === fr.file || f.endsWith(`/${fr.file}`));
+        });
+        if (matchingIds.length > 0) {
+          reloadFrameIdsStaggered(matchingIds);
+          presentFrameRef.current?.reload();
+          return;
+        }
+      }
+
+      reloadFrameIdsStaggered(mountedIds);
+      presentFrameRef.current?.reload();
+    };
+
+    es.addEventListener("change", onChange);
+    return () => {
+      es.removeEventListener("change", onChange);
+      es.close();
+      clearScheduledReloads();
+      if (canvasReloadTimerRef.current !== null) {
+        window.clearTimeout(canvasReloadTimerRef.current);
+        canvasReloadTimerRef.current = null;
+      }
+    };
+  }, [activeServer?.url, loadCanvas, reloadFrameIdsStaggered, clearScheduledReloads]);
 
   const currentPageId = activeCanvasPageId ?? canvasDoc?.pages[0]?.id ?? null;
   const currentPage = canvasDoc?.pages.find((p) => p.id === currentPageId) ?? canvasDoc?.pages[0];
@@ -443,8 +627,8 @@ export function CanvasPreviewView() {
     handlers,
   } = usePanZoomCanvas({ handTool: canvasTool === "hand" });
 
-  // Fit canvas cleanly whenever page / project / draft changes
-  const fitKey = `${selectedProjectId ?? ""}::${activeDraftId ?? ""}::${currentPageId ?? ""}::${pageFrames.length}`;
+  // Fit canvas cleanly whenever page / project / change ref updates
+  const fitKey = `${selectedProjectId ?? ""}::${editRefId ?? ""}::${currentPageId ?? ""}::${pageFrames.length}`;
   const lastFittedKeyRef = useRef("");
   useEffect(() => {
     if (!pageBounds || fitKey === lastFittedKeyRef.current) return;
@@ -452,6 +636,61 @@ export function CanvasPreviewView() {
     const raf = requestAnimationFrame(() => fitBounds(pageBounds));
     return () => cancelAnimationFrame(raf);
   }, [fitKey, pageBounds, fitBounds]);
+
+  // Allow AskUserQuestion cards or sidebar actions to pan/zoom straight to a candidate frame
+  useEffect(() => {
+    const onFocusFrame = (ev: Event) => {
+      const frameId = (ev as CustomEvent<{ frameId?: string }>).detail?.frameId;
+      if (!frameId || !canvasDoc) return;
+      const frame = canvasDoc.frames[frameId];
+      if (!frame) return;
+      if (frame.page && frame.page !== currentPageId) {
+        setActiveCanvasPageId(frame.page);
+      }
+      setSelectedFrameId(frameId);
+      requestAnimationFrame(() => {
+        fitBounds({
+          minX: frame.x,
+          minY: frame.y,
+          maxX: frame.x + frame.w,
+          maxY: frame.y + frame.h,
+        });
+      });
+    };
+    window.addEventListener("murasaki:focus-frame", onFocusFrame);
+    return () => window.removeEventListener("murasaki:focus-frame", onFocusFrame);
+  }, [canvasDoc, currentPageId, fitBounds, setActiveCanvasPageId, setSelectedFrameId]);
+
+  // Capture a clean off-screen first-screen thumbnail for the official project baseline
+  const capturedPreviewKeyRef = useRef("");
+  useEffect(() => {
+    if (
+      workspaceMode !== "project" ||
+      !selectedProjectId ||
+      activeDraftId ||
+      !activeServer?.url ||
+      pageFrames.length === 0 ||
+      presentTargetId
+    ) {
+      return;
+    }
+    const previewKey = `${selectedProjectId}::${currentPageId ?? ""}::${pageFrames.length}`;
+    if (capturedPreviewKeyRef.current === previewKey) return;
+    capturedPreviewKeyRef.current = previewKey;
+    const timer = window.setTimeout(() => {
+      void ensureProjectPreview(selectedProjectId);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [
+    workspaceMode,
+    selectedProjectId,
+    activeDraftId,
+    activeServer?.url,
+    currentPageId,
+    pageFrames.length,
+    presentTargetId,
+    ensureProjectPreview,
+  ]);
 
   // Unified host keyboard handler (also receives forwarded key events from inside preview iframes!)
   const handleHostKey = useCallback(
@@ -476,9 +715,7 @@ export function CanvasPreviewView() {
         return;
       }
       if (ev.metaKey || ev.ctrlKey) {
-        if (lower === "k" || code === "KeyK") {
-          setCommandPaletteOpen(!useWorkbenchStore.getState().commandPaletteOpen);
-        } else if (ev.key === "," || code === "Comma") {
+        if (ev.key === "," || code === "Comma") {
           setSettingsOpen(!useWorkbenchStore.getState().settingsOpen);
         } else if (ev.key === "=" || ev.key === "+" || code === "Equal" || code === "NumpadAdd") {
           zoomBy(1.2);
@@ -519,7 +756,6 @@ export function CanvasPreviewView() {
       stopWalkthrough,
       clearSelectedElements,
       setCanvasTool,
-      setCommandPaletteOpen,
       setSettingsOpen,
       zoomBy,
       zoomTo,
@@ -693,7 +929,7 @@ export function CanvasPreviewView() {
     ) => {
       if (
         !selectedProjectId ||
-        !activeDraftId ||
+        !editRefId ||
         typeof window.murasaki.canvas.captureCrop !== "function"
       ) {
         return;
@@ -701,7 +937,7 @@ export function CanvasPreviewView() {
       const captured = await window.murasaki.canvas
         .captureCrop({
           projectId: selectedProjectId,
-          draftId: activeDraftId,
+          draftId: editRefId,
           label,
           rect: {
             x: Math.max(0, Math.floor(cropRect.x)),
@@ -725,7 +961,7 @@ export function CanvasPreviewView() {
           : prev,
       );
     },
-    [activeDraftId, selectedProjectId],
+    [editRefId, selectedProjectId],
   );
 
   const handleFrameCommentElement = useCallback(
@@ -741,13 +977,13 @@ export function CanvasPreviewView() {
         | undefined;
       if (
         selectedProjectId &&
-        activeDraftId &&
+        editRefId &&
         typeof window.murasaki.canvas.resolveElement === "function"
       ) {
         resolved = await window.murasaki.canvas
           .resolveElement({
             projectId: selectedProjectId,
-            draftId: activeDraftId,
+            draftId: editRefId,
             selector: payload.selector,
             componentName: payload.componentName,
             productComponentId: payload.productComponentId,
@@ -792,7 +1028,7 @@ export function CanvasPreviewView() {
         });
       }
     },
-    [activeDraftId, attachInlineCaptureCrop, selectedProjectId],
+    [editRefId, attachInlineCaptureCrop, selectedProjectId],
   );
 
   const handleFrameCommentRegion = useCallback(
@@ -1008,15 +1244,88 @@ export function CanvasPreviewView() {
       setPresentPresetId("iphone-16-pro");
       setPresentCustomW(frame.w || 393);
       setPresentCustomH(frame.h || 852);
+      setPresentShowFrame(true);
+    } else if (
+      frame &&
+      frame.w > 480 &&
+      frame.h > 0 &&
+      frame.w / frame.h >= 1.65 &&
+      frame.w / frame.h <= 1.9 &&
+      frame.h <= 1080
+    ) {
+      setPresentPresetId("slide-16-9");
+      setPresentCustomW(frame.w);
+      setPresentCustomH(frame.h);
+      setPresentShowFrame(false);
+    } else if (frame && frame.w > 480 && frame.w <= 1080 && frame.h > frame.w) {
+      setPresentPresetId("poster-3-4");
+      setPresentCustomW(frame.w);
+      setPresentCustomH(frame.h);
+      setPresentShowFrame(false);
     } else {
       setPresentPresetId("responsive");
       setPresentCustomW(1440);
       setPresentCustomH(900);
+      setPresentShowFrame(true);
     }
     setPresentRotated(false);
-    setPresentShowFrame(true);
     setPresentNav({ entries: [{ frameId: chosen }], idx: 0 });
   };
+
+  const orderedPresentFrames = useMemo(() => {
+    if (!canvasDoc || !presentTargetId) return [] as Array<[string, CanvasFrame]>;
+    const currentFrame = canvasDoc.frames[presentTargetId];
+    const targetPage = currentFrame?.page ?? currentPageId;
+    return Object.entries(canvasDoc.frames)
+      .filter(([, f]) => !targetPage || f.page === targetPage)
+      .sort(([, a], [, b]) => Math.round(a.y / 120) - Math.round(b.y / 120) || a.x - b.x);
+  }, [canvasDoc, presentTargetId, currentPageId]);
+
+  const currentSlideIndex = useMemo(
+    () => orderedPresentFrames.findIndex(([fid]) => fid === presentTargetId),
+    [orderedPresentFrames, presentTargetId],
+  );
+
+  const stepPresentFrame = useCallback(
+    (delta: -1 | 1) => {
+      if (orderedPresentFrames.length <= 1 || currentSlideIndex < 0) return;
+      const nextIdx = currentSlideIndex + delta;
+      if (nextIdx < 0 || nextIdx >= orderedPresentFrames.length) return;
+      const nextEntry = orderedPresentFrames[nextIdx];
+      if (!nextEntry) return;
+      setPresentNav((prev) => ({
+        entries: [{ frameId: nextEntry[0] }],
+        idx: 0,
+        ...(prev.entries.length > 0 ? {} : {}),
+      }));
+    },
+    [orderedPresentFrames, currentSlideIndex],
+  );
+
+  useEffect(() => {
+    if (!presentTargetId) return;
+    const onPresentSlideKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === "ArrowRight" || e.key === "PageDown") {
+        e.preventDefault();
+        stepPresentFrame(1);
+      } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
+        e.preventDefault();
+        stepPresentFrame(-1);
+      }
+    };
+    window.addEventListener("keydown", onPresentSlideKey);
+    return () => window.removeEventListener("keydown", onPresentSlideKey);
+  }, [presentTargetId, stepPresentFrame]);
 
   const activePreset = useMemo(
     () => DEVICE_PRESETS.find((p) => p.id === presentPresetId) ?? DEFAULT_DEVICE_PRESET,
@@ -1024,6 +1333,7 @@ export function CanvasPreviewView() {
   );
   const resolvedPresentW = presentPresetId === "custom" ? presentCustomW : activePreset.width;
   const resolvedPresentH = presentPresetId === "custom" ? presentCustomH : activePreset.height;
+  const isPresentResponsive = resolvedPresentW === null || resolvedPresentH === null;
 
   const closePresentMode = () => {
     stopWalkthrough();
@@ -1427,6 +1737,17 @@ export function CanvasPreviewView() {
             </DropdownMenuContent>
           </DropdownMenu>
 
+          <button
+            type="button"
+            data-canvas-refresh-all
+            disabled={!activeServer || pageFrames.length === 0}
+            onClick={reloadAllFramesStaggered}
+            title={t("canvas.refreshAllTooltip")}
+            className="flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+          >
+            <RefreshCwIcon className="size-3.5" />
+          </button>
+
           <span className="h-4 w-px bg-border" />
 
           {/* Focused Comments Drawer Toggle with Active Count Badge */}
@@ -1597,7 +1918,13 @@ export function CanvasPreviewView() {
                 key={frameId}
                 data-canvas-frame={frameId}
                 className="absolute"
-                style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}
+                style={{
+                  left: rect.x,
+                  top: rect.y,
+                  width: rect.w,
+                  height: rect.h,
+                  contain: "layout style",
+                }}
                 onPointerDown={() => {
                   if (!isHandActive) setSelectedFrameId(frameId);
                 }}
@@ -1605,12 +1932,14 @@ export function CanvasPreviewView() {
                 {/* Frame Floating Label & Read-Only Controls */}
                 <div
                   data-frame-interactive
-                  className={cn(
-                    "absolute right-0 -top-11 left-0 flex h-9 items-center justify-between gap-2",
-                    isHandActive ? "pointer-events-none" : "cursor-default",
-                  )}
+                  className="absolute right-0 -top-11 left-0 flex h-9 items-center justify-between gap-2"
                 >
-                  <div className="flex min-w-0 items-center gap-2.5">
+                  <div
+                    className={cn(
+                      "flex min-w-0 items-center gap-2.5",
+                      isHandActive ? "pointer-events-none" : "cursor-default",
+                    )}
+                  >
                     <span
                       className={cn(
                         "truncate text-[16px] font-medium",
@@ -1629,13 +1958,24 @@ export function CanvasPreviewView() {
                     </span>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-1">
+                  <div
+                    className="pointer-events-auto flex shrink-0 items-center gap-1"
+                    style={
+                      view.k < 0.75
+                        ? {
+                            transform: `scale(${Math.min(2.2, 1 / Math.max(view.k, 0.35))})`,
+                            transformOrigin: "right center",
+                          }
+                        : undefined
+                    }
+                    onPointerDown={(e) => e.stopPropagation()}
+                  >
                     {activeServer && (
                       <button
                         type="button"
                         onClick={() => openPresentMode(frameId)}
                         title={t("canvas.openPresentTooltip")}
-                        className="flex size-6 items-center justify-center rounded-md border bg-card text-muted-foreground transition-colors hover:text-foreground"
+                        className="flex size-6 cursor-pointer items-center justify-center rounded-md border bg-card text-muted-foreground transition-colors hover:text-foreground"
                       >
                         <Maximize2Icon className="size-3" />
                       </button>
@@ -1645,7 +1985,7 @@ export function CanvasPreviewView() {
                         type="button"
                         onClick={() => frameHandlesRef.current.get(frameId)?.reload()}
                         title={t("canvas.reloadFrameTooltip")}
-                        className="flex size-6 items-center justify-center rounded-md border bg-card text-muted-foreground transition-colors hover:text-foreground"
+                        className="flex size-6 cursor-pointer items-center justify-center rounded-md border bg-card text-muted-foreground transition-colors hover:text-foreground"
                       >
                         <RefreshCwIcon className="size-3" />
                       </button>
@@ -2138,6 +2478,8 @@ export function CanvasPreviewView() {
                       <SmartphoneIcon className="size-3 text-muted-foreground" />
                     ) : activePreset.category === "tablet" ? (
                       <TabletIcon className="size-3 text-muted-foreground" />
+                    ) : activePreset.category === "presentation" ? (
+                      <PresentationIcon className="size-3 text-muted-foreground" />
                     ) : (
                       <MonitorIcon className="size-3 text-muted-foreground" />
                     )}
@@ -2279,8 +2621,18 @@ export function CanvasPreviewView() {
               </div>
             </div>
 
-            <div className="canvas-dot-grid relative flex min-h-0 flex-1 overflow-auto p-6">
-              <div className="m-auto flex max-w-full items-center justify-center">
+            <div
+              className={cn(
+                "canvas-dot-grid relative flex min-h-0 flex-1",
+                isPresentResponsive ? "overflow-hidden p-4" : "overflow-auto p-6",
+              )}
+            >
+              <div
+                className={cn(
+                  "flex items-center justify-center",
+                  isPresentResponsive ? "h-full w-full" : "m-auto max-w-full",
+                )}
+              >
                 <DeviceViewportFrame
                   preset={activePreset}
                   width={resolvedPresentW}
@@ -2306,11 +2658,51 @@ export function CanvasPreviewView() {
                     onNavigateBack={() =>
                       setPresentNav((p) => ({ ...p, idx: Math.max(0, p.idx - 1) }))
                     }
+                    onHostKey={(ev) => {
+                      if (ev.phase !== "down") return;
+                      if (ev.key === "Escape") {
+                        closePresentMode();
+                      } else if (ev.key === "ArrowRight" || ev.key === "PageDown") {
+                        stepPresentFrame(1);
+                      } else if (ev.key === "ArrowLeft" || ev.key === "PageUp") {
+                        stepPresentFrame(-1);
+                      }
+                    }}
                     onRequestAgentFix={handleRequestAgentFix}
                     className="h-full w-full border-0"
                   />
                 </DeviceViewportFrame>
               </div>
+
+              {orderedPresentFrames.length > 1 && !flowStepState && (
+                <div className="pointer-events-auto fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border/70 bg-card/92 px-2 py-1 text-xs shadow-lg backdrop-blur-md">
+                  <button
+                    type="button"
+                    disabled={currentSlideIndex <= 0}
+                    onClick={() => stepPresentFrame(-1)}
+                    title={t("canvas.presentPrevSlide")}
+                    aria-label={t("canvas.presentPrevSlide")}
+                    className="flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+                  >
+                    <ArrowLeftIcon className="size-3.5" />
+                  </button>
+                  <span className="min-w-[44px] text-center font-mono text-[11px] tabular-nums text-muted-foreground">
+                    {currentSlideIndex + 1} / {orderedPresentFrames.length}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={
+                      currentSlideIndex < 0 || currentSlideIndex >= orderedPresentFrames.length - 1
+                    }
+                    onClick={() => stepPresentFrame(1)}
+                    title={t("canvas.presentNextSlide")}
+                    aria-label={t("canvas.presentNextSlide")}
+                    className="flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+                  >
+                    <ArrowRightIcon className="size-3.5" />
+                  </button>
+                </div>
+              )}
 
               {flowStepState && (
                 <div className="pointer-events-auto fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-xl bg-dock px-4 py-2.5 text-xs text-dock-foreground shadow-xl">
@@ -2425,11 +2817,11 @@ export function CanvasPreviewView() {
                   value={commentText}
                   onChange={(e) => setCommentText(e.target.value)}
                   placeholder={
-                    activeDraftId
+                    editRefId
                       ? t("canvas.commentPlaceholder")
                       : t("canvas.commentDisabledPlaceholder")
                   }
-                  disabled={!activeDraftId}
+                  disabled={!editRefId}
                   className="resize-none text-xs"
                 />
                 {attachment && (
@@ -2454,7 +2846,7 @@ export function CanvasPreviewView() {
                   <Button
                     size="xs"
                     data-drawer-comment-submit
-                    disabled={!activeDraftId || !commentText.trim()}
+                    disabled={!editRefId || !commentText.trim()}
                     onClick={() => void handleSubmitDrawerComment()}
                   >
                     {t("canvas.postComment")}
@@ -2663,7 +3055,7 @@ export function CanvasPreviewView() {
                       </div>
 
                       {/* Reply Input */}
-                      {!isClosed && activeDraftId && (
+                      {!isClosed && editRefId && (
                         <div className="flex items-center gap-1.5 pt-0.5">
                           <Input
                             value={replyDraft}
@@ -2721,4 +3113,4 @@ export function CanvasPreviewView() {
       )}
     </div>
   );
-}
+});

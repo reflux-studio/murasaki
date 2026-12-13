@@ -73,8 +73,12 @@ export class HomeStore {
     this.registryPath = path.join(this.homeDir, "registry.json");
   }
 
-  getDesignSystemSandboxDir(id: string): string {
+  getDesignSystemWorkspaceDir(id: string): string {
     return path.join(this.homeDir, "design-systems", id);
+  }
+
+  getDesignSystemSandboxDir(id: string): string {
+    return path.join(this.getDesignSystemWorkspaceDir(id), "main");
   }
 
   getDesignSystemStoreRootDir(): string {
@@ -85,32 +89,36 @@ export class HomeStore {
     return path.join(this.getDesignSystemStoreRootDir(), `${id}@${version}`);
   }
 
-  getProjectSandboxDir(id: string): string {
+  getProjectWorkspaceDir(id: string): string {
     return path.join(this.homeDir, "projects", id);
   }
 
+  getProjectSandboxDir(id: string): string {
+    return path.join(this.getProjectWorkspaceDir(id), "main");
+  }
+
   getProjectWorktreesDir(projectId: string): string {
-    return path.join(this.homeDir, "worktrees", projectId);
+    return path.join(this.getProjectWorkspaceDir(projectId), "drafts");
+  }
+
+  getDesignSystemWorktreesDir(dsId: string): string {
+    return path.join(this.getDesignSystemWorkspaceDir(dsId), "drafts");
+  }
+
+  getProjectDesignSystemsDir(projectId: string): string {
+    return path.join(this.getProjectWorkspaceDir(projectId), "design-systems");
+  }
+
+  getGlobalSkillsDir(): string {
+    return path.join(this.homeDir, "runtime", "skills");
   }
 
   getProjectReviewWorktreesDir(projectId: string): string {
     return path.join(this.homeDir, "review-worktrees", projectId);
   }
 
-  getDraftStatePath(projectId: string): string {
-    return path.join(this.homeDir, "state", "drafts", `${projectId}.json`);
-  }
-
   getRuntimeServersPath(): string {
     return path.join(this.homeDir, "runtime", "servers.json");
-  }
-
-  getProjectCommentsDir(projectId: string): string {
-    return path.join(this.homeDir, "state", "comments", projectId);
-  }
-
-  getCommentsStatePath(projectId: string, draftId: string): string {
-    return path.join(this.getProjectCommentsDir(projectId), `${draftId}.json`);
   }
 
   getProjectVariationsDir(projectId: string): string {
@@ -123,14 +131,6 @@ export class HomeStore {
 
   getReviewWorktreeDir(projectId: string, draftId: string): string {
     return path.join(this.getProjectReviewWorktreesDir(projectId), `${draftId}-v1`);
-  }
-
-  getProjectAcpDir(projectId: string): string {
-    return path.join(this.homeDir, "state", "acp", projectId);
-  }
-
-  getAcpStatePath(projectId: string, draftId: string): string {
-    return path.join(this.getProjectAcpDir(projectId), `${draftId}.json`);
   }
 
   getProjectCapturesDir(projectId: string): string {

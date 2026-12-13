@@ -355,6 +355,14 @@ function StageHost({
           msg.mode === "standalone")
       ) {
         setMode(msg.mode);
+      } else if (msg.type === "css-reload") {
+        const link = document.querySelector<HTMLLinkElement>(
+          'link[rel="stylesheet"][href*="/__murasaki/styles.css"]',
+        );
+        if (link) {
+          const cleanUrl = link.href.split("?")[0] ?? link.href;
+          link.href = `${cleanUrl}?t=${Date.now()}`;
+        }
       }
     };
     window.addEventListener("message", onMessage);
@@ -399,10 +407,22 @@ function StageHost({
     [file, lastIntent, mode, performNavigate],
   );
 
-  const isDemoWrapper = /(?:Preview|Demo|Example|Gallery)$/.test(resolvedName);
-  const hasExplicitChildren = Object.hasOwn(liveProps, "children");
+  const isDemoWrapper = /(?:Preview|Demo|Example|Gallery|Specimen)$/.test(resolvedName);
+  const skipAutoLabel =
+    isDemoWrapper ||
+    /^(?:Input|Textarea|Separator|Skeleton|Progress|Slider|Switch|Checkbox|Calendar|Chart|Avatar|ScrollArea)$/.test(
+      resolvedName,
+    ) ||
+    Object.hasOwn(liveProps, "children") ||
+    Object.hasOwn(liveProps, "placeholder") ||
+    Object.hasOwn(liveProps, "type") ||
+    Object.hasOwn(liveProps, "value") ||
+    Object.hasOwn(liveProps, "defaultValue") ||
+    Object.hasOwn(liveProps, "checked") ||
+    Object.hasOwn(liveProps, "defaultChecked") ||
+    Object.hasOwn(liveProps, "orientation");
   const renderedElement =
-    mode === "component" && !isDemoWrapper && !hasExplicitChildren && label ? (
+    mode === "component" && !skipAutoLabel && label ? (
       <Target {...liveProps}>{label}</Target>
     ) : (
       <Target {...liveProps} />
@@ -446,8 +466,8 @@ function StageHost({
           alignItems: "center",
           justifyContent: "center",
           gap: 16,
-          background: "var(--semantic-bg-canvas, #faf9f7)",
-          color: "var(--semantic-text-primary, #0f172a)",
+          background: "var(--semantic-bg-canvas, var(--semantic-background, #faf9f7))",
+          color: "var(--semantic-text-primary, var(--semantic-foreground, #0f172a))",
           fontFamily: "system-ui, -apple-system, BlinkMacSystemFont, sans-serif",
           boxSizing: "border-box",
         }}
@@ -465,9 +485,10 @@ function installLiveReload(serverVersion = 0, basePrefix = "") {
   if (window.location.protocol !== "http:" && window.location.protocol !== "https:") return;
 
   const prefix = basePrefix.replace(/\/+$/, "");
+  let es: EventSource | null = null;
   const connect = () => {
     try {
-      const es = new EventSource(
+      es = new EventSource(
         `${prefix}/__murasaki/events?since=${encodeURIComponent(String(serverVersion))}`,
       );
       es.addEventListener("change", (event) => {
@@ -494,6 +515,18 @@ function installLiveReload(serverVersion = 0, basePrefix = "") {
       // Ignore SSE errors in restricted contexts
     }
   };
+
+  if (typeof window !== "undefined") {
+    const closeActiveEventSource = () => {
+      try {
+        es?.close();
+      } catch {
+        // Ignore close errors during unload
+      }
+    };
+    window.addEventListener("pagehide", closeActiveEventSource, { once: true });
+    window.addEventListener("beforeunload", closeActiveEventSource, { once: true });
+  }
 
   if (document.readyState === "complete") {
     window.setTimeout(connect, 450);
@@ -523,7 +556,10 @@ export async function mount(options: MurasakiMountOptions): Promise<void> {
     (window.parent === window && window.__MURASAKI_ROUTES__ ? "standalone" : "canvas");
   const initialProps = readUrlProps(options.props);
 
-  if (options.liveReload !== false) {
+  // Inside embedded Workbench iframes (Canvas, DesignSystemView, Present Modal), the host
+  // manages ONE shared SSE EventSource and coordinates reloads, avoiding Chromium's 6-socket cap.
+  const isEmbeddedIframe = typeof window !== "undefined" && window.parent !== window;
+  if (options.liveReload !== false && !isEmbeddedIframe) {
     installLiveReload(options.serverVersion ?? 0, options.basePrefix ?? "");
   }
 

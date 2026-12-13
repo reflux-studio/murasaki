@@ -171,10 +171,22 @@ acp
       await sendTextChunk(ctx.client, ctx.params.sessionId, "[permission:allowed]");
     }
 
+    if (promptText.includes("TRIGGER_THOUGHT")) {
+      await ctx.client.notify(acp.methods.client.session.update, {
+        sessionId: ctx.params.sessionId,
+        update: {
+          sessionUpdate: "agent_thought_chunk",
+          content: { type: "text", text: "Evaluating layout hierarchy..." },
+        },
+      });
+    }
+
     if (promptText.includes("WRITE_DRAFT_FILE")) {
+      const customMatch = promptText.match(/WRITE_DRAFT_FILE:([^\s]+)/);
+      const targetPath = customMatch?.[1] ?? "src/pages/Req11Page.tsx";
       await ctx.client.request(acp.methods.client.fs.writeTextFile, {
         sessionId: ctx.params.sessionId,
-        path: "src/pages/Req11Page.tsx",
+        path: targetPath,
         content: [
           'import { Button } from "../components/Button";',
           "",
@@ -188,7 +200,7 @@ acp
           "",
         ].join("\n"),
       });
-      await sendTextChunk(ctx.client, ctx.params.sessionId, "[fs:wrote:src/pages/Req11Page.tsx]");
+      await sendTextChunk(ctx.client, ctx.params.sessionId, `[fs:wrote:${targetPath}]`);
     }
 
     if (promptText.includes("WRITE_ESCAPE_FILE")) {

@@ -180,6 +180,10 @@ export class PiRpcDriverSession implements AgentDriverSession {
         callbacks.onDelta(event.delta);
         return;
       }
+      if (event?.type === "thinking_delta" && typeof event.delta === "string" && event.delta) {
+        callbacks.onThoughtDelta?.(event.delta);
+        return;
+      }
       if (typeof msg.delta === "string" && msg.delta) {
         callbacks.onDelta(msg.delta);
         return;

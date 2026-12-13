@@ -4,10 +4,21 @@ import type {
   AcpConfigOptionView,
   AcpContextPayload,
   AcpDraftSessionSnapshot,
+  AcpMarkerKind,
+  AcpMarkerMeta,
+  AcpMessagePart,
+  AcpPermissionRequestView,
+  AcpPromptAttachment,
+  AcpQuestionAnswerItem,
+  AcpQuestionItem,
+  AcpQuestionOption,
+  AcpQuestionRequestView,
   AcpQueuedPromptView,
   AcpSessionEvent,
   AcpThreadSummary,
+  AcpToolCallRecord,
   AgentAdapterSpec,
+  AgentPermissionMode,
   AgentProtocol,
   AgentProviderOverride,
   AuditReport,
@@ -40,9 +51,12 @@ import type {
   DiscoveredModule,
   DomDiffResult,
   DomNodeSnapshot,
+  DraftAssetKind,
   DraftRecord,
   ExceptionRecord,
   ExportProjectResult,
+  FinalizeDraftInput,
+  FinalizeDraftResult,
   Foundation,
   GovernanceProposal,
   InitDesignSystemInput,
@@ -51,6 +65,7 @@ import type {
   ListExceptionsResult,
   LoadedCanvasResult,
   ManagedServerRecord,
+  OpenDraftInput,
   PresentationFlow,
   PresentationFlowStep,
   PresentationFlowsDocument,
@@ -58,6 +73,8 @@ import type {
   ProductComponent,
   ProjectInspection,
   ProjectSummary,
+  ProjectTemplateId,
+  ProjectTemplateMeta,
   ProjectUpgradePreview,
   ProjectUpgradeResult,
   PromoteGovernanceInput,
@@ -92,6 +109,7 @@ import type {
   ValidationResult,
   VariationSetRecord,
 } from "@murasaki/core";
+import type { McpDraftLifecycleEvent } from "@murasaki/mcp";
 import type { MurasakiSkillEntry, MurasakiSkillId } from "@murasaki/skills";
 
 export type {
@@ -100,10 +118,21 @@ export type {
   AcpConfigOptionView,
   AcpContextPayload,
   AcpDraftSessionSnapshot,
+  AcpMarkerKind,
+  AcpMarkerMeta,
+  AcpMessagePart,
+  AcpPermissionRequestView,
+  AcpPromptAttachment,
+  AcpQuestionAnswerItem,
+  AcpQuestionItem,
+  AcpQuestionOption,
+  AcpQuestionRequestView,
   AcpQueuedPromptView,
   AcpSessionEvent,
   AcpThreadSummary,
+  AcpToolCallRecord,
   AgentAdapterSpec,
+  AgentPermissionMode,
   AgentProtocol,
   AgentProviderOverride,
   AuditReport,
@@ -136,9 +165,12 @@ export type {
   DiscoveredModule,
   DomDiffResult,
   DomNodeSnapshot,
+  DraftAssetKind,
   DraftRecord,
   ExceptionRecord,
   ExportProjectResult,
+  FinalizeDraftInput,
+  FinalizeDraftResult,
   Foundation,
   GovernanceProposal,
   InitDesignSystemInput,
@@ -149,6 +181,7 @@ export type {
   ManagedServerRecord,
   MurasakiSkillEntry,
   MurasakiSkillId,
+  OpenDraftInput,
   PresentationFlow,
   PresentationFlowStep,
   PresentationFlowsDocument,
@@ -156,6 +189,8 @@ export type {
   ProductComponent,
   ProjectInspection,
   ProjectSummary,
+  ProjectTemplateId,
+  ProjectTemplateMeta,
   ProjectUpgradePreview,
   ProjectUpgradeResult,
   PromoteGovernanceInput,
@@ -191,19 +226,34 @@ export type {
   VariationSetRecord,
 };
 
+export type DraftLifecycleEvent = McpDraftLifecycleEvent;
+
+export interface UtilityDeriveMetaResult {
+  title: string;
+  slug: string;
+  usedUtilityModel: boolean;
+}
+
 export type ThemePreference = "system" | "light" | "dark";
 export type LocalePreference = "zh-CN" | "en";
 export type CanvasViewportPreference = "desktop" | "narrow" | "fit";
+
+export interface ChatAttachmentDraft extends AcpPromptAttachment {
+  previewDataUrl?: string;
+}
 
 export interface WorkbenchSettings {
   locale: LocalePreference;
   theme: ThemePreference;
   defaultViewport: CanvasViewportPreference;
-  autoReleaseInitialDs: boolean;
   defaultExpandWorkSteps: boolean;
   sendShortcut: "enter" | "cmd-enter";
+  defaultPermissionMode: AgentPermissionMode;
   defaultAdapterId: string;
   defaultSkillIds: MurasakiSkillId[];
+  utilityAdapterId?: string;
+  utilityModel?: string;
+  utilityEffort?: string;
   customAdapters: AgentAdapterSpec[];
   providerOverrides: Record<string, AgentProviderOverride>;
 }
@@ -229,12 +279,16 @@ export interface MurasakiDesktopApi {
     list: () => Promise<DesignSystemSummary[]>;
     listTrashed: () => Promise<DesignSystemSummary[]>;
     init: (input: InitDesignSystemInput) => Promise<DesignSystemSummary>;
+    duplicate: (id: string, name?: string) => Promise<DesignSystemSummary>;
     trash: (id: string) => Promise<DesignSystemSummary>;
     restore: (id: string) => Promise<DesignSystemSummary>;
     deletePermanently: (
       id: string,
     ) => Promise<{ id: string; deleted: boolean; removedStoreDirs: string[] }>;
-    inspect: (id: string, options?: { version?: string }) => Promise<InspectDesignSystemResult>;
+    inspect: (
+      id: string,
+      options?: { version?: string; draftId?: string },
+    ) => Promise<InspectDesignSystemResult>;
     validate: (id: string) => Promise<ValidationResult>;
     listVersions: (id: string) => Promise<ReleaseRecord[]>;
     release: (id: string, input?: ReleaseDesignSystemInput) => Promise<ReleaseDesignSystemResult>;
@@ -255,15 +309,19 @@ export interface MurasakiDesktopApi {
     list: () => Promise<ProjectSummary[]>;
     listTrashed: () => Promise<ProjectSummary[]>;
     init: (input: InitProjectInput) => Promise<ProjectSummary>;
+    duplicate: (id: string, name?: string) => Promise<ProjectSummary>;
     trash: (id: string) => Promise<ProjectSummary>;
     restore: (id: string) => Promise<ProjectSummary>;
     deletePermanently: (id: string) => Promise<{ id: string; deleted: boolean }>;
     inspect: (id: string, targetDirOverride?: string) => Promise<ProjectInspection>;
-    inspectResolvedDs: (id: string, draftId?: string) => Promise<ResolvedWorkspaceDesignSystem>;
+    inspectResolvedDs: (
+      id: string,
+      draftOrChangeId?: string,
+    ) => Promise<ResolvedWorkspaceDesignSystem>;
     exportResolvedTokens: (
       id: string,
       format: TokenExportFormat,
-      draftId?: string,
+      draftOrChangeId?: string,
     ) => Promise<{ format: TokenExportFormat; output: string }>;
     bindDesignSystem: (
       id: string,
@@ -274,9 +332,31 @@ export interface MurasakiDesktopApi {
       id: string,
       designSystemId: string,
     ) => Promise<{ projectId: string; designSystems: DesignSystemRef[]; commitSha: string }>;
-    previewUpgrade: (id: string, targetVersion: string) => Promise<ProjectUpgradePreview>;
-    upgradeDesignSystem: (id: string, targetVersion: string) => Promise<ProjectUpgradeResult>;
+    previewUpgrade: (
+      id: string,
+      targetVersion: string,
+      designSystemId?: string,
+    ) => Promise<ProjectUpgradePreview>;
+    upgradeDesignSystem: (
+      id: string,
+      targetVersion: string,
+      designSystemId?: string,
+    ) => Promise<ProjectUpgradeResult>;
+    capturePreview: (
+      projectId: string,
+      options?: { force?: boolean },
+    ) => Promise<{ saved: boolean; previewDataUrl?: string }>;
     exportProject: (id: string, outputDir: string) => Promise<ExportProjectResult>;
+  };
+  dialog: {
+    pickFiles: (assetId: string) => Promise<ChatAttachmentDraft[]>;
+    pickDirectory: () => Promise<string | null>;
+    savePastedAttachment: (input: {
+      assetId: string;
+      name: string;
+      mimeType: string;
+      dataUrl: string;
+    }) => Promise<ChatAttachmentDraft>;
   };
   draft: {
     list: (
@@ -286,11 +366,32 @@ export interface MurasakiDesktopApi {
     create: (projectId: string, input: CreateDraftInput) => Promise<DraftRecord>;
     switchDraft: (projectId: string, draftId: string) => Promise<DraftRecord>;
     discard: (projectId: string, draftId: string) => Promise<DraftRecord>;
+    open: (input: OpenDraftInput) => Promise<DraftRecord>;
+    listAsset: (
+      kind: DraftAssetKind,
+      assetId: string,
+      options?: { includeClosed?: boolean },
+    ) => Promise<{
+      kind: DraftAssetKind;
+      assetId: string;
+      activeDraftId: string | null;
+      drafts: DraftRecord[];
+    }>;
+    switchAsset: (
+      kind: DraftAssetKind,
+      assetId: string,
+      draftId: string | null,
+    ) => Promise<DraftRecord | null>;
+    finalize: (input: FinalizeDraftInput) => Promise<FinalizeDraftResult>;
+    discardAsset: (kind: DraftAssetKind, assetId: string, draftId: string) => Promise<DraftRecord>;
+    listVersions: (kind: DraftAssetKind, assetId: string) => Promise<ReleaseRecord[]>;
+    onChanged: (listener: (event: DraftLifecycleEvent) => void) => () => void;
   };
   runtime: {
     start: (projectId: string, draftId?: string) => Promise<ManagedServerRecord>;
-    startDesignSystem: (designSystemId: string) => Promise<ManagedServerRecord>;
+    startDesignSystem: (designSystemId: string, draftId?: string) => Promise<ManagedServerRecord>;
     stop: (projectId: string, draftId?: string) => Promise<{ stopped: boolean }>;
+    stopDesignSystem: (designSystemId: string, draftId?: string) => Promise<{ stopped: boolean }>;
     status: () => Promise<PreviewServerStatusItem[]>;
     captureRoute: (input: {
       projectId: string;
@@ -425,11 +526,14 @@ export interface MurasakiDesktopApi {
     ) => Promise<DiscoveredAgentAdapter[]>;
     registerAdapter: (spec: AgentAdapterSpec) => Promise<DiscoveredAgentAdapter[]>;
     removeAdapter: (id: string) => Promise<DiscoveredAgentAdapter[]>;
-    loadSession: (projectId: string, draftId: string) => Promise<AcpDraftSessionSnapshot | null>;
-    listThreads: (projectId: string, draftId: string) => Promise<AcpThreadSummary[]>;
+    loadSession: (
+      projectId: string,
+      draftId?: string | null,
+    ) => Promise<AcpDraftSessionSnapshot | null>;
+    listThreads: (projectId: string, draftId?: string | null) => Promise<AcpThreadSummary[]>;
     createThread: (input: {
       projectId: string;
-      draftId: string;
+      draftId?: string | null;
       title?: string;
       adapterId?: string;
       model?: string;
@@ -437,42 +541,59 @@ export interface MurasakiDesktopApi {
     }) => Promise<{ snapshot: AcpDraftSessionSnapshot | null; threads: AcpThreadSummary[] }>;
     switchThread: (input: {
       projectId: string;
-      draftId: string;
+      draftId?: string | null;
       threadId: string;
+    }) => Promise<{ snapshot: AcpDraftSessionSnapshot | null; threads: AcpThreadSummary[] }>;
+    switchThreadDraft: (input: {
+      projectId: string;
+      threadId?: string;
+      draftId: string | null;
+      reason?: "user" | "opened" | "finalized" | "discarded";
+      title?: string;
+      versionTag?: string;
     }) => Promise<{ snapshot: AcpDraftSessionSnapshot | null; threads: AcpThreadSummary[] }>;
     deleteThread: (input: {
       projectId: string;
-      draftId: string;
+      draftId?: string | null;
       threadId: string;
     }) => Promise<{ snapshot: AcpDraftSessionSnapshot | null; threads: AcpThreadSummary[] }>;
     selectPreference: (input: {
       projectId: string;
-      draftId: string;
+      draftId?: string | null;
       adapterId: string;
       model?: string;
       effort?: string;
     }) => Promise<AcpDraftSessionSnapshot | null>;
     ensureSession: (input: {
       projectId: string;
-      draftId: string;
+      draftId?: string | null;
       adapterId: string;
+      threadId?: string;
       model?: string;
       effort?: string;
       skillIds?: string[];
     }) => Promise<AcpDraftSessionSnapshot>;
     syncSkills: (input: {
       projectId: string;
-      draftId: string;
+      draftId?: string | null;
       adapterId: string;
       skillIds: string[];
     }) => Promise<{ skillsDir: string; count: number }>;
-    getSession: (projectId: string, draftId: string) => Promise<AcpDraftSessionSnapshot | null>;
+    getSession: (
+      projectId: string,
+      draftId?: string | null,
+    ) => Promise<AcpDraftSessionSnapshot | null>;
     setConfigOption: (
       projectId: string,
-      draftId: string,
+      draftId: string | null | undefined,
       configId: string,
       value: string | boolean,
     ) => Promise<AcpDraftSessionSnapshot>;
+    setPermissionMode: (
+      projectId: string,
+      draftId: string | null | undefined,
+      mode: AgentPermissionMode,
+    ) => Promise<AcpDraftSessionSnapshot | null>;
     sendPrompt: (
       userText: string,
       context: AcpContextPayload,
@@ -484,27 +605,33 @@ export interface MurasakiDesktopApi {
     }>;
     removeQueuedPrompt: (
       projectId: string,
-      draftId: string,
+      draftId: string | null | undefined,
       queueId: string,
     ) => Promise<AcpDraftSessionSnapshot | null>;
     promoteQueuedPrompt: (
       projectId: string,
-      draftId: string,
+      draftId: string | null | undefined,
       queueId: string,
     ) => Promise<AcpDraftSessionSnapshot | null>;
     resolvePermission: (
       projectId: string,
-      draftId: string,
+      draftId: string | null | undefined,
       requestId: string,
-      decision: { optionId?: string; cancel?: boolean },
+      decision: { optionId?: string; cancelled?: boolean },
     ) => Promise<AcpDraftSessionSnapshot>;
-    cancelTurn: (projectId: string, draftId: string) => Promise<{ cancelled: boolean }>;
+    resolveQuestion: (
+      projectId: string,
+      draftId: string | null | undefined,
+      requestId: string,
+      decision: { answers?: AcpQuestionAnswerItem[]; cancelled?: boolean },
+    ) => Promise<void>;
+    cancelTurn: (projectId: string, draftId?: string | null) => Promise<{ cancelled: boolean }>;
     rollbackToMessage: (
       projectId: string,
-      draftId: string,
+      draftId: string | null | undefined,
       messageId: string,
     ) => Promise<{ snapshot: AcpDraftSessionSnapshot | null; restoredText: string }>;
-    disposeSession: (projectId: string, draftId: string) => Promise<{ disposed: boolean }>;
+    disposeSession: (projectId: string, draftId?: string | null) => Promise<{ disposed: boolean }>;
     onEvent: (listener: (event: AcpSessionEvent) => void) => () => void;
   };
   skills: {
@@ -514,11 +641,19 @@ export interface MurasakiDesktopApi {
   trash: {
     empty: () => Promise<{ deletedProjects: number; deletedDesignSystems: number }>;
   };
+  utility: {
+    deriveMeta: (input: {
+      kind: "project" | "design-system" | "draft";
+      assetId?: string;
+      prompt: string;
+    }) => Promise<UtilityDeriveMetaResult>;
+  };
   system: {
     getInfo: () => Promise<WorkbenchSystemInfo>;
     getSettings: () => Promise<WorkbenchSettings>;
     saveSettings: (patch: Partial<WorkbenchSettings>) => Promise<WorkbenchSettings>;
     cleanupOrphans: () => Promise<{ cleanedPids: number[] }>;
+    openPath: (targetPath: string) => Promise<{ ok: boolean; error?: string }>;
   };
 }
 

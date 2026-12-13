@@ -237,15 +237,115 @@ export async function deleteBranch(repoDir: string, branchName: string): Promise
   }
 }
 
+export interface WorktreeEntry {
+  path: string;
+  headSha: string;
+  branch?: string;
+  bare?: boolean;
+  detached?: boolean;
+}
+
 /**
  * List registered worktree paths in a repository.
  */
 export async function listWorktrees(repoDir: string): Promise<string[]> {
+  const entries = await listWorktreeEntries(repoDir);
+  return entries.map((entry) => entry.path);
+}
+
+/**
+ * Parse `git worktree list --porcelain` into structured worktree entries.
+ */
+export async function listWorktreeEntries(repoDir: string): Promise<WorktreeEntry[]> {
   const stdout = await runGit(repoDir, ["worktree", "list", "--porcelain"]);
+  const entries: WorktreeEntry[] = [];
+  let current: WorktreeEntry | null = null;
+
+  for (const rawLine of stdout.split("\n")) {
+    const line = rawLine.trim();
+    if (!line) {
+      if (current) {
+        entries.push(current);
+        current = null;
+      }
+      continue;
+    }
+    if (line.startsWith("worktree ")) {
+      if (current) {
+        entries.push(current);
+      }
+      current = { path: line.slice("worktree ".length).trim(), headSha: "" };
+    } else if (current) {
+      if (line.startsWith("HEAD ")) {
+        current.headSha = line.slice("HEAD ".length).trim();
+      } else if (line.startsWith("branch ")) {
+        const ref = line.slice("branch ".length).trim();
+        current.branch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
+      } else if (line === "bare") {
+        current.bare = true;
+      } else if (line === "detached") {
+        current.detached = true;
+      }
+    }
+  }
+  if (current) {
+    entries.push(current);
+  }
+  return entries;
+}
+
+/**
+ * Read a git branch config value (`branch.<name>.<key>`), returning undefined when unset.
+ */
+export async function getBranchConfig(
+  repoDir: string,
+  branchName: string,
+  key: string,
+): Promise<string | undefined> {
+  const result = await execa("git", ["config", "--get", `branch.${branchName}.${key}`], {
+    cwd: repoDir,
+    reject: false,
+  });
+  if (result.exitCode !== 0) {
+    return undefined;
+  }
+  return result.stdout.trim();
+}
+
+/**
+ * Write a git branch config value (`branch.<name>.<key>`).
+ * Deleted automatically by Git when the branch is removed via `git branch -D`.
+ */
+export async function setBranchConfig(
+  repoDir: string,
+  branchName: string,
+  key: string,
+  value: string,
+): Promise<void> {
+  await runGit(repoDir, ["config", `branch.${branchName}.${key}`, value]);
+}
+
+/**
+ * List tags with SHA, creator ISO timestamp, and annotation subject, sorted by version-aware refname order.
+ */
+export async function listAnnotatedTagsWithMeta(
+  dir: string,
+): Promise<Array<{ tag: string; sha: string; createdAt: string; subject: string }>> {
+  const stdout = await runGit(dir, [
+    "for-each-ref",
+    "--sort=v:refname",
+    "--format=%(refname:short)%x1f%(objectname:short)%x1f%(creatordate:iso-strict)%x1f%(contents:subject)",
+    "refs/tags",
+  ]).catch(() => "");
   return stdout
     .split("\n")
-    .filter((line) => line.startsWith("worktree "))
-    .map((line) => line.slice("worktree ".length).trim());
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .map((line) => {
+      const [tag = "", sha = "", createdAt = "", subject = ""] = line.split("\x1f");
+      return { tag, sha, createdAt, subject };
+    })
+    .filter((entry) => entry.tag.length > 0);
 }
 
 /**
@@ -261,10 +361,121 @@ export async function mergeBranchNoFf(
 }
 
 /**
+ * Squash-merge a branch into the working tree & index without creating a commit yet.
+ */
+export async function mergeSquashNoCommit(repoDir: string, branchName: string): Promise<void> {
+  await runGit(repoDir, ["merge", "--squash", branchName]);
+}
+
+/**
+ * Squash-merge a branch into main as a single clean commit, returning the resulting commit SHA.
+ */
+export async function mergeBranchSquash(
+  repoDir: string,
+  branchName: string,
+  message: string,
+): Promise<string> {
+  await mergeSquashNoCommit(repoDir, branchName);
+  if (await hasWorkingChanges(repoDir)) {
+    await runGit(repoDir, ["commit", "-m", message]);
+  }
+  return getHeadSha(repoDir);
+}
+
+/**
+ * Return true when a repository has an unresolved in-progress merge (`MERGE_HEAD` exists).
+ */
+export async function isMergeInProgress(dir: string): Promise<boolean> {
+  const result = await execa("git", ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"], {
+    cwd: dir,
+    reject: false,
+  });
+  return result.exitCode === 0;
+}
+
+/**
  * Abort an in-progress conflicted merge if present.
  */
-export async function abortMerge(repoDir: string): Promise<void> {
-  await execa("git", ["merge", "--abort"], { cwd: repoDir, reject: false });
+export async function abortMerge(dir: string): Promise<void> {
+  await execa("git", ["merge", "--abort"], { cwd: dir, reject: false });
+}
+
+/**
+ * Find the merge-base SHA of two refs.
+ */
+export async function getMergeBase(dir: string, refA: string, refB: string): Promise<string> {
+  const stdout = await runGit(dir, ["merge-base", refA, refB]);
+  return stdout.trim();
+}
+
+/**
+ * List relative file paths currently in an unmerged/conflicted state.
+ */
+export async function listConflictedFiles(dir: string): Promise<string[]> {
+  const stdout = await runGit(dir, ["diff", "--name-only", "--diff-filter=U"]);
+  return stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}
+
+/**
+ * Stage specific relative paths.
+ */
+export async function stageFiles(dir: string, relPaths: string[]): Promise<void> {
+  if (relPaths.length === 0) return;
+  await runGit(dir, ["add", "--", ...relPaths]);
+}
+
+/**
+ * Start a `--no-ff --no-commit` merge so callers can inspect or semantically resolve conflicted files.
+ */
+export async function startMergeNoCommit(
+  repoDir: string,
+  ref: string,
+): Promise<{ conflicted: boolean; conflictedFiles: string[]; stderr: string }> {
+  const result = await execa("git", ["merge", "--no-ff", "--no-commit", ref], {
+    cwd: repoDir,
+    reject: false,
+    env: {
+      ...process.env,
+      ...GIT_IDENTITY_ENV,
+    },
+  });
+  if (result.exitCode === 0) {
+    return { conflicted: false, conflictedFiles: [], stderr: result.stderr };
+  }
+  const conflictedFiles = await listConflictedFiles(repoDir).catch(() => [] as string[]);
+  if (conflictedFiles.length > 0) {
+    return { conflicted: true, conflictedFiles, stderr: result.stderr };
+  }
+  throw new GitSandboxError(`Git command failed: git merge --no-ff --no-commit ${ref}`, {
+    cwd: repoDir,
+    exitCode: result.exitCode,
+    stderr: result.stderr,
+    stdout: result.stdout,
+  });
+}
+
+/**
+ * Complete an in-progress merge (after conflicts are resolved and staged) and return HEAD SHA.
+ */
+export async function commitMerge(repoDir: string, message: string): Promise<string> {
+  await runGit(repoDir, ["commit", "--no-edit", "-m", message]);
+  return getHeadSha(repoDir);
+}
+
+/**
+ * Count commits reachable from `toRef` excluding `fromRef`.
+ */
+export async function countCommitsBetween(
+  repoDir: string,
+  fromRef: string,
+  toRef: string,
+): Promise<number> {
+  const stdout = await runGit(repoDir, ["rev-list", "--count", `${fromRef}..${toRef}`]);
+  const parsed = Number.parseInt(stdout.trim(), 10);
+  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 /**

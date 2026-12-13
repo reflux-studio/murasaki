@@ -98,6 +98,7 @@ export class AuditService {
     const mainProject = await this.projectService.requireProjectEntry(projectId);
     const resolved = await this.draftService.resolveTargetDir(projectId, options.draftId);
     const targetDir = resolved.dir;
+    const resolvedDraftId = resolved.draft?.id ?? null;
 
     const manifest = await this.projectService.readManifest(targetDir);
     const resolvedDs = await resolveWorkspaceDesignSystem({
@@ -193,7 +194,7 @@ export class AuditService {
 
     return {
       projectId,
-      draftId: resolved.draft?.id ?? null,
+      draftId: resolvedDraftId,
       targetDir,
       designSystemId: primaryRef?.id ?? "local",
       designSystemVersion: primaryRef?.version ?? "0.0.0",

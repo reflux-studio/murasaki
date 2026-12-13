@@ -331,14 +331,8 @@ describe("Seam 1: Project Sandbox, DesignSystem pinning, upgrade diff & Draft wo
 
     const homeInD1 = path.join(d1Path, "src", "pages", "HomePage.tsx");
     const homeInD3 = path.join(d3Path, "src", "pages", "HomePage.tsx");
-    await writeFile(
-      homeInD1,
-      (await readFile(homeInD1, "utf8")).replace("mockData.pageTitle", '"V11 Title"'),
-    );
-    await writeFile(
-      homeInD3,
-      (await readFile(homeInD3, "utf8")).replace("mockData.pageTitle", '"Conflict Title"'),
-    );
+    await writeFile(homeInD1, (await readFile(homeInD1, "utf8")).replace("Home", "V11 Title"));
+    await writeFile(homeInD3, (await readFile(homeInD3, "utf8")).replace("Home", "Conflict Title"));
 
     // Switch active draft to req-11 and discard req-12 cleanly
     expect(

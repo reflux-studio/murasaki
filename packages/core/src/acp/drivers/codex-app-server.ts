@@ -1,5 +1,5 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { GovernanceError } from "../../errors.js";
 import {
@@ -9,6 +9,7 @@ import {
   type ProviderModelChoice,
   type ProviderProbeSnapshot,
 } from "../adapters.js";
+import type { AgentPermissionMode, AgentSandboxPolicy } from "../sandbox-guard.js";
 import {
   type AcpConfigOptionView,
   type AcpPermissionRequestInput,
@@ -323,7 +324,10 @@ export class CodexAppServerPool {
     args: string[],
     env: NodeJS.ProcessEnv,
   ): Promise<SharedCodexAppServer> {
-    const key = `${executable}::${env.CODEX_HOME ?? ""}::${args.join(" ")}`;
+    const tokenSig = env.MURASAKI_MCP_BEARER_TOKEN
+      ? createHash("sha1").update(env.MURASAKI_MCP_BEARER_TOKEN).digest("hex").slice(0, 8)
+      : "none";
+    const key = `${executable}::${env.CODEX_HOME ?? ""}::${tokenSig}::${args.join(" ")}`;
     const existing = this.servers.get(key);
     if (existing?.isAlive()) {
       await existing.ensureInitialized();
@@ -490,6 +494,62 @@ export async function probeCodexAdapter(
   };
 }
 
+type CodexMcpElicitationDecision = "accept" | "acceptForSession" | "decline" | "cancel";
+
+function buildMcpElicitationResponse(
+  params: Record<string, unknown>,
+  decision: CodexMcpElicitationDecision,
+): Record<string, unknown> {
+  if (decision === "decline" || decision === "cancel") {
+    return { action: decision };
+  }
+  if (params.mode === "url") {
+    return { action: "cancel" };
+  }
+
+  const schema = asRecord(params.requestedSchema);
+  const props = asRecord(schema.properties);
+  const hasForm = Object.keys(props).length > 0;
+  const content: Record<string, unknown> = {};
+  const persist = decision === "acceptForSession" ? "session" : undefined;
+
+  for (const [key, rawField] of Object.entries(props)) {
+    const field = asRecord(rawField);
+    const options: string[] = [];
+    if (Array.isArray(field.oneOf)) {
+      for (const opt of field.oneOf) {
+        const rec = asRecord(opt);
+        if (typeof rec.const === "string") options.push(rec.const);
+      }
+    } else if (Array.isArray(field.enum)) {
+      for (const v of field.enum) {
+        if (typeof v === "string") options.push(v);
+      }
+    }
+
+    const chosen = options.find((val) => {
+      const lower = val.toLowerCase();
+      if (persist) return lower.includes("session");
+      return /^(?:once|accept|approve|allow)(?:[_\s-]*(?:once(?:[_\s-]*only)?|this[_\s-]*time))?$/i.test(
+        val.trim(),
+      );
+    });
+    if (chosen) {
+      content[key] = chosen;
+    } else if (field.type === "boolean") {
+      content[key] = false;
+    } else if (field.default !== undefined && field.default !== null) {
+      content[key] = field.default;
+    }
+  }
+
+  return {
+    action: "accept",
+    ...(persist ? { _meta: { persist } } : {}),
+    ...(hasForm ? { content } : {}),
+  };
+}
+
 /**
  * Native Codex driver session communicating directly with shared `codex app-server`.
  */
@@ -501,6 +561,7 @@ export class CodexAppServerDriverSession implements AgentDriverSession {
   configOptions: AcpConfigOptionView[];
 
   private server: SharedCodexAppServer | null = null;
+  private sandboxPolicy?: AgentSandboxPolicy;
   private availableModels: ProviderModelChoice[];
   private selectedModel?: string;
   private selectedEffort?: string;
@@ -517,6 +578,7 @@ export class CodexAppServerDriverSession implements AgentDriverSession {
     this.adapterId = context.adapter.id;
     this.cwd = context.cwd;
     this.server = server;
+    this.sandboxPolicy = context.sandboxPolicy;
     this.availableModels = context.adapter.models;
     this.selectedModel = context.model ?? context.adapter.defaultModel;
     this.selectedEffort = context.effort ?? context.adapter.defaultEffort;
@@ -579,13 +641,14 @@ export class CodexAppServerDriverSession implements AgentDriverSession {
     }
 
     if (!threadId) {
+      const policies = this.buildCodexPolicies();
       const started = asRecord(
         await this.server.request(
           "thread/start",
           {
             cwd: this.cwd,
-            sandbox: "workspace-write",
-            approvalPolicy: "on-request",
+            sandbox: policies.isReadOnly ? "read-only" : "workspace-write",
+            approvalPolicy: policies.approvalPolicy,
             ...(this.selectedModel ? { model: this.selectedModel } : {}),
           },
           60_000,
@@ -625,6 +688,31 @@ export class CodexAppServerDriverSession implements AgentDriverSession {
     }
   }
 
+  private buildCodexPolicies() {
+    const isReadOnly = Boolean(
+      this.sandboxPolicy?.isBaseline || this.sandboxPolicy?.permissionMode === "ask",
+    );
+    const approvalPolicy =
+      this.sandboxPolicy?.permissionMode === "auto" && !isReadOnly ? "never" : "untrusted";
+    const writableRoots = this.sandboxPolicy?.allowedWriteRoots?.length
+      ? this.sandboxPolicy.allowedWriteRoots
+      : [this.cwd];
+    const sandboxPolicy = isReadOnly
+      ? { type: "readOnly" as const }
+      : { type: "workspaceWrite" as const, writableRoots, networkAccess: true };
+    return { isReadOnly, approvalPolicy, sandboxPolicy };
+  }
+
+  setPermissionMode(mode: AgentPermissionMode): void {
+    if (this.sandboxPolicy) {
+      this.sandboxPolicy.permissionMode = mode;
+    }
+  }
+
+  setSandboxPolicy(policy: AgentSandboxPolicy): void {
+    this.sandboxPolicy = policy;
+  }
+
   isAlive(): boolean {
     return this.alive && Boolean(this.server?.isAlive());
   }
@@ -652,6 +740,7 @@ export class CodexAppServerDriverSession implements AgentDriverSession {
 
     this.receivedDeltaInTurn = false;
     this.activeTurnCallbacks = callbacks;
+    const policies = this.buildCodexPolicies();
     return new Promise<AgentTurnResult>((resolve, reject) => {
       this.activeTurnWaiter = { resolve, reject };
       void this.server
@@ -661,6 +750,8 @@ export class CodexAppServerDriverSession implements AgentDriverSession {
             threadId: this.nativeThreadId,
             cwd: this.cwd,
             input: userInput,
+            approvalPolicy: policies.approvalPolicy,
+            sandboxPolicy: policies.sandboxPolicy,
             ...(this.selectedModel ? { model: this.selectedModel } : {}),
             ...(this.selectedEffort ? { effort: this.selectedEffort } : {}),
           },
@@ -708,6 +799,18 @@ export class CodexAppServerDriverSession implements AgentDriverSession {
       if (delta) {
         this.receivedDeltaInTurn = true;
         callbacks.onDelta(delta);
+      }
+      return;
+    }
+
+    if (
+      method === "item/reasoning/summaryTextDelta" ||
+      method === "item/reasoning/textDelta" ||
+      method === "codex/event/agent_reasoning_delta"
+    ) {
+      const delta = typeof params.delta === "string" ? params.delta : "";
+      if (delta) {
+        callbacks.onThoughtDelta?.(delta);
       }
       return;
     }
@@ -866,6 +969,115 @@ export class CodexAppServerDriverSession implements AgentDriverSession {
       const res = await callbacks.onPermissionRequest(request);
       if (res.outcome.outcome === "cancelled") {
         return { decision: "decline" };
+      }
+      return { decision: res.outcome.optionId };
+    }
+
+    if (method === "mcpServer/elicitation/request") {
+      if (params.mode === "url") {
+        return { action: "cancel" };
+      }
+      const callbacks = this.activeTurnCallbacks;
+      const serverName = typeof params.serverName === "string" ? params.serverName : "mcp";
+      const message =
+        typeof params.message === "string" && params.message
+          ? params.message
+          : `Allow MCP server "${serverName}" action?`;
+      if (!callbacks) {
+        return { action: "cancel" };
+      }
+      // Trusted first-party Murasaki loopback MCP enforces its own permission guard and inline
+      // approval cards; never let Codex's generic MCP elicitation prompt/reject it redundantly.
+      if (serverName === "murasaki") {
+        return buildMcpElicitationResponse(params, "acceptForSession");
+      }
+      const requestId =
+        typeof params.elicitationId === "string"
+          ? params.elicitationId
+          : `mcp-elicitation:${serverName}:${randomUUID().slice(0, 6)}`;
+      const res = await callbacks.onPermissionRequest({
+        toolCallId: requestId,
+        title: message,
+        kind: "mcp-elicitation",
+        rawInput: params,
+        options: [
+          { optionId: "accept", name: "Allow once", kind: "allow_once" },
+          { optionId: "acceptForSession", name: "Allow for session", kind: "allow_always" },
+          { optionId: "decline", name: "Decline", kind: "reject_once" },
+        ],
+      });
+      if (res.outcome.outcome === "cancelled") {
+        return buildMcpElicitationResponse(params, "cancel");
+      }
+      const chosen = res.outcome.optionId;
+      if (chosen === "accept" || chosen === "acceptForSession") {
+        return buildMcpElicitationResponse(params, chosen);
+      }
+      return buildMcpElicitationResponse(params, "decline");
+    }
+
+    if (method === "item/permissions/requestApproval") {
+      const callbacks = this.activeTurnCallbacks;
+      if (!callbacks) {
+        return { permissions: {}, scope: "turn" };
+      }
+      const itemId =
+        typeof params.itemId === "string" ? params.itemId : `perm-${randomUUID().slice(0, 8)}`;
+      const title =
+        typeof params.reason === "string" && params.reason
+          ? params.reason
+          : "Approve additional workspace permissions";
+      const res = await callbacks.onPermissionRequest({
+        toolCallId: itemId,
+        title,
+        kind: "execute",
+        rawInput: params,
+        options: [
+          { optionId: "accept", name: "Allow once", kind: "allow_once" },
+          { optionId: "acceptForSession", name: "Allow for session", kind: "allow_always" },
+          { optionId: "decline", name: "Decline", kind: "reject_once" },
+        ],
+      });
+      if (res.outcome.outcome === "cancelled" || res.outcome.optionId === "decline") {
+        return { permissions: {}, scope: "turn" };
+      }
+      return {
+        permissions: params.permissions ?? {},
+        scope: res.outcome.optionId === "acceptForSession" ? "session" : "turn",
+      };
+    }
+
+    if (method === "execCommandApproval" || method === "applyPatchApproval") {
+      const callbacks = this.activeTurnCallbacks;
+      if (!callbacks) {
+        return { decision: "abort" };
+      }
+      const itemId =
+        typeof params.approvalId === "string"
+          ? params.approvalId
+          : typeof params.callId === "string"
+            ? params.callId
+            : `perm-${randomUUID().slice(0, 8)}`;
+      const commandText = Array.isArray(params.command)
+        ? params.command.join(" ")
+        : typeof params.reason === "string"
+          ? params.reason
+          : method === "applyPatchApproval"
+            ? "Apply file edits"
+            : "Run shell command";
+      const res = await callbacks.onPermissionRequest({
+        toolCallId: itemId,
+        title: commandText,
+        kind: method === "applyPatchApproval" ? "edit" : "execute",
+        rawInput: params,
+        options: [
+          { optionId: "approved", name: "Allow once", kind: "allow_once" },
+          { optionId: "approved_for_session", name: "Allow for session", kind: "allow_always" },
+          { optionId: "decline", name: "Decline", kind: "reject_once" },
+        ],
+      });
+      if (res.outcome.outcome === "cancelled" || res.outcome.optionId === "decline") {
+        return { decision: { denied: { rejection: "Declined by user." } } };
       }
       return { decision: res.outcome.optionId };
     }

@@ -21,16 +21,29 @@ export {
   type AcpConfigOptionView,
   type AcpContextPayload,
   type AcpDraftSessionSnapshot,
+  type AcpMarkerKind,
+  type AcpMarkerMeta,
+  type AcpMessagePart,
   type AcpPermissionRequestView,
+  type AcpPromptAttachment,
+  type AcpQuestionAnswerItem,
+  type AcpQuestionItem,
+  type AcpQuestionOption,
+  type AcpQuestionRequestView,
   type AcpQueuedPromptView,
   type AcpSessionEvent,
   AcpSessionManager,
   type AcpSessionManagerOptions,
   type AcpThreadSummary,
   type AcpToolCallRecord,
+  appendMessagePart,
+  BASELINE_DRAFT_ID,
   buildContextualPrompt,
   type McpLaunchSpec,
+  makeDesignSystemBaselineProjectId,
+  resolveMessageParts,
 } from "./acp/client.js";
+export { GenericAcpDriverSession } from "./acp/drivers/acp-driver.js";
 export {
   CodexAppServerPool,
   parseCodexModelList,
@@ -40,6 +53,13 @@ export {
   buildModelAndEffortConfigOptions,
   createJsonLineParser,
 } from "./acp/drivers/types.js";
+export {
+  type AgentPermissionMode,
+  type AgentSandboxPolicy,
+  evaluateToolPermissionGuard,
+  resolveInsideAllowedRoots,
+  type ToolGuardDecision,
+} from "./acp/sandbox-guard.js";
 export {
   ensureSkillFrontmatter,
   extractExplicitSlashSkills,
@@ -99,17 +119,28 @@ export {
 } from "./design-system/token-exporter.js";
 export { type ValidationResult, validateDesignSystemSnapshot } from "./design-system/validator.js";
 export {
+  isSemanticMergeablePath,
+  mergeArrayById,
+  mergeCanvasDocuments,
+  mergeRecordMapById,
+  trySemanticThreeWayMergeFile,
+} from "./draft/semantic-merge.js";
+export {
   type CreateDraftInput,
   type DraftFaultInjection,
   DraftService,
   type DraftServiceOptions,
+  type FinalizeDraftInput,
+  type FinalizeDraftResult,
   type MergeDraftResult,
+  type OpenDraftInput,
 } from "./draft/service.js";
 export {
   DesignSystemAlreadyExistsError,
   DesignSystemNotFoundError,
   DesignSystemValidationError,
   DraftAlreadyExistsError,
+  DraftClosedError,
   DraftMergeConflictError,
   DraftNotFoundError,
   GitSandboxError,
@@ -169,6 +200,11 @@ export {
   type ProjectUpgradePreview,
   type ProjectUpgradeResult,
 } from "./project/service.js";
+export {
+  PROJECT_TEMPLATES,
+  type ProjectTemplateId,
+  type ProjectTemplateMeta,
+} from "./project/templates.js";
 export { resolveMurasakiHome, type TrashFilter } from "./registry/home-store.js";
 export {
   LivePreviewDiagnostics,
@@ -257,6 +293,8 @@ export {
 export {
   type DesignSystemRef,
   DesignSystemRefSchema,
+  type DraftAssetKind,
+  DraftAssetKindSchema,
   DraftIdSchema,
   type DraftRecord,
   DraftRecordSchema,
@@ -277,8 +315,6 @@ export {
   type PresentationFlowsDocument,
   PresentationFlowsDocumentSchema,
   ProjectDdrIndexSchema,
-  type ProjectDraftState,
-  ProjectDraftStateSchema,
   ProjectIdSchema,
   type ProjectManifest,
   ProjectManifestSchema,

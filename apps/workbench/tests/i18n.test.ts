@@ -37,13 +37,13 @@ describe("Workbench i18n dictionaries & interpolation", () => {
         dsId: "acme",
         dsVersion: "0.1.0",
       }),
-    ).toBe("已创建 Pure-UI 项目“crm”，绑定至 acme@0.1.0。");
+    ).toBe("已创建项目“crm”，绑定至 acme@0.1.0。");
     expect(
       translate("en", "store.projectCreated", {
         id: "crm",
         dsId: "acme",
         dsVersion: "0.1.0",
       }),
-    ).toBe("Created pure-UI Project “crm” pinned to acme@0.1.0.");
+    ).toBe("Created Project “crm” bound to acme@0.1.0.");
   });
 });

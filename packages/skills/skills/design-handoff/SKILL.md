@@ -10,7 +10,7 @@ Use this skill inside a `Production Repo` when implementing an exported Murasaki
 
 ## Core Rules
 
-- **Completely standalone (no running Workbench required)**: Read the exported handoff bundle (`HANDOFF.json`, exported `src/pages/*.tsx`, `src/mocks/*.mock.json`, `design-system/`, compiled token files, and `DDR` summaries) directly using your native file tools (`Read`, `Glob`, `Grep`). Do not assume a Murasaki desktop app or MCP server is running.
+- **Completely standalone (or MCP-aware)**: Read the exported handoff bundle (`HANDOFF.json`, exported `src/pages/*.tsx`, `src/mocks/*.mock.json`, `design-system/`, compiled token files, and guideline summaries) directly using your native file tools (`Read`, `Glob`, `Grep`), or query `murasaki_inspect` (`kind: "project"` / `"design-system"`) if Murasaki MCP is connected.
 - **Respect pure-UI vs production separation**: Exported Murasaki pages contain pure UI and mock JSON fixtures. Keep all real API calls, auth guards, routing, and business stores inside the `Production Repo`.
 - **Honor `Product Component` contracts & `Accepted` `DDR`s**: Do not guess component replacements from raw CSS/HTML. Follow each `Product Component`'s exported contract, legal `variants`, and W3C DTCG / platform token definitions.
 

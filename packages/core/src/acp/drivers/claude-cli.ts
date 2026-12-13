@@ -1,6 +1,6 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -12,6 +12,7 @@ import {
   detectCredentialOrEnvAuth,
   type ProviderProbeSnapshot,
 } from "../adapters.js";
+import type { AgentSandboxPolicy } from "../sandbox-guard.js";
 import {
   type AcpConfigOptionView,
   type AgentDriverContext,
@@ -70,6 +71,7 @@ export class ClaudeCliDriverSession implements AgentDriverSession {
   private readonly executable: string;
   private readonly baseArgs: string[];
   private readonly env: NodeJS.ProcessEnv;
+  private sandboxPolicy?: AgentSandboxPolicy;
   private readonly mcpConfigPath?: string;
   private selectedModel?: string;
   private selectedEffort?: string;
@@ -83,6 +85,7 @@ export class ClaudeCliDriverSession implements AgentDriverSession {
     this.executable = context.adapter.resolvedCommand ?? context.adapter.command;
     this.baseArgs = context.adapter.resolvedArgs ?? [];
     this.env = context.env;
+    this.sandboxPolicy = context.sandboxPolicy;
     if (context.mcpServer) {
       const cfgPath = path.join(
         os.tmpdir(),
@@ -130,6 +133,10 @@ export class ClaudeCliDriverSession implements AgentDriverSession {
     return this.alive;
   }
 
+  setSandboxPolicy(policy: AgentSandboxPolicy): void {
+    this.sandboxPolicy = policy;
+  }
+
   async sendTurn(input: AgentTurnInput, callbacks: AgentTurnCallbacks): Promise<AgentTurnResult> {
     if (!this.alive) {
       throw new GovernanceError("ACP_SESSION_NOT_FOUND", "Claude CLI session has been disposed.");
@@ -157,6 +164,16 @@ export class ClaudeCliDriverSession implements AgentDriverSession {
     }
     if (this.mcpConfigPath) {
       args.push("--mcp-config", this.mcpConfigPath);
+    }
+    if (this.sandboxPolicy?.isBaseline || this.sandboxPolicy?.permissionMode === "ask") {
+      args.push("--permission-mode", "plan");
+      args.push("--disallowedTools", "Edit,Write,MultiEdit,NotebookEdit,Bash");
+    }
+    const extraReadDirs = (this.sandboxPolicy?.allowedReadRoots ?? []).filter(
+      (dir) => dir && dir !== this.cwd && existsSync(dir),
+    );
+    for (const dir of extraReadDirs) {
+      args.push("--add-dir", dir);
     }
 
     this.cancelledCurrentTurn = false;
@@ -194,6 +211,12 @@ export class ClaudeCliDriverSession implements AgentDriverSession {
             if (delta?.type === "text_delta" && typeof delta.text === "string" && delta.text) {
               sawStreamingDelta = true;
               callbacks.onDelta(delta.text);
+            } else if (
+              delta?.type === "thinking_delta" &&
+              typeof delta.thinking === "string" &&
+              delta.thinking
+            ) {
+              callbacks.onThoughtDelta?.(delta.thinking);
             }
           }
           return;
@@ -205,7 +228,14 @@ export class ClaudeCliDriverSession implements AgentDriverSession {
           for (const block of content) {
             if (!block || typeof block !== "object") continue;
             const b = block as Record<string, unknown>;
-            if (b.type === "text" && typeof b.text === "string" && !sawStreamingDelta) {
+            if (
+              b.type === "thinking" &&
+              typeof b.thinking === "string" &&
+              b.thinking &&
+              !sawStreamingDelta
+            ) {
+              callbacks.onThoughtDelta?.(b.thinking);
+            } else if (b.type === "text" && typeof b.text === "string" && !sawStreamingDelta) {
               callbacks.onDelta(b.text);
             } else if (b.type === "tool_use") {
               callbacks.onToolCall({

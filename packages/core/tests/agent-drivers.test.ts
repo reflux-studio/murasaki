@@ -7,6 +7,7 @@ import {
   type AcpSessionEvent,
   AcpSessionManager,
   AgentAdapterRegistry,
+  buildContextualPrompt,
   DesignSystemService,
   DraftService,
   ProjectService,
@@ -323,7 +324,7 @@ describe("Native 4-driver Agent Core, Probe Cache, Pooling & Cross-Harness Hando
     expect(fakeAcpAdapter?.authStatus).toBe("ready");
     expect(fakeAcpAdapter?.models.map((m) => m.value)).toEqual(["fake-sol", "fake-astra"]);
 
-    // 2. Lazy connect + shared Codex process pool across Draft 1 and Draft 2
+    // 2. Lazy connect + shared Codex process pool across two parallel threads
     expect(mgr1.getSessionSnapshot("drv-app", "draft-1")).toBeNull();
     const res1 = await mgr1.sendPrompt("First turn on Codex", {
       projectId: "drv-app",
@@ -334,16 +335,27 @@ describe("Native 4-driver Agent Core, Probe Cache, Pooling & Cross-Harness Hando
     });
     expect(res1.message?.text).toContain("model=gpt-6-astra");
     expect(res1.message?.text).toContain("effort=ultra");
+    const thread1Id = mgr1.getSessionSnapshot("drv-app")?.threadId;
+    if (!thread1Id) throw new Error("Expected thread1Id");
 
+    await mgr1.createThread({
+      projectId: "drv-app",
+      draftId: "draft-2",
+      adapterId: "codex",
+    });
     const res2 = await mgr1.sendPrompt("Parallel draft on same Codex pool", {
       projectId: "drv-app",
       draftId: "draft-2",
       adapterId: "codex",
     });
     expect(res2.stopReason).toBe("end_turn");
+    const thread2Id = mgr1.getSessionSnapshot("drv-app")?.threadId;
+    if (!thread2Id) throw new Error("Expected thread2Id");
 
     const spawnedPids = (await readFile(pidLogPath, "utf8")).trim().split(/\r?\n/).filter(Boolean);
     expect(new Set(spawnedPids).size).toBe(1);
+
+    await mgr1.switchThread({ projectId: "drv-app", threadId: thread1Id });
 
     // 3. Codex interactive approval & turn interruption
     const approvalPromise = mgr1.sendPrompt("TRIGGER_APPROVAL run audit", {
@@ -354,7 +366,7 @@ describe("Native 4-driver Agent Core, Probe Cache, Pooling & Cross-Harness Hando
     const permEv = await new Promise<Extract<AcpSessionEvent, { type: "permission_requested" }>>(
       (resolve) => {
         const unsub = mgr1.onEvent((ev) => {
-          if (ev.type === "permission_requested" && ev.draftKey === "drv-app::draft-1") {
+          if (ev.type === "permission_requested" && ev.draftKey === "drv-app") {
             unsub();
             resolve(ev);
           }
@@ -400,7 +412,7 @@ describe("Native 4-driver Agent Core, Probe Cache, Pooling & Cross-Harness Hando
       adapterId: "codex",
     });
     expect(codexBackRes.message?.text).toContain("thread=codex-thread-1");
-    const handoffFile = path.join(homeDir, "state", "handoffs", "drv-app__draft-1.md");
+    const handoffFile = path.join(homeDir, "state", "handoffs", "drv-app.md");
     expect(existsSync(handoffFile)).toBe(true);
 
     await mgr1.disposeAll();
@@ -431,6 +443,7 @@ describe("Native 4-driver Agent Core, Probe Cache, Pooling & Cross-Harness Hando
     ).toBe(true);
 
     // 6. Verify Pi RPC handles U+2028 cleanly & Claude CLI writes prompt via stdin + --resume
+    await mgr2.switchThread({ projectId: "drv-app", threadId: thread2Id });
     const piRes = await mgr2.sendPrompt("Test Pi prompt", {
       projectId: "drv-app",
       draftId: "draft-2",
@@ -461,6 +474,7 @@ describe("Native 4-driver Agent Core, Probe Cache, Pooling & Cross-Harness Hando
     expect(claudeInvocations[1]).toContain("claude-sess-42");
 
     // 7. Verify failed Codex turn persists inline error message & rollbackToMessage resets cleanly
+    await mgr2.switchThread({ projectId: "drv-app", threadId: thread1Id });
     await expect(
       mgr2.sendPrompt("FAIL_TURN on codex", {
         projectId: "drv-app",
@@ -492,15 +506,17 @@ describe("Native 4-driver Agent Core, Probe Cache, Pooling & Cross-Harness Hando
     expect(rolledBack.restoredText).toBe("FAIL_TURN on codex");
     expect(rolledBack.snapshot?.messages.some((m) => m.text.includes("FAIL_TURN"))).toBe(false);
     expect(rolledBack.snapshot?.messages.some((m) => m.stopReason === "error")).toBe(false);
-    expect(mgr2.stateDb?.listProviderThreads("drv-app::draft-1")).toHaveLength(0);
+    expect(mgr2.stateDb?.listProviderThreads(thread1Id)).toHaveLength(0);
 
     // 8. Verify lazy thread creation & same-harness replay never emits false "Switched to" system divider
-    const emptyThreadsBefore = await mgr2.listThreads("drv-app", "draft-3");
+    await projectService.init({ id: "drv-app-2", name: "Drivers App 2", designSystemId: "drv-ds" });
+    await draftService.create("drv-app-2", { id: "draft-3", title: "Draft 3" });
+    const emptyThreadsBefore = await mgr2.listThreads("drv-app-2", "draft-3");
     expect(emptyThreadsBefore).toHaveLength(0);
-    const persistedBeforeFirst = await mgr2.loadPersistedSession("drv-app", "draft-3");
+    const persistedBeforeFirst = await mgr2.loadPersistedSession("drv-app-2", "draft-3");
     expect(persistedBeforeFirst).toBeNull();
     const afterBlankPlus = await mgr2.createThread({
-      projectId: "drv-app",
+      projectId: "drv-app-2",
       draftId: "draft-3",
       adapterId: "fake-acp",
     });
@@ -508,11 +524,11 @@ describe("Native 4-driver Agent Core, Probe Cache, Pooling & Cross-Harness Hando
     expect(afterBlankPlus.threads).toHaveLength(0);
 
     await mgr2.sendPrompt("First message creates thread lazily", {
-      projectId: "drv-app",
+      projectId: "drv-app-2",
       draftId: "draft-3",
       adapterId: "fake-acp",
     });
-    const threadsAfterFirst = await mgr2.listThreads("drv-app", "draft-3");
+    const threadsAfterFirst = await mgr2.listThreads("drv-app-2", "draft-3");
     expect(threadsAfterFirst).toHaveLength(1);
     expect(threadsAfterFirst[0]?.title).toContain("First message creates thread lazily");
     const firstThreadId = threadsAfterFirst[0]?.id;
@@ -521,21 +537,68 @@ describe("Native 4-driver Agent Core, Probe Cache, Pooling & Cross-Harness Hando
     }
 
     // Enter New Conversation composer without discarding history, then switch back to firstThreadId
-    const newChatRes = await mgr2.createThread({ projectId: "drv-app", draftId: "draft-3" });
+    const newChatRes = await mgr2.createThread({ projectId: "drv-app-2", draftId: "draft-3" });
     expect(newChatRes.snapshot).toBeNull();
     expect(newChatRes.threads).toHaveLength(1);
-    await mgr2.switchThread({ projectId: "drv-app", draftId: "draft-3", threadId: firstThreadId });
+    await mgr2.switchThread({
+      projectId: "drv-app-2",
+      draftId: "draft-3",
+      threadId: firstThreadId,
+    });
 
-    // Send another prompt on the SAME harness (fake-acp): must NOT emit handoffNotice divider!
+    // Send another prompt on the SAME live harness (fake-acp): reuses live process with NO handoffNotice divider
     const followUpSameHarness = await mgr2.sendPrompt("Follow up on same fake-acp harness", {
-      projectId: "drv-app",
+      projectId: "drv-app-2",
       draftId: "draft-3",
       adapterId: "fake-acp",
     });
-    expect(followUpSameHarness.message?.text).toContain("Prior Conversation Context Replay");
-    const reloadedSameHarness = await mgr2.loadPersistedSession("drv-app", "draft-3");
+    expect(followUpSameHarness.message?.text).toContain("Follow up on same fake-acp harness");
+    const reloadedSameHarness = await mgr2.loadPersistedSession("drv-app-2", "draft-3");
     expect(
       reloadedSameHarness?.messages.some((m) => m.role === "system" && Boolean(m.handoffNotice)),
     ).toBe(false);
+
+    // After process restart (new manager), same-harness replay restores context without emitting a false "Switched to" divider
+    await mgr2.disposeAll();
+    const mgr3 = new AcpSessionManager({
+      homeDir,
+      draftService,
+      projectService,
+      adapterRegistry: registry2,
+    });
+    managersToCleanup.push(mgr3);
+    const replayAfterRestart = await mgr3.sendPrompt("Follow up after cold restart", {
+      projectId: "drv-app-2",
+      draftId: "draft-3",
+      adapterId: "fake-acp",
+    });
+    expect(replayAfterRestart.message?.text).toContain("Prior Conversation Context Replay");
+    const reloadedAfterRestart = await mgr3.loadPersistedSession("drv-app-2", "draft-3");
+    expect(
+      reloadedAfterRestart?.messages.some((m) => m.role === "system" && Boolean(m.handoffNotice)),
+    ).toBe(false);
+  });
+
+  it("includes attachments (resource_link) and read-only referenceDirs in contextual prompt", () => {
+    const built = buildContextualPrompt("Extract tokens from my existing codebase", {
+      projectId: "demo-app",
+      draftId: "draft-1",
+      referenceDirs: ["/Users/demo/existing-repo"],
+      attachments: [
+        {
+          id: "att-1",
+          name: "mockup.png",
+          kind: "image",
+          mimeType: "image/png",
+          path: "/tmp/mockup.png",
+        },
+      ],
+    });
+    expect(built.text).toContain("Attached Local Reference Directories (READ-ONLY");
+    expect(built.text).toContain("/Users/demo/existing-repo");
+    expect(built.text).toContain('[Attached image "mockup.png" is saved at: /tmp/mockup.png]');
+    expect(built.blocks.some((b) => b.type === "resource_link" && b.name === "mockup.png")).toBe(
+      true,
+    );
   });
 });

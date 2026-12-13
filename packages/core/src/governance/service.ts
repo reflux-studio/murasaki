@@ -236,6 +236,14 @@ export class GovernanceService {
       new DraftService({ homeDir: options.homeDir, projectService: this.projectService });
   }
 
+  private async resolveTargetDir(
+    projectId: string,
+    draftId?: string,
+  ): Promise<{ dir: string; id: string | null }> {
+    const resolved = await this.draftService.resolveTargetDir(projectId, draftId);
+    return { dir: resolved.dir, id: resolved.draft?.id ?? null };
+  }
+
   private async readProposals(targetDir: string): Promise<GovernanceProposal[]> {
     const filePath = path.join(targetDir, ".murasaki", "proposals.json");
     if (!existsSync(filePath)) {
@@ -253,7 +261,7 @@ export class GovernanceService {
     const scope = GovernanceProposalScopeSchema.parse(input.scope);
     validateProposalPayload(kind, scope, input.title, input.supersedesId, input.payload);
 
-    const resolved = await this.draftService.resolveTargetDir(projectId, input.draftId);
+    const resolved = await this.resolveTargetDir(projectId, input.draftId);
     const proposals = await this.readProposals(resolved.dir);
     const proposalId = input.id?.trim() || `prop-${randomUUID().slice(0, 8)}`;
 
@@ -269,7 +277,7 @@ export class GovernanceService {
       scope,
       status: "Proposed",
       title: input.title,
-      draftId: resolved.draft?.id ?? null,
+      draftId: resolved.id,
       createdAt: new Date().toISOString(),
       ...(input.supersedesId ? { supersedesId: input.supersedesId } : {}),
       payload: input.payload,
@@ -283,7 +291,7 @@ export class GovernanceService {
     projectId: string,
     options: { draftId?: string; status?: GovernanceProposal["status"] } = {},
   ): Promise<GovernanceProposal[]> {
-    const resolved = await this.draftService.resolveTargetDir(projectId, options.draftId);
+    const resolved = await this.resolveTargetDir(projectId, options.draftId);
     const proposals = await this.readProposals(resolved.dir);
     return options.status ? proposals.filter((p) => p.status === options.status) : proposals;
   }
@@ -292,7 +300,7 @@ export class GovernanceService {
     projectId: string,
     input: PromoteGovernanceInput,
   ): Promise<PromoteGovernanceResult> {
-    const resolved = await this.draftService.resolveTargetDir(projectId, input.draftId);
+    const resolved = await this.resolveTargetDir(projectId, input.draftId);
     const proposals = await this.readProposals(resolved.dir);
     const propIdx = proposals.findIndex((p) => p.id === input.proposalId);
     if (propIdx === -1) {
@@ -338,7 +346,7 @@ export class GovernanceService {
       nextProposals[propIdx] = acceptedProposal;
       await this.writeProposals(resolved.dir, nextProposals);
 
-      if (!resolved.draft) {
+      if (!resolved.id) {
         await commitAll(resolved.dir, `governance: promote project DDR ${newDdr.id}`);
       }
 
@@ -479,7 +487,7 @@ export class GovernanceService {
   }
 
   async recordException(projectId: string, input: RecordExceptionInput): Promise<ExceptionRecord> {
-    const resolved = await this.draftService.resolveTargetDir(projectId, input.draftId);
+    const resolved = await this.resolveTargetDir(projectId, input.draftId);
     const ledgerPath = path.join(resolved.dir, ".murasaki", "exceptions.json");
     const ledger = existsSync(ledgerPath)
       ? ExceptionLedgerSchema.parse(await readJsonFile(ledgerPath))
@@ -506,7 +514,7 @@ export class GovernanceService {
     projectId: string,
     options: { draftId?: string; recurrenceThreshold?: number } = {},
   ): Promise<ListExceptionsResult> {
-    const resolved = await this.draftService.resolveTargetDir(projectId, options.draftId);
+    const resolved = await this.resolveTargetDir(projectId, options.draftId);
     const ledgerPath = path.join(resolved.dir, ".murasaki", "exceptions.json");
     const exceptions = existsSync(ledgerPath)
       ? ExceptionLedgerSchema.parse(await readJsonFile(ledgerPath)).exceptions

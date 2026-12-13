@@ -160,8 +160,18 @@ export class DraftMergeConflictError extends MurasakiError {
   constructor(projectId: string, draftId: string, details?: unknown) {
     super(
       "DRAFT_MERGE_CONFLICT",
-      `Merging Draft "${draftId}" into Project "${projectId}" failed due to conflict or error; main line restored cleanly.`,
+      `Merging Draft "${draftId}" into "${projectId}" failed due to conflict or error; main line restored cleanly.`,
       details,
+    );
+  }
+}
+
+export class DraftClosedError extends MurasakiError {
+  constructor(assetId: string, draftId: string, status: string) {
+    super(
+      "DRAFT_CLOSED",
+      `Draft "${draftId}" in "${assetId}" is already ${status} and cannot be edited or finalized again. Open a new Draft instead.`,
+      { assetId, draftId, status },
     );
   }
 }

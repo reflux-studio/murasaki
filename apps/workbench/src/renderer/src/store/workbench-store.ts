@@ -3,13 +3,17 @@ import { applyLocalePreference, getInitialLocale, tCurrent } from "@/i18n/core";
 import type {
   AcpContextPayload,
   AcpDraftSessionSnapshot,
+  AcpMessagePart,
+  AcpQuestionAnswerItem,
   AcpSessionEvent,
   AcpThreadSummary,
   AgentAdapterSpec,
+  AgentPermissionMode,
   AgentProviderOverride,
   AuditReport,
   CanvasDocument,
   CaptureRouteResult,
+  ChatAttachmentDraft,
   CommentAnchor,
   CreateDraftInput,
   DesignComment,
@@ -17,8 +21,11 @@ import type {
   DesignSystemSummary,
   DiscoveredAgentAdapter,
   DiscoveredModule,
+  DraftAssetKind,
+  DraftLifecycleEvent,
   DraftRecord,
   ExceptionRecord,
+  FinalizeDraftResult,
   Foundation,
   InitDesignSystemInput,
   InitProjectInput,
@@ -26,11 +33,14 @@ import type {
   ListExceptionsResult,
   MurasakiSkillEntry,
   MurasakiSkillId,
+  OpenDraftInput,
   PresentationFlow,
   PreviewServerStatusItem,
   ProductComponent,
   ProjectInspection,
   ProjectSummary,
+  ProjectUpgradePreview,
+  ProjectUpgradeResult,
   PromoteGovernanceInput,
   RecordExceptionInput,
   ReleaseRecord,
@@ -47,9 +57,16 @@ import type {
 
 export type WorkbenchTab = "home" | "canvas" | "design-system" | "review";
 export type WorkspaceMode = "home" | "project" | "design-system";
+export type HomeSection = "overview" | "trash";
 export type CanvasViewport = "desktop" | "narrow" | "fit";
 export type CanvasTool = "hand" | "inspect" | "comment";
 export type RightDrawerMode = null | "comments" | "delta";
+
+export const BASELINE_DRAFT_ID = "__baseline__";
+
+export function makeDsBaselineProjectId(dsId: string): string {
+  return `ds:${dsId}`;
+}
 
 export interface SelectedCanvasElement extends SelectedElementAnchor {
   frameId?: string;
@@ -62,14 +79,15 @@ const DEFAULT_CLIENT_SETTINGS: WorkbenchSettings = {
   locale: initialLocale,
   theme: "system",
   defaultViewport: "desktop",
-  autoReleaseInitialDs: true,
   defaultExpandWorkSteps: false,
   sendShortcut: "enter",
+  defaultPermissionMode: "supervised",
   defaultAdapterId: "codex",
   defaultSkillIds: [
     "ds-extract",
     "ds-author",
     "design-page",
+    "design-deck",
     "design-audit",
     "design-promote",
     "design-handoff",
@@ -81,6 +99,7 @@ const DEFAULT_CLIENT_SETTINGS: WorkbenchSettings = {
 // Module-level deduplication maps to keep background auto-start & auto-connect idempotent
 const inFlightServerStarts = new Map<string, Promise<void>>();
 const inFlightAcpConnects = new Map<string, Promise<boolean>>();
+let projectServerSeq = 0;
 
 export function applyThemePreference(theme: ThemePreference): void {
   if (typeof document === "undefined") return;
@@ -92,7 +111,7 @@ export function applyThemePreference(theme: ThemePreference): void {
   document.documentElement.classList.toggle("dark", isDark);
 }
 
-interface WorkbenchState {
+export interface WorkbenchState {
   initialized: boolean;
   busy: boolean;
   serverBusy: boolean;
@@ -105,11 +124,11 @@ interface WorkbenchState {
   statusBanner: string | null;
   activeTab: WorkbenchTab;
   workspaceMode: WorkspaceMode;
+  homeSection: HomeSection;
   sidebarOpen: boolean;
   rightDrawer: RightDrawerMode;
   settingsOpen: boolean;
   settingsSection: "general" | "agents" | "skills" | "runtime";
-  commandPaletteOpen: boolean;
 
   designSystems: DesignSystemSummary[];
   trashedDesignSystems: DesignSystemSummary[];
@@ -127,6 +146,8 @@ interface WorkbenchState {
 
   drafts: DraftRecord[];
   activeDraftId: string | null;
+  assetVersions: ReleaseRecord[];
+  permissionMode: AgentPermissionMode;
 
   canvasDoc: CanvasDocument | null;
   canvasContextKey: string | null;
@@ -161,6 +182,8 @@ interface WorkbenchState {
   selectedEffortByAdapter: Record<string, string>;
   acpSessions: Record<string, AcpDraftSessionSnapshot>;
   acpThreads: Record<string, AcpThreadSummary[]>;
+  referenceDirsByAsset: Record<string, string[]>;
+  pendingAttachmentsByAsset: Record<string, ChatAttachmentDraft[]>;
   skills: MurasakiSkillEntry[];
   activeSkillIds: MurasakiSkillId[];
 
@@ -169,11 +192,11 @@ interface WorkbenchState {
 
   clearMessages: () => void;
   setActiveTab: (tab: WorkbenchTab) => void;
+  setHomeSection: (section: HomeSection) => void;
   setSidebarOpen: (open: boolean) => void;
   setRightDrawer: (mode: RightDrawerMode) => void;
   setSettingsOpen: (open: boolean, section?: "general" | "agents" | "skills" | "runtime") => void;
   setSettingsSection: (section: "general" | "agents" | "skills" | "runtime") => void;
-  setCommandPaletteOpen: (open: boolean) => void;
   setCanvasTool: (tool: CanvasTool) => void;
   setActiveCanvasPageId: (pageId: string | null) => void;
   setSelectedFrameId: (frameId: string | null) => void;
@@ -186,10 +209,17 @@ interface WorkbenchState {
   clearSelectedElements: () => void;
   setSelectedAdapterId: (adapterId: string) => void;
   switchAcpAdapter: (adapterId: string) => Promise<void>;
+  setPermissionMode: (mode: AgentPermissionMode) => Promise<void>;
   toggleSkill: (skillId: MurasakiSkillId) => void;
 
   openProjectWorkspace: (projectId: string, draftId?: string) => Promise<void>;
-  openDesignSystemWorkspace: (dsId: string) => Promise<void>;
+  openDesignSystemWorkspace: (dsId: string, draftId?: string) => Promise<void>;
+  createFromHomePrompt: (input: {
+    kind: "project" | "design-system";
+    prompt: string;
+    designSystems?: Array<{ id: string; version?: string }>;
+  }) => Promise<boolean>;
+  ensureProjectPreview: (projectId: string, force?: boolean) => Promise<void>;
   loadCanvas: () => Promise<void>;
 
   bootstrapAll: () => Promise<void>;
@@ -198,12 +228,11 @@ interface WorkbenchState {
   refreshProjectAndDrafts: (projectId?: string) => Promise<void>;
   refreshProjectResolvedDs: () => Promise<void>;
   refreshDraftScopedAssets: () => Promise<void>;
+  refreshActiveAcpSession: () => Promise<void>;
   refreshServers: () => Promise<void>;
 
-  initDesignSystem: (
-    input: InitDesignSystemInput,
-    options?: { autoReleaseInitial?: boolean },
-  ) => Promise<boolean>;
+  initDesignSystem: (input: InitDesignSystemInput) => Promise<boolean>;
+  duplicateDesignSystem: (id: string) => Promise<boolean>;
   releaseDesignSystem: (
     id: string,
     bump: "patch" | "minor" | "major",
@@ -217,23 +246,48 @@ interface WorkbenchState {
   saveFoundation: (foundation: Foundation, principlesMarkdown?: string) => Promise<void>;
   saveComponentAndSync: (component: ProductComponent, tsxSource?: string) => Promise<void>;
 
-  initProject: (input: InitProjectInput & { releaseInitialIfNeeded?: boolean }) => Promise<boolean>;
+  initProject: (input: InitProjectInput) => Promise<boolean>;
+  duplicateProject: (id: string) => Promise<boolean>;
   trashProject: (id: string) => Promise<boolean>;
   restoreProject: (id: string) => Promise<boolean>;
   deleteProjectPermanently: (id: string) => Promise<boolean>;
   emptyTrash: () => Promise<boolean>;
+  bindProjectDesignSystem: (
+    projectId: string,
+    designSystemId: string,
+    version?: string,
+  ) => Promise<boolean>;
   unbindProjectDesignSystem: (designSystemId: string) => Promise<boolean>;
   rebindProjectDesignSystem: (
     oldDsId: string,
     newDsId: string,
     version?: string,
   ) => Promise<boolean>;
+  previewProjectDsUpgrade: (
+    projectId: string,
+    targetVersion: string,
+    designSystemId?: string,
+  ) => Promise<ProjectUpgradePreview>;
+  upgradeProjectDesignSystem: (
+    projectId: string,
+    targetVersion: string,
+    designSystemId?: string,
+  ) => Promise<ProjectUpgradeResult | null>;
+  openManualDraft: (title: string) => Promise<DraftRecord | null>;
   createDraft: (input: CreateDraftInput) => Promise<boolean>;
+  openDraft: (input: OpenDraftInput) => Promise<DraftRecord | null>;
   switchDraft: (draftId: string) => Promise<void>;
+  switchActiveDraft: (draftId: string | null) => Promise<void>;
+  finalizeActiveDraft: (
+    summary?: string,
+    bump?: "patch" | "minor" | "major",
+  ) => Promise<FinalizeDraftResult | null>;
+  discardActiveDraft: (draftIdOverride?: string) => Promise<boolean>;
   discardDraft: (draftId: string) => Promise<void>;
+  handleDraftLifecycleEvent: (event: DraftLifecycleEvent) => Promise<void>;
 
   ensureServerRunning: (draftId?: string, options?: { silent?: boolean }) => Promise<void>;
-  ensureDesignSystemServerRunning: (dsId?: string) => Promise<void>;
+  ensureDesignSystemServerRunning: (dsId?: string, draftId?: string) => Promise<void>;
   captureCurrentRoute: () => Promise<void>;
 
   resolveSelectedElement: (payload: {
@@ -303,7 +357,13 @@ interface WorkbenchState {
   refreshAcpThreads: (projectId?: string, draftId?: string) => Promise<void>;
   createAcpThread: (title?: string) => Promise<void>;
   switchAcpThread: (threadId: string) => Promise<void>;
+  switchThreadDraft: (draftId: string | null) => Promise<void>;
   deleteAcpThread: (threadId: string) => Promise<void>;
+  addReferenceDir: (dir: string) => void;
+  removeReferenceDir: (dir: string) => void;
+  addChatAttachments: (items: ChatAttachmentDraft[]) => void;
+  removeChatAttachment: (id: string) => void;
+  clearChatAttachments: () => void;
   setAcpConfigOption: (configId: string, value: string | boolean) => Promise<void>;
   sendAcpPrompt: (userText: string) => Promise<void>;
   removeQueuedPrompt: (queueId: string) => Promise<void>;
@@ -312,14 +372,65 @@ interface WorkbenchState {
     requestId: string,
     decision: { optionId?: string; cancelled?: boolean },
   ) => Promise<void>;
+  resolveAcpQuestion: (
+    requestId: string,
+    decision: { answers?: AcpQuestionAnswerItem[]; cancelled?: boolean },
+  ) => Promise<void>;
+  focusCanvasFrame: (frameId: string) => void;
   cancelAcpTurn: () => Promise<void>;
   rollbackAcpToMessage: (messageId: string) => Promise<string>;
   retryAcpTurn: (userMessageId: string) => Promise<void>;
   handleAcpEvent: (event: AcpSessionEvent) => void;
 }
 
-function getDraftKey(projectId: string | null, draftId: string | null): string | null {
-  return projectId && draftId ? `${projectId}::${draftId}` : null;
+export interface ResolvedAcpTarget {
+  projectId: string;
+  draftId: string;
+  draftKey: string;
+  readOnlyBaseline: boolean;
+}
+
+export function resolveProjectEditId(
+  state: Pick<WorkbenchState, "workspaceMode" | "activeDraftId">,
+): string | null {
+  return state.workspaceMode === "project" ? (state.activeDraftId ?? null) : null;
+}
+
+export function resolveActiveAcpTarget(
+  state: Pick<
+    WorkbenchState,
+    "workspaceMode" | "selectedProjectId" | "selectedDsId" | "activeDraftId"
+  >,
+): ResolvedAcpTarget | null {
+  if (state.workspaceMode === "project" && state.selectedProjectId) {
+    const draftId = state.activeDraftId ?? BASELINE_DRAFT_ID;
+    return {
+      projectId: state.selectedProjectId,
+      draftId,
+      draftKey: state.selectedProjectId,
+      readOnlyBaseline: !state.activeDraftId,
+    };
+  }
+  if (state.workspaceMode === "design-system" && state.selectedDsId) {
+    const projectId = makeDsBaselineProjectId(state.selectedDsId);
+    const draftId = state.activeDraftId ?? BASELINE_DRAFT_ID;
+    return {
+      projectId,
+      draftId,
+      draftKey: projectId,
+      readOnlyBaseline: !state.activeDraftId,
+    };
+  }
+  return null;
+}
+
+function matchesProjectServer(
+  server: PreviewServerStatusItem,
+  projectId: string,
+  editRefId: string | undefined,
+): boolean {
+  if (!server.alive || server.projectId !== projectId) return false;
+  return server.draftId === (editRefId ?? null);
 }
 
 function toErrMessage(err: unknown): string {
@@ -342,11 +453,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   statusBanner: null,
   activeTab: "home",
   workspaceMode: "home",
+  homeSection: "overview",
   sidebarOpen: true,
   rightDrawer: null,
   settingsOpen: false,
   settingsSection: "general",
-  commandPaletteOpen: false,
 
   designSystems: [],
   trashedDesignSystems: [],
@@ -364,6 +475,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   drafts: [],
   activeDraftId: null,
+  assetVersions: [],
+  permissionMode: "supervised",
 
   canvasDoc: null,
   canvasContextKey: null,
@@ -398,6 +511,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   selectedEffortByAdapter: {},
   acpSessions: {},
   acpThreads: {},
+  referenceDirsByAsset: {},
+  pendingAttachmentsByAsset: {},
   skills: [],
   activeSkillIds: ["design-page"],
 
@@ -405,12 +520,20 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   settings: DEFAULT_CLIENT_SETTINGS,
 
   clearMessages: () => set({ errorMessage: null, statusBanner: null }),
-  setActiveTab: (activeTab) =>
+  setActiveTab: (activeTab) => {
     set((state) => ({
       activeTab,
       settingsOpen: false,
       workspaceMode: activeTab === "home" ? "home" : state.workspaceMode,
-    })),
+    }));
+    if (activeTab === "home") {
+      void window.murasaki.project
+        .list()
+        .then((projects) => set({ projects }))
+        .catch(() => undefined);
+    }
+  },
+  setHomeSection: (homeSection) => set({ homeSection }),
   setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
   setRightDrawer: (rightDrawer) => set({ rightDrawer }),
   setSettingsOpen: (settingsOpen, section) =>
@@ -419,7 +542,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       settingsSection: section ?? state.settingsSection,
     })),
   setSettingsSection: (settingsSection) => set({ settingsSection }),
-  setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
   setCanvasTool: (canvasTool) =>
     set({
       canvasTool,
@@ -474,39 +596,54 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   clearSelectedElements: () => set({ selectedElement: null, selectedElements: [] }),
   setSelectedAdapterId: (selectedAdapterId) => set({ selectedAdapterId, acpError: null }),
   switchAcpAdapter: async (adapterId) => {
-    const { selectedProjectId, activeDraftId, acpConnecting, acpSessions } = get();
-    const draftKey = getDraftKey(selectedProjectId, activeDraftId);
-    if (acpConnecting || (draftKey && acpSessions[draftKey]?.isRunning)) {
+    const state = get();
+    const target = resolveActiveAcpTarget(state);
+    const { acpConnecting, acpSessions } = state;
+    if (acpConnecting || (target && acpSessions[target.draftKey]?.isRunning)) {
       return;
     }
-    const adapter = get().adapters.find((a) => a.id === adapterId);
-    const model = get().selectedModelByAdapter[adapterId] ?? adapter?.defaultModel;
-    const effort = get().selectedEffortByAdapter[adapterId] ?? adapter?.defaultEffort;
-    set((state) => ({
+    const adapter = state.adapters.find((a) => a.id === adapterId);
+    const model = state.selectedModelByAdapter[adapterId] ?? adapter?.defaultModel;
+    const effort = state.selectedEffortByAdapter[adapterId] ?? adapter?.defaultEffort;
+    set((prev) => ({
       selectedAdapterId: adapterId,
       acpError: null,
       selectedModelByAdapter: model
-        ? { ...state.selectedModelByAdapter, [adapterId]: model }
-        : state.selectedModelByAdapter,
+        ? { ...prev.selectedModelByAdapter, [adapterId]: model }
+        : prev.selectedModelByAdapter,
       selectedEffortByAdapter: effort
-        ? { ...state.selectedEffortByAdapter, [adapterId]: effort }
-        : state.selectedEffortByAdapter,
+        ? { ...prev.selectedEffortByAdapter, [adapterId]: effort }
+        : prev.selectedEffortByAdapter,
     }));
-    if (selectedProjectId && activeDraftId) {
+    if (target) {
       const snapshot = await window.murasaki.acp
         .selectPreference({
-          projectId: selectedProjectId,
-          draftId: activeDraftId,
+          projectId: target.projectId,
+          draftId: target.draftId,
           adapterId,
           model,
           effort,
         })
         .catch(() => null);
       if (snapshot) {
-        set((state) => ({
-          acpSessions: { ...state.acpSessions, [snapshot.draftKey]: snapshot },
+        set((prev) => ({
+          acpSessions: { ...prev.acpSessions, [snapshot.draftKey]: snapshot },
         }));
       }
+    }
+  },
+  setPermissionMode: async (mode) => {
+    set({ permissionMode: mode });
+    const target = resolveActiveAcpTarget(get());
+    if (!target) return;
+    const snap = await window.murasaki.acp
+      .setPermissionMode(target.projectId, target.draftId, mode)
+      .catch(() => null);
+    if (snap) {
+      set((prev) => ({
+        permissionMode: snap.permissionMode ?? mode,
+        acpSessions: { ...prev.acpSessions, [snap.draftKey]: snap },
+      }));
     }
   },
   toggleSkill: (skillId) => {
@@ -514,13 +651,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       ? get().activeSkillIds.filter((s) => s !== skillId)
       : [...get().activeSkillIds, skillId];
     set({ activeSkillIds: nextSkillIds });
-    const { selectedProjectId, activeDraftId, selectedAdapterId } = get();
-    if (selectedProjectId && activeDraftId) {
+    const state = get();
+    const target = resolveActiveAcpTarget(state);
+    if (target) {
       void window.murasaki.acp
         .syncSkills({
-          projectId: selectedProjectId,
-          draftId: activeDraftId,
-          adapterId: selectedAdapterId,
+          projectId: target.projectId,
+          draftId: target.draftId,
+          adapterId: state.selectedAdapterId,
           skillIds: nextSkillIds,
         })
         .catch(() => undefined);
@@ -528,13 +666,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   openProjectWorkspace: async (projectId, draftId) => {
-    // Switch route immediately on click so cold navigation has zero perceived stall
+    projectServerSeq += 1;
+    const explicitDraftId = draftId !== undefined ? (draftId ?? null) : undefined;
     set({
       workspaceMode: "project",
       activeTab: "canvas",
       settingsOpen: false,
       selectedProjectId: projectId,
-      ...(draftId !== undefined ? { activeDraftId: draftId } : {}),
+      activeDraftId: explicitDraftId ?? null,
       canvasDoc: null,
       canvasContextKey: null,
       projectInspection: null,
@@ -553,31 +692,147 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       errorMessage: null,
     });
 
-    if (draftId) {
-      await window.murasaki.draft.switchDraft(projectId, draftId).catch(() => undefined);
-    }
     await get().refreshProjectAndDrafts(projectId);
-    void get().ensureServerRunning(undefined, { silent: true });
+    const currentState = get();
+    if (currentState.selectedProjectId !== projectId) return;
+
+    // When opening a project without an explicit draftId, sync canvas branch to the active thread's boundDraftId
+    let resolvedDraftId = currentState.activeDraftId;
+    if (explicitDraftId === undefined) {
+      const threadDraftId = currentState.acpSessions[projectId]?.boundDraftId ?? null;
+      const validThreadDraft =
+        threadDraftId &&
+        currentState.drafts.some((d) => d.id === threadDraftId && d.status === "active")
+          ? threadDraftId
+          : null;
+      if (validThreadDraft !== resolvedDraftId) {
+        resolvedDraftId = validThreadDraft;
+        set({ activeDraftId: resolvedDraftId });
+        await get().refreshDraftScopedAssets();
+      }
+    }
+    void get().ensureServerRunning(resolvedDraftId ?? undefined, { silent: true });
   },
 
-  openDesignSystemWorkspace: async (dsId) => {
+  openDesignSystemWorkspace: async (dsId, draftId) => {
+    projectServerSeq += 1;
+    const explicitDraftId = draftId !== undefined ? (draftId ?? null) : undefined;
+    const assetKey = makeDsBaselineProjectId(dsId);
     set({
       workspaceMode: "design-system",
       activeTab: "design-system",
       settingsOpen: false,
       selectedDsId: dsId,
       selectedDsVersion: undefined,
+      activeDraftId: explicitDraftId ?? null,
       dsInspection: null,
       rightDrawer: null,
       errorMessage: null,
     });
 
     await get().refreshDesignSystem(dsId, undefined);
-    void get().ensureDesignSystemServerRunning(dsId);
+    await get().refreshActiveAcpSession();
+    const currentState = get();
+    if (currentState.selectedDsId !== dsId) return;
+
+    let resolvedDraftId = currentState.activeDraftId;
+    if (explicitDraftId === undefined) {
+      const threadDraftId = currentState.acpSessions[assetKey]?.boundDraftId ?? null;
+      const validThreadDraft =
+        threadDraftId &&
+        currentState.drafts.some((d) => d.id === threadDraftId && d.status === "active")
+          ? threadDraftId
+          : null;
+      if (validThreadDraft !== resolvedDraftId) {
+        resolvedDraftId = validThreadDraft;
+        set({ activeDraftId: resolvedDraftId });
+        await get().refreshDesignSystem(dsId, undefined);
+      }
+    }
+    void get().ensureDesignSystemServerRunning(dsId, resolvedDraftId ?? undefined);
+  },
+
+  createFromHomePrompt: async ({ kind, prompt, designSystems: requestedSystems }) => {
+    const trimmed = prompt.trim();
+    if (!trimmed) return false;
+    set({ busy: true, errorMessage: null });
+    try {
+      const meta = await window.murasaki.utility.deriveMeta({ kind, prompt: trimmed });
+      if (kind === "design-system") {
+        await window.murasaki.ds.init({
+          id: meta.slug,
+          name: meta.title,
+          description: trimmed.slice(0, 160),
+        });
+        const initialDraft = await window.murasaki.draft.open({
+          kind: "design-system",
+          assetId: meta.slug,
+          title: tCurrent("drafts.initialSetupTitle"),
+          description: trimmed.slice(0, 160),
+        });
+        const designSystems = await window.murasaki.ds.list();
+        set({ designSystems, sidebarOpen: true });
+        await get().openDesignSystemWorkspace(meta.slug, initialDraft.id);
+        void get().sendAcpPrompt(trimmed);
+        return true;
+      }
+
+      const resolvedRefs =
+        requestedSystems && requestedSystems.length > 0
+          ? requestedSystems.map((item) => ({
+              id: item.id,
+              ...(item.version ? { version: item.version } : {}),
+            }))
+          : undefined;
+
+      await window.murasaki.project.init({
+        id: meta.slug,
+        name: meta.title,
+        description: trimmed.slice(0, 160),
+        ...(resolvedRefs ? { designSystems: resolvedRefs } : {}),
+      });
+      const initialDraft = await window.murasaki.draft.open({
+        kind: "project",
+        assetId: meta.slug,
+        title: tCurrent("drafts.initialSetupTitle"),
+        description: trimmed.slice(0, 160),
+      });
+      const [projects, designSystems] = await Promise.all([
+        window.murasaki.project.list(),
+        window.murasaki.ds.list(),
+      ]);
+      set({ projects, designSystems, sidebarOpen: true });
+      await get().openProjectWorkspace(meta.slug, initialDraft.id);
+      void get().sendAcpPrompt(trimmed);
+      return true;
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+      return false;
+    } finally {
+      set({ busy: false });
+    }
+  },
+
+  ensureProjectPreview: async (projectId, force = false) => {
+    try {
+      const res = await window.murasaki.project.capturePreview(projectId, { force });
+      if (res.saved && res.previewDataUrl) {
+        const previewDataUrl = res.previewDataUrl;
+        set((state) => ({
+          projects: state.projects.map((project) =>
+            project.id === projectId ? { ...project, previewDataUrl } : project,
+          ),
+        }));
+      }
+    } catch {
+      // Non-blocking background cover capture
+    }
   },
 
   loadCanvas: async () => {
-    const { selectedProjectId, activeDraftId } = get();
+    const state = get();
+    const { selectedProjectId } = state;
+    const editRefId = resolveProjectEditId(state);
     if (!selectedProjectId) {
       set({
         canvasDoc: null,
@@ -589,13 +844,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       });
       return;
     }
-    const nextContextKey = `${selectedProjectId}::${activeDraftId ?? "main"}`;
+    const nextContextKey = `${selectedProjectId}::${editRefId ?? "main"}`;
     const contextChanged = get().canvasContextKey !== nextContextKey;
     try {
       const [loaded, flowsDoc] = await Promise.all([
-        window.murasaki.canvas.load(selectedProjectId, activeDraftId ?? undefined),
+        window.murasaki.canvas.load(selectedProjectId, editRefId ?? undefined),
         window.murasaki.canvas
-          .loadFlows(selectedProjectId, activeDraftId ?? undefined)
+          .loadFlows(selectedProjectId, editRefId ?? undefined)
           .catch(() => ({ schemaVersion: "1" as const, flows: [] })),
       ]);
       const prevPage = get().activeCanvasPageId;
@@ -682,6 +937,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         skills,
         systemInfo,
         settings,
+        permissionMode: wasInitialized ? get().permissionMode : settings.defaultPermissionMode,
         viewport: wasInitialized ? get().viewport : settings.defaultViewport,
         activeSkillIds: wasInitialized ? get().activeSkillIds : settings.defaultSkillIds,
       });
@@ -705,21 +961,56 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   refreshDesignSystem: async (dsIdArg, versionArg) => {
-    const dsId = dsIdArg ?? get().selectedDsId;
+    const state = get();
+    const dsId = dsIdArg ?? state.selectedDsId;
     if (!dsId) {
       set({ dsInspection: null, dsVersions: [], selectedDsId: null });
       return;
     }
+    const isDsWorkspace = state.workspaceMode === "design-system";
+    const dsDraftId =
+      !versionArg && isDsWorkspace && state.selectedDsId === dsId
+        ? (state.activeDraftId ?? undefined)
+        : undefined;
     try {
-      const [versions, inspection] = await Promise.all([
+      const [versions, inspection, draftList] = await Promise.all([
         window.murasaki.ds.listVersions(dsId),
-        window.murasaki.ds.inspect(dsId, versionArg ? { version: versionArg } : undefined),
+        window.murasaki.ds.inspect(
+          dsId,
+          versionArg || dsDraftId
+            ? {
+                ...(versionArg ? { version: versionArg } : {}),
+                ...(dsDraftId ? { draftId: dsDraftId } : {}),
+              }
+            : undefined,
+        ),
+        isDsWorkspace
+          ? window.murasaki.draft
+              .listAsset("design-system", dsId, { includeClosed: false })
+              .catch(() => null)
+          : Promise.resolve(null),
       ]);
-      set({
-        selectedDsId: dsId,
-        selectedDsVersion: versionArg,
-        dsVersions: versions,
-        dsInspection: inspection,
+      set((prev) => {
+        const nextDrafts = draftList?.drafts ?? prev.drafts;
+        const nextActiveDraftId =
+          isDsWorkspace && prev.activeDraftId
+            ? nextDrafts.some((d) => d.id === prev.activeDraftId && d.status === "active")
+              ? prev.activeDraftId
+              : null
+            : prev.activeDraftId;
+        return {
+          selectedDsId: dsId,
+          selectedDsVersion: versionArg,
+          dsVersions: versions,
+          dsInspection: inspection,
+          ...(isDsWorkspace
+            ? {
+                drafts: nextDrafts,
+                activeDraftId: nextActiveDraftId,
+                assetVersions: versions,
+              }
+            : {}),
+        };
       });
     } catch (error) {
       set({ errorMessage: toErrMessage(error) });
@@ -729,18 +1020,29 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   refreshProjectAndDrafts: async (projectIdArg) => {
     const projectId = projectIdArg ?? get().selectedProjectId;
     if (!projectId) {
-      set({ projectInspection: null, drafts: [], activeDraftId: null, exceptionsResult: null });
+      set({
+        projectInspection: null,
+        drafts: [],
+        activeDraftId: null,
+        assetVersions: [],
+        exceptionsResult: null,
+      });
       return;
     }
     try {
-      const [projectInspection, draftList] = await Promise.all([
+      const [projectInspection, draftList, versions] = await Promise.all([
         window.murasaki.project.inspect(projectId),
-        window.murasaki.draft.list(projectId),
+        window.murasaki.draft.listAsset("project", projectId, { includeClosed: false }),
+        window.murasaki.draft.listVersions("project", projectId).catch(() => []),
       ]);
-      const activeDraftId = draftList.activeDraftId ?? draftList.drafts[0]?.id ?? null;
+      const prevActive = get().selectedProjectId === projectId ? get().activeDraftId : null;
+      const validActiveDraftId =
+        prevActive && draftList.drafts.some((d) => d.id === prevActive && d.status === "active")
+          ? prevActive
+          : null;
       const exceptionsResult = await window.murasaki.audit.listExceptions(
         projectId,
-        activeDraftId ?? undefined,
+        validActiveDraftId ?? undefined,
       );
 
       set({
@@ -748,7 +1050,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         projectInspection,
         projectResolvedDs: projectInspection.resolvedDesignSystem,
         drafts: draftList.drafts,
-        activeDraftId,
+        activeDraftId: validActiveDraftId,
+        assetVersions: versions,
         exceptionsResult,
         selectedElement: null,
         selectedElements: [],
@@ -763,15 +1066,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   refreshProjectResolvedDs: async () => {
-    const { selectedProjectId, activeDraftId } = get();
+    const state = get();
+    const { selectedProjectId } = state;
     if (!selectedProjectId) {
       set({ projectResolvedDs: null });
       return;
     }
+    const editRefId = resolveProjectEditId(state);
     try {
       const projectResolvedDs = await window.murasaki.project.inspectResolvedDs(
         selectedProjectId,
-        activeDraftId ?? undefined,
+        editRefId ?? undefined,
       );
       set({ projectResolvedDs });
     } catch {
@@ -779,48 +1084,30 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  refreshDraftScopedAssets: async () => {
-    const { selectedProjectId, activeDraftId } = get();
-    await Promise.all([get().loadCanvas(), get().refreshProjectResolvedDs()]);
-    if (!selectedProjectId || !activeDraftId) {
-      set({ comments: [], checkedCommentIds: [], activeCommentId: null, variations: [] });
-      return;
-    }
+  refreshActiveAcpSession: async () => {
+    const target = resolveActiveAcpTarget(get());
+    if (!target) return;
     try {
-      const [comments, variations, acpSession, threadList] = await Promise.all([
-        window.murasaki.comments.list(selectedProjectId, activeDraftId),
-        window.murasaki.variations.list(selectedProjectId, activeDraftId),
-        window.murasaki.acp.loadSession(selectedProjectId, activeDraftId),
+      const [acpSession, threadList] = await Promise.all([
+        window.murasaki.acp.loadSession(target.projectId, target.draftId),
         typeof window.murasaki.acp.listThreads === "function"
-          ? window.murasaki.acp.listThreads(selectedProjectId, activeDraftId).catch(() => [])
+          ? window.murasaki.acp.listThreads(target.projectId, target.draftId).catch(() => [])
           : Promise.resolve([]),
       ]);
-      const key = getDraftKey(selectedProjectId, activeDraftId);
       set((state) => {
         const persistedAdapterEnabled =
           acpSession && state.adapters.some((a) => a.id === acpSession.adapterId && a.enabled);
         const nextAdapterId =
           persistedAdapterEnabled && acpSession ? acpSession.adapterId : state.selectedAdapterId;
-        const activeIds = new Set(comments.filter((c) => c.status !== "closed").map((c) => c.id));
-        const prunedChecked = state.checkedCommentIds.filter((id) => activeIds.has(id));
-        const nextActiveComment =
-          state.activeCommentId && comments.some((c) => c.id === state.activeCommentId)
-            ? state.activeCommentId
-            : null;
         const nextSessions = { ...state.acpSessions };
-        if (key) {
-          if (acpSession) {
-            nextSessions[key] = acpSession;
-          } else {
-            delete nextSessions[key];
-          }
+        if (acpSession) {
+          nextSessions[target.draftKey] = acpSession;
+        } else {
+          delete nextSessions[target.draftKey];
         }
         return {
-          comments,
-          checkedCommentIds: prunedChecked,
-          activeCommentId: nextActiveComment,
-          variations,
           selectedAdapterId: nextAdapterId,
+          ...(acpSession?.permissionMode ? { permissionMode: acpSession.permissionMode } : {}),
           ...(acpSession?.activeModel
             ? {
                 selectedModelByAdapter: {
@@ -838,7 +1125,44 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               }
             : {}),
           acpSessions: nextSessions,
-          acpThreads: key ? { ...state.acpThreads, [key]: threadList } : state.acpThreads,
+          acpThreads: { ...state.acpThreads, [target.draftKey]: threadList },
+        };
+      });
+    } catch {
+      // Keep existing session snapshot on transient load error
+    }
+  },
+
+  refreshDraftScopedAssets: async () => {
+    const state = get();
+    const { selectedProjectId } = state;
+    const editRefId = resolveProjectEditId(state);
+    await Promise.all([
+      get().loadCanvas(),
+      get().refreshProjectResolvedDs(),
+      get().refreshActiveAcpSession(),
+    ]);
+    if (!selectedProjectId || !editRefId) {
+      set({ comments: [], checkedCommentIds: [], activeCommentId: null, variations: [] });
+      return;
+    }
+    try {
+      const [comments, variations] = await Promise.all([
+        window.murasaki.comments.list(selectedProjectId, editRefId),
+        window.murasaki.variations.list(selectedProjectId, editRefId),
+      ]);
+      set((prev) => {
+        const activeIds = new Set(comments.filter((c) => c.status !== "closed").map((c) => c.id));
+        const prunedChecked = prev.checkedCommentIds.filter((id) => activeIds.has(id));
+        const nextActiveComment =
+          prev.activeCommentId && comments.some((c) => c.id === prev.activeCommentId)
+            ? prev.activeCommentId
+            : null;
+        return {
+          comments,
+          checkedCommentIds: prunedChecked,
+          activeCommentId: nextActiveComment,
+          variations,
         };
       });
     } catch (error) {
@@ -851,26 +1175,33 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set({ servers });
   },
 
-  initDesignSystem: async (input, options = { autoReleaseInitial: true }) => {
+  initDesignSystem: async (input) => {
     set({ busy: true, errorMessage: null });
     try {
       await window.murasaki.ds.init(input);
-      let releasedTag: string | undefined;
-      if (options.autoReleaseInitial !== false) {
-        const rel = await window.murasaki.ds.release(input.id, {
-          version: "0.1.0",
-          notes: "Initial DesignSystem release",
-        });
-        releasedTag = rel.tag;
-      }
       const designSystems = await window.murasaki.ds.list();
-      const targetVersion = releasedTag ? "0.1.0" : undefined;
-      set({ designSystems, selectedDsId: input.id, selectedDsVersion: targetVersion });
-      await get().refreshDesignSystem(input.id, targetVersion);
+      set({ designSystems, selectedDsId: input.id, selectedDsVersion: undefined });
+      await get().refreshDesignSystem(input.id, undefined);
       set({
-        statusBanner: releasedTag
-          ? tCurrent("store.dsCreatedReleased", { id: input.id, tag: releasedTag })
-          : tCurrent("store.dsCreatedDraft", { id: input.id }),
+        statusBanner: tCurrent("store.dsCreatedDraft", { id: input.id }),
+      });
+      return true;
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+      return false;
+    } finally {
+      set({ busy: false });
+    }
+  },
+
+  duplicateDesignSystem: async (id) => {
+    set({ busy: true, errorMessage: null });
+    try {
+      const created = await window.murasaki.ds.duplicate(id);
+      const designSystems = await window.murasaki.ds.list();
+      set({
+        designSystems,
+        statusBanner: tCurrent("store.dsDuplicated", { name: created.name }),
       });
       return true;
     } catch (error) {
@@ -996,14 +1327,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   exportProjectTokens: async (format) => {
-    const { selectedProjectId, activeDraftId } = get();
+    const state = get();
+    const { selectedProjectId } = state;
     if (!selectedProjectId) {
       return "";
     }
+    const editRefId = resolveProjectEditId(state);
     const res = await window.murasaki.project.exportResolvedTokens(
       selectedProjectId,
       format,
-      activeDraftId ?? undefined,
+      editRefId ?? undefined,
     );
     return res.output;
   },
@@ -1052,26 +1385,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  initProject: async ({ releaseInitialIfNeeded, ...input }) => {
+  initProject: async (input) => {
     set({ busy: true, errorMessage: null });
     try {
-      let currentSystems = await window.murasaki.ds.list();
-      const targetDs = currentSystems.find((item) => item.id === input.designSystemId);
-      let resolvedVersion = input.designSystemVersion;
-
-      if (targetDs && targetDs.currentVersion === null && releaseInitialIfNeeded) {
-        const rel = await window.murasaki.ds.release(targetDs.id, {
-          version: "0.1.0",
-          notes: "Initial SemVer release for Project binding",
-        });
-        resolvedVersion = rel.version;
-        currentSystems = await window.murasaki.ds.list();
-      }
-
-      const created = await window.murasaki.project.init({
-        ...input,
-        designSystemVersion: resolvedVersion,
-      });
+      const currentSystems = await window.murasaki.ds.list();
+      const created = await window.murasaki.project.init(input);
       const projects = await window.murasaki.project.list();
       const primaryRef = created.designSystems[0] ?? created.designSystem;
       set({
@@ -1093,6 +1411,24 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           dsId: primaryRef?.id ?? "standalone",
           dsVersion: primaryRef?.version ?? "0.0.0",
         }),
+      });
+      return true;
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+      return false;
+    } finally {
+      set({ busy: false });
+    }
+  },
+
+  duplicateProject: async (id) => {
+    set({ busy: true, errorMessage: null });
+    try {
+      const created = await window.murasaki.project.duplicate(id);
+      const projects = await window.murasaki.project.list();
+      set({
+        projects,
+        statusBanner: tCurrent("store.projectDuplicated", { name: created.name }),
       });
       return true;
     } catch (error) {
@@ -1230,16 +1566,40 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
+  bindProjectDesignSystem: async (projectId, designSystemId, version) => {
+    set({ busy: true, errorMessage: null });
+    try {
+      await window.murasaki.project.bindDesignSystem(projectId, designSystemId, version);
+      const draftId = resolveProjectEditId(get()) ?? undefined;
+      const running = get().servers.some((s) => matchesProjectServer(s, projectId, draftId));
+      if (running) {
+        await window.murasaki.runtime.stop(projectId, draftId).catch(() => undefined);
+        await window.murasaki.runtime.start(projectId, draftId).catch(() => undefined);
+      }
+      const projects = await window.murasaki.project.list();
+      set({
+        projects,
+        statusBanner: tCurrent("store.dsBound", { id: designSystemId }),
+      });
+      await Promise.all([get().refreshProjectAndDrafts(projectId), get().refreshServers()]);
+      return true;
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+      return false;
+    } finally {
+      set({ busy: false });
+    }
+  },
+
   unbindProjectDesignSystem: async (designSystemId) => {
-    const projectId = get().selectedProjectId;
+    const state = get();
+    const projectId = state.selectedProjectId;
     if (!projectId) return false;
     set({ busy: true, errorMessage: null });
     try {
       await window.murasaki.project.unbindDesignSystem(projectId, designSystemId);
-      const draftId = get().activeDraftId ?? undefined;
-      const running = get().servers.some(
-        (s) => s.alive && s.projectId === projectId && s.draftId === (draftId ?? null),
-      );
+      const draftId = resolveProjectEditId(get()) ?? undefined;
+      const running = get().servers.some((s) => matchesProjectServer(s, projectId, draftId));
       if (running) {
         await window.murasaki.runtime.stop(projectId, draftId).catch(() => undefined);
         await window.murasaki.runtime.start(projectId, draftId).catch(() => undefined);
@@ -1260,16 +1620,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   rebindProjectDesignSystem: async (oldDsId, newDsId, version) => {
-    const projectId = get().selectedProjectId;
+    const state = get();
+    const projectId = state.selectedProjectId;
     if (!projectId) return false;
     set({ busy: true, errorMessage: null });
     try {
       await window.murasaki.project.unbindDesignSystem(projectId, oldDsId);
       await window.murasaki.project.bindDesignSystem(projectId, newDsId, version);
-      const draftId = get().activeDraftId ?? undefined;
-      const running = get().servers.some(
-        (s) => s.alive && s.projectId === projectId && s.draftId === (draftId ?? null),
-      );
+      const draftId = resolveProjectEditId(get()) ?? undefined;
+      const running = get().servers.some((s) => matchesProjectServer(s, projectId, draftId));
       if (running) {
         await window.murasaki.runtime.stop(projectId, draftId).catch(() => undefined);
         await window.murasaki.runtime.start(projectId, draftId).catch(() => undefined);
@@ -1289,16 +1648,237 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  createDraft: async (input) => {
-    const projectId = get().selectedProjectId;
-    if (!projectId) return false;
+  previewProjectDsUpgrade: async (projectId, targetVersion, designSystemId) => {
+    return window.murasaki.project.previewUpgrade(projectId, targetVersion, designSystemId);
+  },
+
+  upgradeProjectDesignSystem: async (projectId, targetVersion, designSystemId) => {
     set({ busy: true, errorMessage: null });
     try {
-      await window.murasaki.draft.create(projectId, input);
-      await get().refreshProjectAndDrafts(projectId);
-      set({ statusBanner: tCurrent("store.draftCreated", { id: input.id }) });
-      if (get().activeTab === "canvas") {
-        void get().ensureServerRunning(input.id, { silent: true });
+      const res = await window.murasaki.project.upgradeDesignSystem(
+        projectId,
+        targetVersion,
+        designSystemId,
+      );
+      const draftId = resolveProjectEditId(get()) ?? undefined;
+      const running = get().servers.some((s) => matchesProjectServer(s, projectId, draftId));
+      if (running) {
+        await window.murasaki.runtime.stop(projectId, draftId).catch(() => undefined);
+        await window.murasaki.runtime.start(projectId, draftId).catch(() => undefined);
+      }
+      const projects = await window.murasaki.project.list();
+      set({
+        projects,
+        statusBanner: tCurrent("store.dsUpgraded", {
+          id: res.designSystemId,
+          version: res.toVersion,
+        }),
+      });
+      await Promise.all([get().refreshProjectAndDrafts(projectId), get().refreshServers()]);
+      return res;
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+      return null;
+    } finally {
+      set({ busy: false });
+    }
+  },
+
+  openManualDraft: async (title) => {
+    const state = get();
+    const kind: DraftAssetKind =
+      state.workspaceMode === "design-system" ? "design-system" : "project";
+    const assetId = kind === "design-system" ? state.selectedDsId : state.selectedProjectId;
+    if (!assetId) return null;
+    const cleanTitle = title.trim();
+    if (!cleanTitle) return null;
+    set({ busy: true, errorMessage: null });
+    try {
+      const created = await window.murasaki.draft.open({
+        kind,
+        assetId,
+        title: cleanTitle,
+      });
+      if (kind === "project") {
+        await get().refreshProjectAndDrafts(assetId);
+      } else {
+        await get().refreshDesignSystem(assetId);
+      }
+      await get().switchThreadDraft(created.id);
+      set({
+        statusBanner: tCurrent("store.draftCreated", { id: created.title || created.id }),
+      });
+      return created;
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+      return null;
+    } finally {
+      set({ busy: false });
+    }
+  },
+
+  createDraft: async (input) => {
+    const state = get();
+    const kind: DraftAssetKind =
+      state.workspaceMode === "design-system" ? "design-system" : "project";
+    const assetId = kind === "design-system" ? state.selectedDsId : state.selectedProjectId;
+    if (!assetId) return false;
+    const created = await get().openDraft({
+      kind,
+      assetId,
+      id: input.id,
+      title: input.title,
+      description: input.description,
+    });
+    return Boolean(created);
+  },
+
+  openDraft: async (input) => {
+    set({ busy: true, errorMessage: null });
+    try {
+      const created = await window.murasaki.draft.open(input);
+      await window.murasaki.draft
+        .switchAsset(input.kind, input.assetId, created.id)
+        .catch(() => undefined);
+      set({
+        activeDraftId: created.id,
+        statusBanner: tCurrent("store.draftCreated", { id: created.title || created.id }),
+      });
+      if (input.kind === "project") {
+        await get().refreshProjectAndDrafts(input.assetId);
+        void get().ensureServerRunning(created.id, { silent: true });
+      } else {
+        await Promise.all([
+          get().refreshDesignSystem(input.assetId),
+          get().refreshActiveAcpSession(),
+        ]);
+        void get().ensureDesignSystemServerRunning(input.assetId, created.id);
+      }
+      return created;
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+      return null;
+    } finally {
+      set({ busy: false });
+    }
+  },
+
+  switchDraft: async (draftId) => {
+    await get().switchActiveDraft(draftId);
+  },
+
+  switchActiveDraft: async (draftId) => {
+    const state = get();
+    const kind: DraftAssetKind =
+      state.workspaceMode === "design-system" ? "design-system" : "project";
+    const assetId = kind === "design-system" ? state.selectedDsId : state.selectedProjectId;
+    if (!assetId) return;
+    set({
+      busy: true,
+      errorMessage: null,
+      activeDraftId: draftId,
+      selectedElement: null,
+      selectedElements: [],
+      checkedCommentIds: [],
+      activeCommentId: null,
+      reviewSession: null,
+    });
+    try {
+      await window.murasaki.draft.switchAsset(kind, assetId, draftId);
+      if (kind === "project") {
+        await get().refreshProjectAndDrafts(assetId);
+        void get().ensureServerRunning(draftId ?? undefined, { silent: true });
+      } else {
+        await Promise.all([get().refreshDesignSystem(assetId), get().refreshActiveAcpSession()]);
+        void get().ensureDesignSystemServerRunning(assetId, draftId ?? undefined);
+      }
+      set({
+        statusBanner: draftId
+          ? tCurrent("store.draftSwitched", { id: draftId })
+          : tCurrent("store.draftBaselineActive"),
+      });
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+    } finally {
+      set({ busy: false });
+    }
+  },
+
+  finalizeActiveDraft: async (summary, bump) => {
+    const state = get();
+    const kind: DraftAssetKind =
+      state.workspaceMode === "design-system" ? "design-system" : "project";
+    const assetId = kind === "design-system" ? state.selectedDsId : state.selectedProjectId;
+    const draftId = state.activeDraftId;
+    if (!assetId || !draftId) return null;
+    set({ busy: true, errorMessage: null });
+    try {
+      const result = await window.murasaki.draft.finalize({
+        kind,
+        assetId,
+        draftId,
+        summary,
+        bump,
+      });
+      if (result.status === "conflict") {
+        set({
+          errorMessage: tCurrent("store.draftSyncConflicted", {
+            count: result.conflictedFiles.length,
+          }),
+        });
+        return result;
+      }
+      set({
+        activeDraftId: null,
+        reviewSession: null,
+        auditReport: null,
+        statusBanner: tCurrent("store.draftFinalized", { tag: result.versionTag }),
+      });
+      const [designSystems, projects] = await Promise.all([
+        window.murasaki.ds.list(),
+        window.murasaki.project.list(),
+        get().refreshServers(),
+      ]);
+      set({ designSystems, projects });
+      if (kind === "project") {
+        await get().refreshProjectAndDrafts(assetId);
+        void get().ensureServerRunning(undefined, { silent: true });
+      } else {
+        await Promise.all([get().refreshDesignSystem(assetId), get().refreshActiveAcpSession()]);
+        void get().ensureDesignSystemServerRunning(assetId, undefined);
+      }
+      return result;
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+      return null;
+    } finally {
+      set({ busy: false });
+    }
+  },
+
+  discardActiveDraft: async (draftIdOverride) => {
+    const state = get();
+    const kind: DraftAssetKind =
+      state.workspaceMode === "design-system" ? "design-system" : "project";
+    const assetId = kind === "design-system" ? state.selectedDsId : state.selectedProjectId;
+    const targetDraftId = draftIdOverride ?? state.activeDraftId;
+    if (!assetId || !targetDraftId) return false;
+    set({ busy: true, errorMessage: null });
+    try {
+      await window.murasaki.draft.discardAsset(kind, assetId, targetDraftId);
+      const nextActive = state.activeDraftId === targetDraftId ? null : state.activeDraftId;
+      set({
+        activeDraftId: nextActive,
+        reviewSession: null,
+        statusBanner: tCurrent("store.draftDiscarded", { id: targetDraftId }),
+      });
+      await get().refreshServers();
+      if (kind === "project") {
+        await get().refreshProjectAndDrafts(assetId);
+        void get().ensureServerRunning(nextActive ?? undefined, { silent: true });
+      } else {
+        await Promise.all([get().refreshDesignSystem(assetId), get().refreshActiveAcpSession()]);
+        void get().ensureDesignSystemServerRunning(assetId, nextActive ?? undefined);
       }
       return true;
     } catch (error) {
@@ -1309,48 +1889,91 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  switchDraft: async (draftId) => {
-    const projectId = get().selectedProjectId;
-    if (!projectId) return;
-    set({ busy: true, errorMessage: null });
-    try {
-      await window.murasaki.draft.switchDraft(projectId, draftId);
-      await get().refreshProjectAndDrafts(projectId);
-      set({ statusBanner: tCurrent("store.draftSwitched", { id: draftId }) });
-      if (get().activeTab === "canvas") {
-        void get().ensureServerRunning(draftId, { silent: true });
-      }
-    } catch (error) {
-      set({ errorMessage: toErrMessage(error) });
-    } finally {
-      set({ busy: false });
-    }
+  discardDraft: async (draftId) => {
+    await get().discardActiveDraft(draftId);
   },
 
-  discardDraft: async (draftId) => {
-    const projectId = get().selectedProjectId;
-    if (!projectId) return;
-    set({ busy: true, errorMessage: null });
-    try {
-      await window.murasaki.draft.discard(projectId, draftId);
-      await Promise.all([get().refreshProjectAndDrafts(projectId), get().refreshServers()]);
-      set({ statusBanner: tCurrent("store.draftDiscarded", { id: draftId }) });
-    } catch (error) {
-      set({ errorMessage: toErrMessage(error) });
-    } finally {
-      set({ busy: false });
+  handleDraftLifecycleEvent: async (event) => {
+    const state = get();
+    const matchesCurrentProject =
+      state.workspaceMode === "project" &&
+      event.assetKind === "project" &&
+      state.selectedProjectId === event.assetId;
+    const matchesCurrentDs =
+      state.workspaceMode === "design-system" &&
+      event.assetKind === "design-system" &&
+      state.selectedDsId === event.assetId;
+
+    const [designSystems, projects] = await Promise.all([
+      window.murasaki.ds.list().catch(() => state.designSystems),
+      window.murasaki.project.list().catch(() => state.projects),
+      get()
+        .refreshServers()
+        .catch(() => undefined),
+    ]);
+    set({ designSystems, projects });
+
+    if (matchesCurrentProject) {
+      if (event.action === "opened") {
+        set({
+          activeDraftId: event.draftId,
+        });
+        await get().refreshProjectAndDrafts(event.assetId);
+        void get().ensureServerRunning(event.draftId, { silent: true });
+      } else {
+        const wasViewingEventDraft = state.activeDraftId === event.draftId;
+        set({
+          ...(wasViewingEventDraft ? { activeDraftId: null, reviewSession: null } : {}),
+          statusBanner:
+            event.action === "finalized" && event.versionTag
+              ? tCurrent("store.draftFinalized", { tag: event.versionTag })
+              : tCurrent("store.draftDiscarded", { id: event.draftId }),
+        });
+        await get().refreshProjectAndDrafts(event.assetId);
+        if (wasViewingEventDraft) {
+          void get().ensureServerRunning(undefined, { silent: true });
+        }
+      }
+    } else if (matchesCurrentDs) {
+      if (event.action === "opened") {
+        set({
+          activeDraftId: event.draftId,
+        });
+        await Promise.all([
+          get().refreshDesignSystem(event.assetId),
+          get().refreshActiveAcpSession(),
+        ]);
+        void get().ensureDesignSystemServerRunning(event.assetId, event.draftId);
+      } else {
+        const wasViewingEventDraft = state.activeDraftId === event.draftId;
+        set({
+          ...(wasViewingEventDraft ? { activeDraftId: null } : {}),
+          statusBanner:
+            event.action === "finalized" && event.versionTag
+              ? tCurrent("store.draftFinalized", { tag: event.versionTag })
+              : tCurrent("store.draftDiscarded", { id: event.draftId }),
+        });
+        await Promise.all([
+          get().refreshDesignSystem(event.assetId),
+          get().refreshActiveAcpSession(),
+        ]);
+        if (wasViewingEventDraft) {
+          void get().ensureDesignSystemServerRunning(event.assetId, undefined);
+        }
+      }
     }
   },
 
   ensureServerRunning: async (draftIdArg, options = { silent: true }) => {
-    const projectId = get().selectedProjectId;
+    const state = get();
+    const projectId = state.selectedProjectId;
     if (!projectId) return;
-    const draftId = draftIdArg !== undefined ? draftIdArg : (get().activeDraftId ?? undefined);
-    const key = `${projectId}::${draftId ?? "main"}`;
+    const editRefId =
+      draftIdArg !== undefined ? draftIdArg : (resolveProjectEditId(state) ?? undefined);
+    const key = `${projectId}::${editRefId ?? "main"}`;
+    const launchSeq = ++projectServerSeq;
 
-    const existing = get().servers.find(
-      (s) => s.alive && s.projectId === projectId && s.draftId === (draftId ?? null),
-    );
+    const existing = state.servers.find((s) => matchesProjectServer(s, projectId, editRefId));
     if (existing) {
       return;
     }
@@ -1364,17 +1987,29 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const startTask = (async () => {
       set({ serverBusy: true, serverError: null });
       try {
-        const server = await window.murasaki.runtime.start(projectId, draftId);
+        if (
+          launchSeq !== projectServerSeq ||
+          get().selectedProjectId !== projectId ||
+          (resolveProjectEditId(get()) ?? undefined) !== editRefId
+        ) {
+          return;
+        }
+        const server = await window.murasaki.runtime.start(projectId, editRefId);
         await get().refreshServers();
         if (!options.silent) {
           set({ statusBanner: tCurrent("store.serverReady", { port: server.port }) });
         }
       } catch (error) {
         const msg = toErrMessage(error);
-        set({
-          serverError: msg,
-          ...(options.silent ? {} : { errorMessage: msg }),
-        });
+        const staleDraft =
+          (resolveProjectEditId(get()) ?? undefined) !== editRefId ||
+          get().selectedProjectId !== projectId;
+        if (!staleDraft) {
+          set({
+            serverError: msg,
+            ...(options.silent ? {} : { errorMessage: msg }),
+          });
+        }
       } finally {
         inFlightServerStarts.delete(key);
         set({ serverBusy: inFlightServerStarts.size > 0 });
@@ -1385,12 +2020,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     await startTask;
   },
 
-  ensureDesignSystemServerRunning: async (dsIdArg) => {
-    const dsId = dsIdArg ?? get().selectedDsId;
+  ensureDesignSystemServerRunning: async (dsIdArg, draftIdArg) => {
+    const state = get();
+    const dsId = dsIdArg ?? state.selectedDsId;
     if (!dsId) return;
-    const key = `ds::${dsId}`;
+    const draftId =
+      draftIdArg !== undefined
+        ? draftIdArg
+        : state.workspaceMode === "design-system" && state.selectedDsId === dsId
+          ? (state.activeDraftId ?? undefined)
+          : undefined;
+    const key = draftId ? `ds::${dsId}::${draftId}` : `ds::${dsId}`;
 
-    const existing = get().servers.find((s) => s.alive && s.key === key);
+    const existing = state.servers.find((s) => s.alive && s.key === key);
     if (existing) {
       return;
     }
@@ -1403,7 +2045,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
     const startTask = (async () => {
       try {
-        await window.murasaki.runtime.startDesignSystem(dsId);
+        await window.murasaki.runtime.startDesignSystem(dsId, draftId);
         await get().refreshServers();
       } catch {
         // Silent background start
@@ -1417,13 +2059,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   captureCurrentRoute: async () => {
-    const { selectedProjectId, activeDraftId, activeRoute } = get();
+    const state = get();
+    const { selectedProjectId, activeRoute } = state;
     if (!selectedProjectId) return;
+    const editRefId = resolveProjectEditId(state);
     set({ serverBusy: true, errorMessage: null });
     try {
       const capture = await window.murasaki.runtime.captureRoute({
         projectId: selectedProjectId,
-        draftId: activeDraftId ?? undefined,
+        draftId: editRefId ?? undefined,
         route: activeRoute,
       });
       await get().refreshServers();
@@ -1439,14 +2083,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   resolveSelectedElement: async (payload) => {
-    const { selectedProjectId, activeDraftId } = get();
+    const state = get();
+    const { selectedProjectId } = state;
     if (!selectedProjectId) {
       throw new Error(tCurrent("store.selectProjectFirst"));
     }
+    const editRefId = resolveProjectEditId(state);
     const { frameId, append, clientBounds, computedStyles, domSnippet, ...resolveInput } = payload;
     let cropImagePath: string | undefined;
     if (
-      activeDraftId &&
+      editRefId &&
       clientBounds &&
       clientBounds.width >= 4 &&
       clientBounds.height >= 4 &&
@@ -1455,7 +2101,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const cropped = await window.murasaki.canvas
         .captureCrop({
           projectId: selectedProjectId,
-          draftId: activeDraftId,
+          draftId: editRefId,
           label: resolveInput.componentName ?? resolveInput.tagName ?? "element",
           rect: {
             x: Math.max(0, Math.floor(clientBounds.x - 24)),
@@ -1469,7 +2115,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
     const resolved = await window.murasaki.canvas.resolveElement({
       projectId: selectedProjectId,
-      draftId: activeDraftId ?? undefined,
+      draftId: editRefId ?? undefined,
       ...resolveInput,
       computedStyles,
       domSnippet,
@@ -1481,21 +2127,23 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   refreshComments: async (projectIdOverride, draftIdOverride) => {
-    const selectedProjectId = projectIdOverride ?? get().selectedProjectId;
-    const activeDraftId = draftIdOverride ?? get().activeDraftId;
-    if (!selectedProjectId || !activeDraftId) return;
-    if (selectedProjectId !== get().selectedProjectId || activeDraftId !== get().activeDraftId) {
+    const state = get();
+    const selectedProjectId = projectIdOverride ?? state.selectedProjectId;
+    const currentEditId = resolveProjectEditId(state);
+    const editRefId = draftIdOverride ?? currentEditId;
+    if (!selectedProjectId || !editRefId) return;
+    if (selectedProjectId !== state.selectedProjectId || editRefId !== currentEditId) {
       return;
     }
     try {
-      const comments = await window.murasaki.comments.list(selectedProjectId, activeDraftId);
+      const comments = await window.murasaki.comments.list(selectedProjectId, editRefId);
       const activeIds = new Set(comments.filter((c) => c.status !== "closed").map((c) => c.id));
-      set((state) => ({
+      set((prev) => ({
         comments,
-        checkedCommentIds: state.checkedCommentIds.filter((id) => activeIds.has(id)),
+        checkedCommentIds: prev.checkedCommentIds.filter((id) => activeIds.has(id)),
         activeCommentId:
-          state.activeCommentId && comments.some((c) => c.id === state.activeCommentId)
-            ? state.activeCommentId
+          prev.activeCommentId && comments.some((c) => c.id === prev.activeCommentId)
+            ? prev.activeCommentId
             : null,
       }));
     } catch {
@@ -1521,24 +2169,26 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   clearCheckedComments: () => set({ checkedCommentIds: [] }),
 
   addComment: async (input) => {
-    const { selectedProjectId, activeDraftId, activeRoute } = get();
-    if (!selectedProjectId || !activeDraftId) {
+    const state = get();
+    const { selectedProjectId, activeRoute } = state;
+    const editRefId = resolveProjectEditId(state);
+    if (!selectedProjectId || !editRefId) {
       set({ errorMessage: tCurrent("store.selectDraftForComment") });
       return undefined;
     }
     try {
-      const created = await window.murasaki.comments.create(selectedProjectId, activeDraftId, {
+      const created = await window.murasaki.comments.create(selectedProjectId, editRefId, {
         route: activeRoute,
         anchor: input.anchor,
         body: input.body,
         attachments: input.attachments,
       });
-      await get().refreshComments(selectedProjectId, activeDraftId);
-      set((state) => ({
+      await get().refreshComments(selectedProjectId, editRefId);
+      set((prev) => ({
         activeCommentId: created.id,
         checkedCommentIds: input.autoCheck
-          ? Array.from(new Set([...state.checkedCommentIds, created.id]))
-          : state.checkedCommentIds,
+          ? Array.from(new Set([...prev.checkedCommentIds, created.id]))
+          : prev.checkedCommentIds,
       }));
       return created;
     } catch (error) {
@@ -1548,71 +2198,80 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   replyComment: async (commentId, input) => {
-    const { selectedProjectId, activeDraftId } = get();
-    if (!selectedProjectId || !activeDraftId) return;
+    const state = get();
+    const { selectedProjectId } = state;
+    const editRefId = resolveProjectEditId(state);
+    if (!selectedProjectId || !editRefId) return;
     try {
-      await window.murasaki.comments.reply(selectedProjectId, activeDraftId, commentId, {
+      await window.murasaki.comments.reply(selectedProjectId, editRefId, commentId, {
         authorRole: "human",
         body: input.body,
         attachments: input.attachments,
         nextStatus: "open",
       });
-      await get().refreshComments(selectedProjectId, activeDraftId);
+      await get().refreshComments(selectedProjectId, editRefId);
     } catch (error) {
       set({ errorMessage: toErrMessage(error) });
     }
   },
 
   editComment: async (commentId, body) => {
-    const { selectedProjectId, activeDraftId } = get();
-    if (!selectedProjectId || !activeDraftId) return;
-    await window.murasaki.comments.update(selectedProjectId, activeDraftId, commentId, { body });
-    await get().refreshComments(selectedProjectId, activeDraftId);
+    const state = get();
+    const { selectedProjectId } = state;
+    const editRefId = resolveProjectEditId(state);
+    if (!selectedProjectId || !editRefId) return;
+    await window.murasaki.comments.update(selectedProjectId, editRefId, commentId, { body });
+    await get().refreshComments(selectedProjectId, editRefId);
   },
 
   setCommentStatus: async (commentId, status) => {
-    const { selectedProjectId, activeDraftId } = get();
-    if (!selectedProjectId || !activeDraftId) return;
-    await window.murasaki.comments.updateStatus(
-      selectedProjectId,
-      activeDraftId,
-      commentId,
-      status,
-    );
-    await get().refreshComments(selectedProjectId, activeDraftId);
+    const state = get();
+    const { selectedProjectId } = state;
+    const editRefId = resolveProjectEditId(state);
+    if (!selectedProjectId || !editRefId) return;
+    await window.murasaki.comments.updateStatus(selectedProjectId, editRefId, commentId, status);
+    await get().refreshComments(selectedProjectId, editRefId);
   },
 
   toggleCommentStatus: async (comment) => {
-    const { selectedProjectId, activeDraftId } = get();
-    if (!selectedProjectId || !activeDraftId) return;
+    const state = get();
+    const { selectedProjectId } = state;
+    const editRefId = resolveProjectEditId(state);
+    if (!selectedProjectId || !editRefId) return;
     if (comment.status === "closed") {
-      await window.murasaki.comments.reopen(selectedProjectId, activeDraftId, comment.id);
+      await window.murasaki.comments.reopen(selectedProjectId, editRefId, comment.id);
     } else {
-      await window.murasaki.comments.resolve(selectedProjectId, activeDraftId, comment.id);
+      await window.murasaki.comments.resolve(selectedProjectId, editRefId, comment.id);
     }
-    await get().refreshComments(selectedProjectId, activeDraftId);
+    await get().refreshComments(selectedProjectId, editRefId);
   },
 
   deleteComment: async (commentId) => {
-    const { selectedProjectId, activeDraftId } = get();
-    if (!selectedProjectId || !activeDraftId) return;
-    await window.murasaki.comments.remove(selectedProjectId, activeDraftId, commentId);
-    await get().refreshComments(selectedProjectId, activeDraftId);
+    const state = get();
+    const { selectedProjectId } = state;
+    const editRefId = resolveProjectEditId(state);
+    if (!selectedProjectId || !editRefId) return;
+    await window.murasaki.comments.remove(selectedProjectId, editRefId, commentId);
+    await get().refreshComments(selectedProjectId, editRefId);
   },
 
   activateVariation: async (setId, variantId) => {
-    const { selectedProjectId, activeDraftId } = get();
-    if (!selectedProjectId || !activeDraftId) return;
-    await window.murasaki.variations.activate(selectedProjectId, activeDraftId, setId, variantId);
+    const state = get();
+    const { selectedProjectId } = state;
+    const editRefId = resolveProjectEditId(state);
+    if (!selectedProjectId || !editRefId) return;
+    await window.murasaki.variations.activate(selectedProjectId, editRefId, setId, variantId);
     await get().refreshDraftScopedAssets();
   },
 
   keepVariation: async (setId, variantId) => {
-    const { selectedProjectId, activeDraftId } = get();
-    if (!selectedProjectId || !activeDraftId) return;
+    const state = get();
+    const { selectedProjectId } = state;
+    const editRefId = resolveProjectEditId(state);
+    if (!selectedProjectId || !editRefId) return;
     const res = await window.murasaki.variations.keep(
       selectedProjectId,
-      activeDraftId,
+      editRefId,
       setId,
       variantId,
     );
@@ -1626,9 +2285,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   discardVariation: async (setId) => {
-    const { selectedProjectId, activeDraftId } = get();
-    if (!selectedProjectId || !activeDraftId) return;
-    const res = await window.murasaki.variations.discard(selectedProjectId, activeDraftId, setId);
+    const state = get();
+    const { selectedProjectId } = state;
+    const editRefId = resolveProjectEditId(state);
+    if (!selectedProjectId || !editRefId) return;
+    const res = await window.murasaki.variations.discard(selectedProjectId, editRefId, setId);
     await get().refreshDraftScopedAssets();
     set({
       statusBanner: tCurrent("store.variationDiscarded", { targetFile: res.restoredTargetFile }),
@@ -1636,12 +2297,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   runBaselineAudit: async () => {
-    const { selectedProjectId, activeDraftId } = get();
+    const state = get();
+    const { selectedProjectId } = state;
     if (!selectedProjectId) return;
+    const editRefId = resolveProjectEditId(state);
     set({ auditBusy: true, errorMessage: null });
     try {
       const report = await window.murasaki.audit.runAudit(selectedProjectId, {
-        draftId: activeDraftId ?? undefined,
+        draftId: editRefId ?? undefined,
         runTypecheck: true,
       });
       set({
@@ -1672,13 +2335,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   startReview: async (options) => {
-    const { selectedProjectId, activeDraftId, activeRoute } = get();
+    const state = get();
+    const { selectedProjectId, activeRoute } = state;
     if (!selectedProjectId) return;
+    const editRefId = resolveProjectEditId(state);
     set({ busy: true, errorMessage: null });
     try {
       const session = await window.murasaki.review.startSession({
         projectId: selectedProjectId,
-        draftId: activeDraftId ?? undefined,
+        draftId: editRefId ?? undefined,
         baseRefId: options?.baseRefId,
         targetRefId: options?.targetRefId,
         route: activeRoute,
@@ -1716,21 +2381,23 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   recordException: async (input) => {
-    const { selectedProjectId, activeDraftId } = get();
+    const state = get();
+    const { selectedProjectId } = state;
     if (!selectedProjectId) return undefined;
+    const editRefId = resolveProjectEditId(state);
     try {
       const record = await window.murasaki.audit.recordException(selectedProjectId, {
         ...input,
-        draftId: activeDraftId ?? undefined,
+        draftId: editRefId ?? undefined,
       });
       const report = await window.murasaki.audit.runAudit(selectedProjectId, {
-        draftId: activeDraftId ?? undefined,
+        draftId: editRefId ?? undefined,
         runTypecheck: true,
       });
       await get().refreshProjectAndDrafts(selectedProjectId);
-      set((state) => ({
+      set((prev) => ({
         auditReport: report,
-        reviewSession: state.reviewSession ? { ...state.reviewSession, auditReport: report } : null,
+        reviewSession: prev.reviewSession ? { ...prev.reviewSession, auditReport: report } : null,
         statusBanner: tCurrent("store.exceptionRecorded", { id: record.id }),
       }));
       return record;
@@ -1741,27 +2408,38 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   completeReviewAndMerge: async (promotions, mergeMessage) => {
-    const { selectedProjectId, activeDraftId } = get();
-    if (!selectedProjectId || !activeDraftId) return;
+    const state = get();
+    const { selectedProjectId } = state;
+    const editRefId = resolveProjectEditId(state);
+    if (!selectedProjectId || !editRefId) return;
     set({ busy: true, errorMessage: null });
     try {
       const result = await window.murasaki.review.completeAndMerge({
         projectId: selectedProjectId,
-        draftId: activeDraftId,
+        draftId: editRefId,
         promotions,
         mergeMessage,
         stopServers: true,
       });
-      set({ reviewSession: null, auditReport: null, activeTab: "canvas" });
-      await Promise.all([
+      set({
+        reviewSession: null,
+        auditReport: null,
+        activeTab: "canvas",
+        activeDraftId: null,
+      });
+      const [designSystems, projects] = await Promise.all([
+        window.murasaki.ds.list(),
+        window.murasaki.project.list(),
         get().refreshProjectAndDrafts(selectedProjectId),
         get().refreshDesignSystem(),
         get().refreshServers(),
       ]);
       set({
+        designSystems,
+        projects,
         statusBanner: tCurrent("store.reviewMerged", {
           count: result.promotionResults.length,
-          draftId: activeDraftId,
+          draftId: editRefId,
         }),
       });
     } catch (error) {
@@ -1879,6 +2557,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       applyThemePreference(settings.theme);
       set((state) => ({
         settings,
+        permissionMode:
+          patch.defaultPermissionMode !== undefined
+            ? settings.defaultPermissionMode
+            : state.permissionMode,
         viewport: patch.defaultViewport !== undefined ? settings.defaultViewport : state.viewport,
         selectedAdapterId:
           patch.defaultAdapterId !== undefined
@@ -1912,22 +2594,22 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   ensureAcpSession: async (options = {}) => {
-    const { selectedProjectId, activeDraftId } = get();
-    const targetAdapterId = options.adapterId ?? get().selectedAdapterId;
-    if (!selectedProjectId || !activeDraftId) {
+    const state = get();
+    const target = resolveActiveAcpTarget(state);
+    const targetAdapterId = options.adapterId ?? state.selectedAdapterId;
+    if (!target) {
       if (!options.silent) {
         set({ errorMessage: tCurrent("store.selectDraftForAcp") });
       }
       return false;
     }
 
-    const draftKey = `${selectedProjectId}::${activeDraftId}`;
-    const existing = get().acpSessions[draftKey];
+    const existing = state.acpSessions[target.draftKey];
     if (existing && existing.adapterId === targetAdapterId) {
       return true;
     }
 
-    const connectKey = `${draftKey}::${targetAdapterId}`;
+    const connectKey = `${target.draftKey}::${targetAdapterId}`;
     const pending = inFlightAcpConnects.get(connectKey);
     if (pending) {
       return pending;
@@ -1937,13 +2619,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       set({ acpConnecting: true, acpError: null });
       try {
         const snapshot = await window.murasaki.acp.ensureSession({
-          projectId: selectedProjectId,
-          draftId: activeDraftId,
+          projectId: target.projectId,
+          draftId: target.draftId,
           adapterId: targetAdapterId,
           skillIds: get().skills.map((s) => s.id),
         });
-        set((state) => ({
-          acpSessions: { ...state.acpSessions, [snapshot.draftKey]: snapshot },
+        set((prev) => ({
+          acpSessions: { ...prev.acpSessions, [snapshot.draftKey]: snapshot },
           acpError: null,
         }));
         return true;
@@ -1965,24 +2647,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   setAcpConfigOption: async (configId, value) => {
-    const {
-      selectedProjectId,
-      activeDraftId,
-      selectedAdapterId,
-      adapters,
-      acpConnecting,
-      acpSessions,
-    } = get();
-    const guardDraftKey = getDraftKey(selectedProjectId, activeDraftId);
-    if (acpConnecting || (guardDraftKey && acpSessions[guardDraftKey]?.isRunning)) {
+    const state = get();
+    const target = resolveActiveAcpTarget(state);
+    const { selectedAdapterId, adapters, acpConnecting, acpSessions } = state;
+    if (acpConnecting || (target && acpSessions[target.draftKey]?.isRunning)) {
       return;
     }
     const strVal = String(value);
     const activeAdapter = adapters.find((a) => a.id === selectedAdapterId);
 
-    set((state) => {
-      const nextModels = { ...state.selectedModelByAdapter };
-      const nextEfforts = { ...state.selectedEffortByAdapter };
+    set((prev) => {
+      const nextModels = { ...prev.selectedModelByAdapter };
+      const nextEfforts = { ...prev.selectedEffortByAdapter };
       if (configId === "model") {
         nextModels[selectedAdapterId] = strVal;
         const modelInfo = activeAdapter?.models.find((m) => m.value === strVal);
@@ -1996,16 +2672,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         nextEfforts[selectedAdapterId] = strVal;
       }
 
-      const draftKey =
-        selectedProjectId && activeDraftId ? `${selectedProjectId}::${activeDraftId}` : null;
-      const current = draftKey ? state.acpSessions[draftKey] : undefined;
+      const draftKey = target?.draftKey ?? null;
+      const current = draftKey ? prev.acpSessions[draftKey] : undefined;
       return {
         selectedModelByAdapter: nextModels,
         selectedEffortByAdapter: nextEfforts,
         ...(draftKey && current
           ? {
               acpSessions: {
-                ...state.acpSessions,
+                ...prev.acpSessions,
                 [draftKey]: {
                   ...current,
                   activeModel: nextModels[selectedAdapterId],
@@ -2020,18 +2695,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       };
     });
 
-    if (!selectedProjectId || !activeDraftId) return;
+    if (!target) return;
     try {
       const snapshot = await window.murasaki.acp.selectPreference({
-        projectId: selectedProjectId,
-        draftId: activeDraftId,
+        projectId: target.projectId,
+        draftId: target.draftId,
         adapterId: selectedAdapterId,
         model: get().selectedModelByAdapter[selectedAdapterId],
         effort: get().selectedEffortByAdapter[selectedAdapterId],
       });
       if (snapshot) {
-        set((state) => ({
-          acpSessions: { ...state.acpSessions, [snapshot.draftKey]: snapshot },
+        set((prev) => ({
+          acpSessions: { ...prev.acpSessions, [snapshot.draftKey]: snapshot },
         }));
       }
     } catch (error) {
@@ -2039,16 +2714,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  refreshAcpThreads: async (projectIdOverride, draftIdOverride) => {
-    const selectedProjectId = projectIdOverride ?? get().selectedProjectId;
-    const activeDraftId = draftIdOverride ?? get().activeDraftId;
-    const key = getDraftKey(selectedProjectId, activeDraftId);
-    if (!selectedProjectId || !activeDraftId || !key) return;
+  refreshAcpThreads: async (projectIdOverride, _draftIdOverride) => {
+    const target = resolveActiveAcpTarget(get());
+    const projectId = projectIdOverride ?? target?.projectId;
+    if (!projectId) return;
     if (typeof window.murasaki.acp.listThreads !== "function") return;
     try {
-      const threads = await window.murasaki.acp.listThreads(selectedProjectId, activeDraftId);
+      const threads = await window.murasaki.acp.listThreads(projectId);
       set((state) => ({
-        acpThreads: { ...state.acpThreads, [key]: threads },
+        acpThreads: { ...state.acpThreads, [projectId]: threads },
       }));
     } catch {
       // ignore transient error
@@ -2056,35 +2730,30 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   createAcpThread: async (title) => {
-    const {
-      selectedProjectId,
-      activeDraftId,
-      selectedAdapterId,
-      selectedModelByAdapter,
-      selectedEffortByAdapter,
-    } = get();
-    const key = getDraftKey(selectedProjectId, activeDraftId);
-    if (!selectedProjectId || !activeDraftId || !key) return;
+    const state = get();
+    const target = resolveActiveAcpTarget(state);
+    const { selectedAdapterId, selectedModelByAdapter, selectedEffortByAdapter } = state;
+    if (!target) return;
     try {
       const res = await window.murasaki.acp.createThread({
-        projectId: selectedProjectId,
-        draftId: activeDraftId,
+        projectId: target.projectId,
+        draftId: target.draftId,
         title,
         adapterId: selectedAdapterId,
         model: selectedModelByAdapter[selectedAdapterId],
         effort: selectedEffortByAdapter[selectedAdapterId],
       });
-      set((state) => {
-        const nextSessions = { ...state.acpSessions };
+      set((prev) => {
+        const nextSessions = { ...prev.acpSessions };
         if (res.snapshot) {
-          nextSessions[key] = res.snapshot;
+          nextSessions[target.draftKey] = res.snapshot;
         } else {
-          delete nextSessions[key];
+          delete nextSessions[target.draftKey];
         }
         return {
           acpError: null,
           acpSessions: nextSessions,
-          acpThreads: { ...state.acpThreads, [key]: res.threads },
+          acpThreads: { ...prev.acpThreads, [target.draftKey]: res.threads },
         };
       });
     } catch (error) {
@@ -2093,27 +2762,35 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   switchAcpThread: async (threadId) => {
-    const { selectedProjectId, activeDraftId } = get();
-    const key = getDraftKey(selectedProjectId, activeDraftId);
-    if (!selectedProjectId || !activeDraftId || !key) return;
+    const prevState = get();
+    const target = resolveActiveAcpTarget(prevState);
+    if (!target) return;
     try {
       const res = await window.murasaki.acp.switchThread({
-        projectId: selectedProjectId,
-        draftId: activeDraftId,
+        projectId: target.projectId,
+        draftId: target.draftId,
         threadId,
       });
+      const snap = res.snapshot;
+      const rawNextDraft = snap?.boundDraftId ?? null;
+      const validNextDraft =
+        rawNextDraft && get().drafts.some((d) => d.id === rawNextDraft && d.status === "active")
+          ? rawNextDraft
+          : null;
+      const draftChanged = validNextDraft !== get().activeDraftId;
+
       set((state) => {
         const nextSessions = { ...state.acpSessions };
-        if (res.snapshot) {
-          nextSessions[key] = res.snapshot;
+        if (snap) {
+          nextSessions[target.draftKey] = snap;
         }
-        const snap = res.snapshot;
         const enabledMatch =
           snap && state.adapters.some((a) => a.id === snap.adapterId && a.enabled);
         return {
           acpError: null,
+          activeDraftId: validNextDraft,
           acpSessions: nextSessions,
-          acpThreads: { ...state.acpThreads, [key]: res.threads },
+          acpThreads: { ...state.acpThreads, [target.draftKey]: res.threads },
           ...(enabledMatch && snap ? { selectedAdapterId: snap.adapterId } : {}),
           ...(snap?.activeModel
             ? {
@@ -2133,31 +2810,79 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             : {}),
         };
       });
+
+      if (draftChanged) {
+        if (get().workspaceMode === "project" && get().selectedProjectId) {
+          await get().refreshDraftScopedAssets();
+          void get().ensureServerRunning(validNextDraft ?? undefined, { silent: true });
+        } else if (get().workspaceMode === "design-system" && get().selectedDsId) {
+          await get().refreshDesignSystem();
+          void get().ensureDesignSystemServerRunning(
+            get().selectedDsId ?? undefined,
+            validNextDraft ?? undefined,
+          );
+        }
+      }
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+    }
+  },
+
+  switchThreadDraft: async (draftId) => {
+    const state = get();
+    const target = resolveActiveAcpTarget(state);
+    if (!target) return;
+    const draftObj = draftId ? state.drafts.find((d) => d.id === draftId) : undefined;
+    try {
+      const res = await window.murasaki.acp.switchThreadDraft({
+        projectId: target.projectId,
+        draftId,
+        reason: "user",
+        title: draftObj?.title,
+      });
+      set((prev) => {
+        const nextSessions = { ...prev.acpSessions };
+        if (res.snapshot) {
+          nextSessions[target.draftKey] = res.snapshot;
+        }
+        return {
+          acpError: null,
+          activeDraftId: draftId,
+          acpSessions: nextSessions,
+          acpThreads: { ...prev.acpThreads, [target.draftKey]: res.threads },
+        };
+      });
+      if (state.workspaceMode === "project" && state.selectedProjectId) {
+        await get().refreshDraftScopedAssets();
+        void get().ensureServerRunning(draftId ?? undefined, { silent: true });
+      } else if (state.workspaceMode === "design-system" && state.selectedDsId) {
+        await get().refreshDesignSystem();
+        void get().ensureDesignSystemServerRunning(state.selectedDsId, draftId ?? undefined);
+      }
     } catch (error) {
       set({ errorMessage: toErrMessage(error) });
     }
   },
 
   deleteAcpThread: async (threadId) => {
-    const { selectedProjectId, activeDraftId } = get();
-    const key = getDraftKey(selectedProjectId, activeDraftId);
-    if (!selectedProjectId || !activeDraftId || !key) return;
+    const target = resolveActiveAcpTarget(get());
+    if (!target) return;
     try {
       const res = await window.murasaki.acp.deleteThread({
-        projectId: selectedProjectId,
-        draftId: activeDraftId,
+        projectId: target.projectId,
+        draftId: target.draftId,
         threadId,
       });
       set((state) => {
         const nextSessions = { ...state.acpSessions };
         if (res.snapshot) {
-          nextSessions[key] = res.snapshot;
+          nextSessions[target.draftKey] = res.snapshot;
         } else {
-          delete nextSessions[key];
+          delete nextSessions[target.draftKey];
         }
         return {
           acpSessions: nextSessions,
-          acpThreads: { ...state.acpThreads, [key]: res.threads },
+          acpThreads: { ...state.acpThreads, [target.draftKey]: res.threads },
         };
       });
     } catch (error) {
@@ -2165,10 +2890,85 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
+  addReferenceDir: (dir) => {
+    const target = resolveActiveAcpTarget(get());
+    if (!target) return;
+    const clean = dir.trim();
+    if (!clean) return;
+    set((state) => {
+      const existing = state.referenceDirsByAsset[target.draftKey] ?? [];
+      if (existing.includes(clean)) return state;
+      return {
+        referenceDirsByAsset: {
+          ...state.referenceDirsByAsset,
+          [target.draftKey]: [...existing, clean],
+        },
+      };
+    });
+  },
+
+  removeReferenceDir: (dir) => {
+    const target = resolveActiveAcpTarget(get());
+    if (!target) return;
+    set((state) => {
+      const existing = state.referenceDirsByAsset[target.draftKey] ?? [];
+      return {
+        referenceDirsByAsset: {
+          ...state.referenceDirsByAsset,
+          [target.draftKey]: existing.filter((d) => d !== dir),
+        },
+      };
+    });
+  },
+
+  addChatAttachments: (items) => {
+    const target = resolveActiveAcpTarget(get());
+    if (!target || items.length === 0) return;
+    set((state) => {
+      const existing = state.pendingAttachmentsByAsset[target.draftKey] ?? [];
+      const existingIds = new Set(existing.map((a) => a.id));
+      const deduped = items.filter((a) => !existingIds.has(a.id));
+      if (deduped.length === 0) return state;
+      return {
+        pendingAttachmentsByAsset: {
+          ...state.pendingAttachmentsByAsset,
+          [target.draftKey]: [...existing, ...deduped],
+        },
+      };
+    });
+  },
+
+  removeChatAttachment: (id) => {
+    const target = resolveActiveAcpTarget(get());
+    if (!target) return;
+    set((state) => {
+      const existing = state.pendingAttachmentsByAsset[target.draftKey] ?? [];
+      return {
+        pendingAttachmentsByAsset: {
+          ...state.pendingAttachmentsByAsset,
+          [target.draftKey]: existing.filter((a) => a.id !== id),
+        },
+      };
+    });
+  },
+
+  clearChatAttachments: () => {
+    const target = resolveActiveAcpTarget(get());
+    if (!target) return;
+    set((state) => ({
+      pendingAttachmentsByAsset: {
+        ...state.pendingAttachmentsByAsset,
+        [target.draftKey]: [],
+      },
+    }));
+  },
+
   sendAcpPrompt: async (userText) => {
+    const state = get();
+    const target = resolveActiveAcpTarget(state);
     const {
-      selectedProjectId,
-      activeDraftId,
+      workspaceMode,
+      selectedDsId,
       activeRoute,
       selectedElement,
       selectedElements,
@@ -2179,8 +2979,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       selectedAdapterId,
       selectedModelByAdapter,
       selectedEffortByAdapter,
-    } = get();
-    if (!selectedProjectId || !activeDraftId) {
+    } = state;
+    if (!target) {
       set({ errorMessage: tCurrent("store.selectDraftFirst") });
       return;
     }
@@ -2189,10 +2989,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       (c) => checkedCommentIds.includes(c.id) && c.status !== "closed",
     );
     const allSkillIds = skills.map((s) => s.id);
+    const pendingAttachments = state.pendingAttachmentsByAsset[target.draftKey] ?? [];
+    const referenceDirs = state.referenceDirsByAsset[target.draftKey] ?? [];
 
     const context: AcpContextPayload = {
-      projectId: selectedProjectId,
-      draftId: activeDraftId,
+      projectId: target.projectId,
+      draftId: target.draftId,
+      readOnlyBaseline: target.readOnlyBaseline,
+      permissionMode: state.permissionMode,
+      ...(workspaceMode === "design-system" && selectedDsId
+        ? { designSystemId: selectedDsId }
+        : {}),
       adapterId: selectedAdapterId,
       model: selectedModelByAdapter[selectedAdapterId],
       effort: selectedEffortByAdapter[selectedAdapterId],
@@ -2202,29 +3009,46 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       selectedElements: selectedElements.length > 0 ? selectedElements : undefined,
       comments: checkedComments,
       screenshots: lastCapture?.screenshots,
+      ...(pendingAttachments.length > 0
+        ? {
+            attachments: pendingAttachments.map(({ previewDataUrl: _preview, ...rest }) => rest),
+          }
+        : {}),
+      ...(referenceDirs.length > 0 ? { referenceDirs } : {}),
       skillHints: skills.map((s) => ({ id: s.id, summary: s.description })),
     };
 
-    const key = getDraftKey(selectedProjectId, activeDraftId);
-    const existingSnap = key ? get().acpSessions[key] : undefined;
+    const existingSnap = get().acpSessions[target.draftKey];
     const hasLiveMatchingSession =
       Boolean(existingSnap?.connected) && existingSnap?.adapterId === selectedAdapterId;
     const isAlreadyRunning = Boolean(existingSnap?.isRunning);
 
-    set({
+    set((prev) => ({
       acpError: null,
       checkedCommentIds: [],
+      pendingAttachmentsByAsset: {
+        ...prev.pendingAttachmentsByAsset,
+        [target.draftKey]: [],
+      },
       ...(!hasLiveMatchingSession && !isAlreadyRunning
         ? { acpConnecting: true, connectingAdapterId: selectedAdapterId }
         : {}),
-    });
+    }));
 
     try {
       const res = await window.murasaki.acp.sendPrompt(userText, context);
+      const stillOnTarget = resolveActiveAcpTarget(get())?.draftKey === target.draftKey;
       if (!res.queued) {
-        await get().refreshDraftScopedAssets();
-      } else {
-        void get().refreshAcpThreads(selectedProjectId, activeDraftId);
+        if (stillOnTarget && get().workspaceMode === "project") {
+          await get().refreshDraftScopedAssets();
+        } else if (stillOnTarget) {
+          await get().refreshActiveAcpSession();
+        }
+        if (stillOnTarget && get().workspaceMode === "design-system") {
+          void get().refreshDesignSystem();
+        }
+      } else if (stillOnTarget) {
+        void get().refreshAcpThreads(target.projectId, target.draftId);
       }
     } catch (error) {
       const msg = toErrMessage(error);
@@ -2238,70 +3062,88 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   removeQueuedPrompt: async (queueId) => {
-    const { selectedProjectId, activeDraftId } = get();
-    const key = getDraftKey(selectedProjectId, activeDraftId);
-    if (!selectedProjectId || !activeDraftId || !key) return;
+    const target = resolveActiveAcpTarget(get());
+    if (!target) return;
     const snap = await window.murasaki.acp.removeQueuedPrompt(
-      selectedProjectId,
-      activeDraftId,
+      target.projectId,
+      target.draftId,
       queueId,
     );
     if (snap) {
       set((state) => ({
-        acpSessions: { ...state.acpSessions, [key]: snap },
+        acpSessions: { ...state.acpSessions, [target.draftKey]: snap },
       }));
     }
   },
 
   promoteQueuedPrompt: async (queueId) => {
-    const { selectedProjectId, activeDraftId } = get();
-    const key = getDraftKey(selectedProjectId, activeDraftId);
-    if (!selectedProjectId || !activeDraftId || !key) return;
+    const target = resolveActiveAcpTarget(get());
+    if (!target) return;
     const snap = await window.murasaki.acp.promoteQueuedPrompt(
-      selectedProjectId,
-      activeDraftId,
+      target.projectId,
+      target.draftId,
       queueId,
     );
     if (snap) {
       set((state) => ({
-        acpSessions: { ...state.acpSessions, [key]: snap },
+        acpSessions: { ...state.acpSessions, [target.draftKey]: snap },
       }));
     }
   },
 
   resolveAcpPermission: async (requestId, decision) => {
-    const { selectedProjectId, activeDraftId } = get();
-    if (!selectedProjectId || !activeDraftId) return;
+    const target = resolveActiveAcpTarget(get());
+    if (!target) return;
     await window.murasaki.acp.resolvePermission(
-      selectedProjectId,
-      activeDraftId,
+      target.projectId,
+      target.draftId,
       requestId,
       decision,
     );
   },
 
+  resolveAcpQuestion: async (requestId, decision) => {
+    const target = resolveActiveAcpTarget(get());
+    if (!target) return;
+    await window.murasaki.acp.resolveQuestion(
+      target.projectId,
+      target.draftId,
+      requestId,
+      decision,
+    );
+  },
+
+  focusCanvasFrame: (frameId) => {
+    set((state) => ({
+      ...(state.workspaceMode === "project" ? { activeTab: "canvas" as const } : {}),
+      selectedFrameId: frameId,
+    }));
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("murasaki:focus-frame", { detail: { frameId } }));
+    }
+  },
+
   cancelAcpTurn: async () => {
-    const { selectedProjectId, activeDraftId } = get();
+    const target = resolveActiveAcpTarget(get());
     set({ acpConnecting: false, connectingAdapterId: null });
-    if (!selectedProjectId || !activeDraftId) return;
-    await window.murasaki.acp.cancelTurn(selectedProjectId, activeDraftId);
+    if (!target) return;
+    await window.murasaki.acp.cancelTurn(target.projectId, target.draftId);
   },
 
   rollbackAcpToMessage: async (messageId) => {
-    const { selectedProjectId, activeDraftId } = get();
-    if (!selectedProjectId || !activeDraftId) return "";
+    const target = resolveActiveAcpTarget(get());
+    if (!target) return "";
     try {
       const res = await window.murasaki.acp.rollbackToMessage(
-        selectedProjectId,
-        activeDraftId,
+        target.projectId,
+        target.draftId,
         messageId,
       );
-      const draftKey = getDraftKey(selectedProjectId, activeDraftId);
       const nextSnapshot = res.snapshot;
-      if (draftKey && nextSnapshot) {
+      if (nextSnapshot) {
         set((state) => ({
           acpError: null,
-          acpSessions: { ...state.acpSessions, [draftKey]: nextSnapshot },
+          acpSessions: { ...state.acpSessions, [target.draftKey]: nextSnapshot },
         }));
       }
       return res.restoredText;
@@ -2322,30 +3164,193 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (event.type === "session_state") {
       let shouldRefreshThreads = false;
       set((state) => {
-        const currentKey = getDraftKey(state.selectedProjectId, state.activeDraftId);
-        const clearConnecting =
-          currentKey === event.snapshot.draftKey &&
-          (event.snapshot.connected || event.snapshot.isRunning);
-        if (
-          currentKey === event.snapshot.draftKey &&
-          event.snapshot.messages.length > 0 &&
-          !(state.acpThreads[currentKey] ?? []).some((t) => t.id === event.snapshot.threadId)
-        ) {
+        const snap = event.snapshot;
+        const currentKey = resolveActiveAcpTarget(state)?.draftKey ?? null;
+        const draftThreads = state.acpThreads[snap.draftKey] ?? [];
+        const existingThread = draftThreads.find((t) => t.id === snap.threadId);
+        const existingSnap = state.acpSessions[snap.draftKey];
+        const isBackgroundInactiveThread =
+          Boolean(existingThread && !existingThread.isActive) &&
+          existingSnap?.threadId !== snap.threadId;
+
+        if (currentKey === snap.draftKey && snap.messages.length > 0 && !existingThread) {
           shouldRefreshThreads = true;
         }
+
+        const nextThreads = existingThread
+          ? draftThreads.map((t) =>
+              t.id === snap.threadId
+                ? {
+                    ...t,
+                    isRunning: snap.isRunning,
+                    pendingPermissionCount: snap.pendingPermissions.length,
+                  }
+                : t,
+            )
+          : draftThreads;
+
+        const clearConnecting =
+          currentKey === snap.draftKey &&
+          !isBackgroundInactiveThread &&
+          (snap.connected || snap.isRunning);
+
         return {
-          acpSessions: {
-            ...state.acpSessions,
-            [event.snapshot.draftKey]: event.snapshot,
-          },
+          ...(existingThread
+            ? { acpThreads: { ...state.acpThreads, [snap.draftKey]: nextThreads } }
+            : {}),
+          ...(!isBackgroundInactiveThread
+            ? {
+                acpSessions: {
+                  ...state.acpSessions,
+                  [snap.draftKey]: snap,
+                },
+                ...(currentKey === snap.draftKey && snap.permissionMode
+                  ? { permissionMode: snap.permissionMode }
+                  : {}),
+              }
+            : {}),
           ...(clearConnecting ? { acpConnecting: false, connectingAdapterId: null } : {}),
         };
       });
       if (shouldRefreshThreads) {
         void get().refreshAcpThreads();
       }
-    } else if (event.type === "turn_finished") {
-      void get().refreshAcpThreads();
+      return;
+    }
+
+    if (event.type === "thought_chunk") {
+      set((state) => {
+        const snap = state.acpSessions[event.draftKey];
+        if (!snap) return state;
+        if (event.threadId && snap.threadId !== event.threadId) return state;
+        let touched = false;
+        const nextMessages = snap.messages.map((m) => {
+          if (m.id !== event.messageId) return m;
+          touched = true;
+          const prevParts = m.parts ?? [];
+          const last = prevParts[prevParts.length - 1];
+          const nextParts: AcpMessagePart[] =
+            last && last.type === "thinking"
+              ? [...prevParts.slice(0, -1), { ...last, text: last.text + event.delta }]
+              : [
+                  ...prevParts,
+                  {
+                    type: "thinking",
+                    id: `th-${m.id}-${prevParts.length}`,
+                    text: event.delta,
+                  },
+                ];
+          return {
+            ...m,
+            thoughtText: (m.thoughtText ?? "") + event.delta,
+            parts: nextParts,
+          };
+        });
+        if (!touched) return state;
+        return {
+          acpSessions: {
+            ...state.acpSessions,
+            [event.draftKey]: { ...snap, messages: nextMessages },
+          },
+        };
+      });
+      return;
+    }
+
+    if (event.type === "chunk") {
+      set((state) => {
+        const snap = state.acpSessions[event.draftKey];
+        if (!snap) return state;
+        if (event.threadId && snap.threadId !== event.threadId) return state;
+        let touched = false;
+        const nextMessages = snap.messages.map((m) => {
+          if (m.id !== event.messageId) return m;
+          touched = true;
+          const prevParts = m.parts ?? [];
+          const last = prevParts[prevParts.length - 1];
+          const nextParts: AcpMessagePart[] =
+            last && last.type === "text"
+              ? [...prevParts.slice(0, -1), { ...last, text: last.text + event.delta }]
+              : [
+                  ...prevParts,
+                  {
+                    type: "text",
+                    id: `tx-${m.id}-${prevParts.length}`,
+                    text: event.delta,
+                  },
+                ];
+          return { ...m, text: m.text + event.delta, parts: nextParts };
+        });
+        if (!touched) return state;
+        return {
+          acpSessions: {
+            ...state.acpSessions,
+            [event.draftKey]: { ...snap, messages: nextMessages },
+          },
+        };
+      });
+      return;
+    }
+
+    if (event.type === "tool_call") {
+      set((state) => {
+        const snap = state.acpSessions[event.draftKey];
+        if (!snap) return state;
+        if (event.threadId && snap.threadId !== event.threadId) return state;
+        const targetMsgId =
+          event.messageId ?? [...snap.messages].reverse().find((m) => m.role === "assistant")?.id;
+        if (!targetMsgId) return state;
+        let touched = false;
+        const nextMessages = snap.messages.map((m) => {
+          if (m.id !== targetMsgId) return m;
+          touched = true;
+          const prevCalls = m.toolCalls ?? [];
+          const idx = prevCalls.findIndex((tc) => tc.toolCallId === event.toolCall.toolCallId);
+          const nextCalls =
+            idx >= 0
+              ? prevCalls.map((tc, i) => (i === idx ? event.toolCall : tc))
+              : [...prevCalls, event.toolCall];
+
+          const prevParts = m.parts ?? [];
+          const partIdx = prevParts.findIndex(
+            (p) => p.type === "tool" && p.id === event.toolCall.toolCallId,
+          );
+          const nextParts: AcpMessagePart[] =
+            partIdx >= 0
+              ? prevParts.map((p, i) =>
+                  i === partIdx
+                    ? { type: "tool", id: event.toolCall.toolCallId, toolCall: event.toolCall }
+                    : p,
+                )
+              : [
+                  ...prevParts,
+                  { type: "tool", id: event.toolCall.toolCallId, toolCall: event.toolCall },
+                ];
+          return { ...m, toolCalls: nextCalls, parts: nextParts };
+        });
+        if (!touched) return state;
+        return {
+          acpSessions: {
+            ...state.acpSessions,
+            [event.draftKey]: { ...snap, messages: nextMessages },
+          },
+        };
+      });
+      return;
+    }
+
+    if (event.type === "turn_finished") {
+      const state = get();
+      const currentTarget = resolveActiveAcpTarget(state);
+      if (currentTarget?.draftKey === event.draftKey) {
+        void get().refreshAcpThreads();
+        if (state.workspaceMode === "project") {
+          void get().loadCanvas();
+          void get().refreshProjectResolvedDs();
+        } else if (state.workspaceMode === "design-system") {
+          void get().refreshDesignSystem();
+        }
+      }
     }
   },
 }));

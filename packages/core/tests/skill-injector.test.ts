@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { execa } from "execa";
@@ -14,7 +14,7 @@ import {
   ProjectService,
 } from "../src/index.js";
 
-describe("Provider-Native Skill Injection (Multica Pattern)", () => {
+describe("Provider-Native Skill Injection (Global Store + Workspace Symlinks)", () => {
   let homeDir = "";
 
   afterEach(async () => {
@@ -24,21 +24,29 @@ describe("Provider-Native Skill Injection (Multica Pattern)", () => {
     }
   });
 
-  it("materializes SKILL.md into provider-native workspace directories, keeps git status spotless via info/exclude, cleans up disabled skills, and parses explicit /skill-id invocations", async () => {
+  it("syncs global skills, symlinks provider directories at workspace root, keeps git repos spotless, and parses /skill-id invocations", async () => {
     homeDir = await mkdtemp(path.join(os.tmpdir(), "murasaki-skill-inject-"));
     const dsService = new DesignSystemService({ homeDir });
     await dsService.init({ id: "sk-ds", name: "Skill DS" });
     await dsService.release("sk-ds", { version: "0.1.0" });
 
     const projectService = new ProjectService({ homeDir, designSystemService: dsService });
-    await projectService.init({ id: "sk-app", name: "Skill App", designSystemId: "sk-ds" });
+    const proj = await projectService.init({
+      id: "sk-app",
+      name: "Skill App",
+      designSystemId: "sk-ds",
+    });
 
     const draftService = new DraftService({ homeDir, projectService });
     const draft = await draftService.create("sk-app", { id: "req-sk", title: "Skill Injection" });
 
-    // 1. Materialize into Claude Code native directory (.claude/skills/)
+    const workspaceRoot = projectService.homeStore.getProjectWorkspaceDir("sk-app");
+    const globalSkillsDir = projectService.homeStore.getGlobalSkillsDir();
+
+    // 1. Symlink into Claude Code native directory (.claude/skills -> ~/.murasaki/runtime/skills)
     const claudeResult = await materializeProviderSkills({
-      workDir: draft.worktreePath,
+      workDir: workspaceRoot,
+      globalSkillsDir,
       adapterId: "claude-code",
       skills: [
         {
@@ -55,24 +63,25 @@ describe("Provider-Native Skill Injection (Multica Pattern)", () => {
     });
 
     expect(claudeResult.writtenSkills).toHaveLength(2);
-    const claudeSkillPath = path.join(
-      draft.worktreePath,
-      ".claude",
-      "skills",
-      "design-page",
-      "SKILL.md",
-    );
+    const claudeSkillsRoot = path.join(workspaceRoot, ".claude", "skills");
+    expect((await lstat(claudeSkillsRoot)).isSymbolicLink()).toBe(true);
+    expect(await realpath(claudeSkillsRoot)).toBe(await realpath(globalSkillsDir));
+
+    const claudeSkillPath = path.join(claudeSkillsRoot, "design-page", "SKILL.md");
     expect(existsSync(claudeSkillPath)).toBe(true);
     const content = await readFile(claudeSkillPath, "utf8");
     expect(content).toContain("name: design-page");
 
-    // Git working tree MUST remain completely clean via worktree info/exclude
-    const gitStatus = await execa("git", ["status", "--short"], { cwd: draft.worktreePath });
-    expect(gitStatus.stdout.trim()).toBe("");
+    // Both main/ and drafts/<id>/ remain 100% untouched by agent config files
+    const mainStatus = await execa("git", ["status", "--short"], { cwd: proj.sandboxPath });
+    expect(mainStatus.stdout.trim()).toBe("");
+    const draftStatus = await execa("git", ["status", "--short"], { cwd: draft.worktreePath });
+    expect(draftStatus.stdout.trim()).toBe("");
 
-    // 2. Disable `ds-author` -> old managed skill dir is removed automatically
+    // 2. Disable `ds-author` -> removed from global skills store and immediately reflected via symlink
     await materializeProviderSkills({
-      workDir: draft.worktreePath,
+      workDir: workspaceRoot,
+      globalSkillsDir,
       adapterId: "claude-code",
       skills: [
         {
@@ -82,15 +91,15 @@ describe("Provider-Native Skill Injection (Multica Pattern)", () => {
         },
       ],
     });
-    expect(
-      existsSync(path.join(draft.worktreePath, ".claude", "skills", "ds-author", "SKILL.md")),
-    ).toBe(false);
+    expect(existsSync(path.join(globalSkillsDir, "ds-author", "SKILL.md"))).toBe(false);
+    expect(existsSync(path.join(claudeSkillsRoot, "ds-author", "SKILL.md"))).toBe(false);
     expect(existsSync(claudeSkillPath)).toBe(true);
 
-    // 3. Switch to Codex with Loopback HTTP MCP -> writes AGENTS.md, .agents/skills/, CODEX_HOME/skills/, and [mcp_servers.murasaki]
-    const codexHome = path.join(homeDir, "runtime", "codex-home", "sk-app--req-sk");
+    // 3. Switch to Codex with Loopback HTTP MCP -> symlinks .agents/skills/ & CODEX_HOME/skills/ + [mcp_servers.murasaki]
+    const codexHome = path.join(homeDir, "runtime", "codex-home", "sk-app");
     const codexResult = await materializeProviderSkills({
-      workDir: draft.worktreePath,
+      workDir: workspaceRoot,
+      globalSkillsDir,
       adapterId: "codex",
       codexHomeDir: codexHome,
       mcpServer: {
@@ -113,38 +122,31 @@ describe("Provider-Native Skill Injection (Multica Pattern)", () => {
     expect(codexToml).toContain("[mcp_servers.murasaki]");
     expect(codexToml).toContain('url = "http://127.0.0.1:43210/mcp"');
     expect(codexToml).toContain('bearer_token_env_var = "MURASAKI_MCP_BEARER_TOKEN"');
+    expect((await lstat(path.join(workspaceRoot, ".agents", "skills"))).isSymbolicLink()).toBe(
+      true,
+    );
     expect(
-      existsSync(path.join(draft.worktreePath, ".agents", "skills", "design-page", "SKILL.md")),
+      existsSync(path.join(workspaceRoot, ".agents", "skills", "design-page", "SKILL.md")),
     ).toBe(true);
+    expect((await lstat(path.join(codexHome, "skills"))).isSymbolicLink()).toBe(true);
     expect(existsSync(path.join(codexHome, "skills", "design-page", "SKILL.md"))).toBe(true);
-    expect(existsSync(claudeSkillPath)).toBe(false);
 
-    // Managed AGENTS.md exists and stays invisible to `git status`
-    const managedAgents = await readFile(path.join(draft.worktreePath, "AGENTS.md"), "utf8");
+    // Managed AGENTS.md lives at workspace root while git repositories stay clean
+    const managedAgents = await readFile(path.join(workspaceRoot, "AGENTS.md"), "utf8");
     expect(managedAgents).toContain("murasaki:managed-agents-md");
-    const excludeContent = await readFile(
-      path.join(draft.worktreePath, ".git", "info", "exclude"),
-      "utf8",
-    ).catch(async () => {
-      const gitDirOut = await execa("git", ["rev-parse", "--git-path", "info/exclude"], {
-        cwd: draft.worktreePath,
-      });
-      return readFile(path.resolve(draft.worktreePath, gitDirOut.stdout.trim()), "utf8");
-    });
-    expect(excludeContent).toContain("AGENTS.md");
-    const gitStatusAfterAgents = await execa("git", ["status", "--short"], {
-      cwd: draft.worktreePath,
-    });
-    expect(gitStatusAfterAgents.stdout.trim()).toBe("");
+    expect(
+      (await execa("git", ["status", "--short"], { cwd: draft.worktreePath })).stdout.trim(),
+    ).toBe("");
 
     // User-authored AGENTS.md without Murasaki marker MUST never be clobbered
-    await writeFile(path.join(draft.worktreePath, "AGENTS.md"), "# Custom User Rules\n", "utf8");
+    await writeFile(path.join(workspaceRoot, "AGENTS.md"), "# Custom User Rules\n", "utf8");
     await materializeProviderSkills({
-      workDir: draft.worktreePath,
+      workDir: workspaceRoot,
+      globalSkillsDir,
       adapterId: "codex",
       skills: [{ id: "design-page", description: "Build pages", content: "# Design Page" }],
     });
-    expect(await readFile(path.join(draft.worktreePath, "AGENTS.md"), "utf8")).toBe(
+    expect(await readFile(path.join(workspaceRoot, "AGENTS.md"), "utf8")).toBe(
       "# Custom User Rules\n",
     );
 

@@ -8,7 +8,8 @@ export interface PersistedAgentThread {
   id: string;
   draftKey: string;
   projectId: string;
-  draftId: string;
+  draftId: string | null;
+  boundDraftId: string | null;
   title: string;
   activeAdapterId: string;
   activeModel?: string;
@@ -22,7 +23,7 @@ export interface PersistedAgentThread {
 export interface PersistedSessionMeta {
   draftKey: string;
   projectId: string;
-  draftId: string;
+  draftId?: string | null;
   activeAdapterId: string;
   activeModel?: string;
   activeEffort?: string;
@@ -37,9 +38,12 @@ export interface PersistedChatMessage {
   adapterId?: string;
   model?: string;
   text: string;
+  thoughtText?: string;
   stopReason?: string;
   toolCallsJson?: string;
-  handoffNotice?: string;
+  partsJson?: string;
+  markerKind?: string;
+  markerMetaJson?: string;
   timestamp: string;
 }
 
@@ -88,8 +92,8 @@ function sanitizeKeyForFilename(value: string): string {
 
 /**
  * WAL-backed SQLite persistence using Node 24 / Electron 45 built-in `node:sqlite`.
- * Owns durable Draft agent chat history, per-harness native thread handles, provider
- * capability/model caches, and schema-ready comment tables.
+ * Owns durable project-scoped agent threads (each carrying its mutable `bound_draft_id` branch
+ * pointer), per-harness native thread handles, CoT/tool-call history, provider caches, and comments.
  */
 export class MurasakiStateDb {
   readonly homeDir: string;
@@ -113,40 +117,57 @@ export class MurasakiStateDb {
       PRAGMA foreign_keys = ON;
 
       CREATE TABLE IF NOT EXISTS agent_sessions (
-        draft_key TEXT PRIMARY KEY,
-        project_id TEXT NOT NULL,
-        draft_id TEXT NOT NULL,
+        asset_key TEXT PRIMARY KEY,
         active_adapter_id TEXT NOT NULL,
         active_model TEXT,
         active_effort TEXT,
         updated_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS agent_threads (
+        id TEXT PRIMARY KEY,
+        asset_key TEXT NOT NULL,
+        bound_draft_id TEXT,
+        title TEXT NOT NULL,
+        active_adapter_id TEXT NOT NULL,
+        active_model TEXT,
+        active_effort TEXT,
+        is_active INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_agent_threads_asset
+        ON agent_threads (asset_key, updated_at DESC);
+
       CREATE TABLE IF NOT EXISTS agent_messages (
         id TEXT PRIMARY KEY,
-        draft_key TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
         seq INTEGER NOT NULL,
         role TEXT NOT NULL,
         adapter_id TEXT,
         model TEXT,
         text TEXT NOT NULL,
+        thought_text TEXT,
         stop_reason TEXT,
         tool_calls_json TEXT,
-        handoff_notice TEXT,
+        parts_json TEXT,
+        marker_kind TEXT,
+        marker_meta_json TEXT,
         timestamp TEXT NOT NULL
       );
 
-      CREATE INDEX IF NOT EXISTS idx_agent_messages_draft_seq
-        ON agent_messages (draft_key, seq);
+      CREATE INDEX IF NOT EXISTS idx_agent_messages_thread_seq
+        ON agent_messages (thread_id, seq);
 
       CREATE TABLE IF NOT EXISTS agent_provider_threads (
-        draft_key TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
         adapter_id TEXT NOT NULL,
         native_thread_id TEXT NOT NULL,
         last_synced_seq INTEGER NOT NULL DEFAULT 0,
         cwd TEXT NOT NULL,
         updated_at TEXT NOT NULL,
-        PRIMARY KEY (draft_key, adapter_id)
+        PRIMARY KEY (thread_id, adapter_id)
       );
 
       CREATE TABLE IF NOT EXISTS provider_cache (
@@ -185,42 +206,31 @@ export class MurasakiStateDb {
 
       CREATE INDEX IF NOT EXISTS idx_comment_messages_thread
         ON comment_messages (thread_id, created_at);
-
-      CREATE TABLE IF NOT EXISTS agent_threads (
-        id TEXT PRIMARY KEY,
-        draft_key TEXT NOT NULL,
-        project_id TEXT NOT NULL,
-        draft_id TEXT NOT NULL,
-        title TEXT NOT NULL,
-        active_adapter_id TEXT NOT NULL,
-        active_model TEXT,
-        active_effort TEXT,
-        is_active INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_agent_threads_draft
-        ON agent_threads (draft_key, updated_at DESC);
     `);
+    const columns = db.prepare("PRAGMA table_info(agent_messages)").all() as Array<{
+      name?: string;
+    }>;
+    if (!columns.some((c) => c.name === "parts_json")) {
+      db.exec("ALTER TABLE agent_messages ADD COLUMN parts_json TEXT");
+    }
     this.db = db;
     return db;
   }
 
-  getSessionMeta(draftKey: string): PersistedSessionMeta | null {
+  getSessionMeta(assetKey: string): PersistedSessionMeta | null {
     const row = this.getDb()
       .prepare(
-        `SELECT draft_key, project_id, draft_id, active_adapter_id, active_model, active_effort, updated_at
-         FROM agent_sessions WHERE draft_key = ?`,
+        `SELECT asset_key, active_adapter_id, active_model, active_effort, updated_at
+         FROM agent_sessions WHERE asset_key = ?`,
       )
-      .get(draftKey) as Record<string, unknown> | undefined;
+      .get(assetKey) as Record<string, unknown> | undefined;
     if (!row) {
       return null;
     }
+    const key = String(row.asset_key);
     return {
-      draftKey: String(row.draft_key),
-      projectId: String(row.project_id),
-      draftId: String(row.draft_id),
+      draftKey: key,
+      projectId: key,
       activeAdapterId: String(row.active_adapter_id),
       activeModel: typeof row.active_model === "string" ? row.active_model : undefined,
       activeEffort: typeof row.active_effort === "string" ? row.active_effort : undefined,
@@ -232,9 +242,9 @@ export class MurasakiStateDb {
     const updatedAt = meta.updatedAt ?? new Date().toISOString();
     this.getDb()
       .prepare(
-        `INSERT INTO agent_sessions (draft_key, project_id, draft_id, active_adapter_id, active_model, active_effort, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (draft_key) DO UPDATE SET
+        `INSERT INTO agent_sessions (asset_key, active_adapter_id, active_model, active_effort, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (asset_key) DO UPDATE SET
            active_adapter_id = excluded.active_adapter_id,
            active_model = excluded.active_model,
            active_effort = excluded.active_effort,
@@ -242,8 +252,6 @@ export class MurasakiStateDb {
       )
       .run(
         meta.draftKey,
-        meta.projectId,
-        meta.draftId,
         meta.activeAdapterId,
         meta.activeModel ?? null,
         meta.activeEffort ?? null,
@@ -251,41 +259,44 @@ export class MurasakiStateDb {
       );
   }
 
-  listMessages(draftKey: string): PersistedChatMessage[] {
+  listMessages(threadId: string): PersistedChatMessage[] {
     const rows = this.getDb()
       .prepare(
-        `SELECT id, draft_key, seq, role, adapter_id, model, text, stop_reason, tool_calls_json, handoff_notice, timestamp
-         FROM agent_messages WHERE draft_key = ? ORDER BY seq ASC`,
+        `SELECT id, thread_id, seq, role, adapter_id, model, text, thought_text, stop_reason, tool_calls_json, parts_json, marker_kind, marker_meta_json, timestamp
+         FROM agent_messages WHERE thread_id = ? ORDER BY seq ASC`,
       )
-      .all(draftKey) as Array<Record<string, unknown>>;
+      .all(threadId) as Array<Record<string, unknown>>;
 
     return rows.map((row) => ({
       id: String(row.id),
-      draftKey: String(row.draft_key),
+      draftKey: String(row.thread_id),
       seq: Number(row.seq),
       role: row.role as PersistedChatMessage["role"],
       adapterId: typeof row.adapter_id === "string" ? row.adapter_id : undefined,
       model: typeof row.model === "string" ? row.model : undefined,
       text: String(row.text),
+      thoughtText: typeof row.thought_text === "string" ? row.thought_text : undefined,
       stopReason: typeof row.stop_reason === "string" ? row.stop_reason : undefined,
       toolCallsJson: typeof row.tool_calls_json === "string" ? row.tool_calls_json : undefined,
-      handoffNotice: typeof row.handoff_notice === "string" ? row.handoff_notice : undefined,
+      partsJson: typeof row.parts_json === "string" ? row.parts_json : undefined,
+      markerKind: typeof row.marker_kind === "string" ? row.marker_kind : undefined,
+      markerMetaJson: typeof row.marker_meta_json === "string" ? row.marker_meta_json : undefined,
       timestamp: String(row.timestamp),
     }));
   }
 
-  getNextMessageSeq(draftKey: string): number {
+  getNextMessageSeq(threadId: string): number {
     const row = this.getDb()
-      .prepare("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM agent_messages WHERE draft_key = ?")
-      .get(draftKey) as Record<string, unknown> | undefined;
+      .prepare("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM agent_messages WHERE thread_id = ?")
+      .get(threadId) as Record<string, unknown> | undefined;
     return Number(row?.max_seq ?? 0) + 1;
   }
 
   insertMessage(msg: PersistedChatMessage): void {
     this.getDb()
       .prepare(
-        `INSERT INTO agent_messages (id, draft_key, seq, role, adapter_id, model, text, stop_reason, tool_calls_json, handoff_notice, timestamp)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO agent_messages (id, thread_id, seq, role, adapter_id, model, text, thought_text, stop_reason, tool_calls_json, parts_json, marker_kind, marker_meta_json, timestamp)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         msg.id,
@@ -295,9 +306,12 @@ export class MurasakiStateDb {
         msg.adapterId ?? null,
         msg.model ?? null,
         msg.text,
+        msg.thoughtText ?? null,
         msg.stopReason ?? null,
         msg.toolCallsJson ?? null,
-        msg.handoffNotice ?? null,
+        msg.partsJson ?? null,
+        msg.markerKind ?? null,
+        msg.markerMetaJson ?? null,
         msg.timestamp,
       );
   }
@@ -306,11 +320,14 @@ export class MurasakiStateDb {
     id: string,
     patch: {
       text?: string;
+      thoughtText?: string;
       stopReason?: string;
       toolCallsJson?: string;
+      partsJson?: string;
       adapterId?: string;
       model?: string;
-      handoffNotice?: string;
+      markerKind?: string;
+      markerMetaJson?: string;
     },
   ): void {
     const sets: string[] = [];
@@ -318,6 +335,10 @@ export class MurasakiStateDb {
     if (patch.text !== undefined) {
       sets.push("text = ?");
       params.push(patch.text);
+    }
+    if (patch.thoughtText !== undefined) {
+      sets.push("thought_text = ?");
+      params.push(patch.thoughtText);
     }
     if (patch.stopReason !== undefined) {
       sets.push("stop_reason = ?");
@@ -327,6 +348,10 @@ export class MurasakiStateDb {
       sets.push("tool_calls_json = ?");
       params.push(patch.toolCallsJson);
     }
+    if (patch.partsJson !== undefined) {
+      sets.push("parts_json = ?");
+      params.push(patch.partsJson);
+    }
     if (patch.adapterId !== undefined) {
       sets.push("adapter_id = ?");
       params.push(patch.adapterId);
@@ -335,9 +360,13 @@ export class MurasakiStateDb {
       sets.push("model = ?");
       params.push(patch.model);
     }
-    if (patch.handoffNotice !== undefined) {
-      sets.push("handoff_notice = ?");
-      params.push(patch.handoffNotice);
+    if (patch.markerKind !== undefined) {
+      sets.push("marker_kind = ?");
+      params.push(patch.markerKind);
+    }
+    if (patch.markerMetaJson !== undefined) {
+      sets.push("marker_meta_json = ?");
+      params.push(patch.markerMetaJson);
     }
     if (sets.length === 0) {
       return;
@@ -348,25 +377,25 @@ export class MurasakiStateDb {
       .run(...params);
   }
 
-  deleteMessagesFromSeq(draftKey: string, fromSeq: number): number {
+  deleteMessagesFromSeq(threadId: string, fromSeq: number): number {
     const res = this.getDb()
-      .prepare("DELETE FROM agent_messages WHERE draft_key = ? AND seq >= ?")
-      .run(draftKey, fromSeq);
+      .prepare("DELETE FROM agent_messages WHERE thread_id = ? AND seq >= ?")
+      .run(threadId, fromSeq);
     return Number(res.changes ?? 0);
   }
 
-  getProviderThread(draftKey: string, adapterId: string): PersistedProviderThread | null {
+  getProviderThread(threadId: string, adapterId: string): PersistedProviderThread | null {
     const row = this.getDb()
       .prepare(
-        `SELECT draft_key, adapter_id, native_thread_id, last_synced_seq, cwd, updated_at
-         FROM agent_provider_threads WHERE draft_key = ? AND adapter_id = ?`,
+        `SELECT thread_id, adapter_id, native_thread_id, last_synced_seq, cwd, updated_at
+         FROM agent_provider_threads WHERE thread_id = ? AND adapter_id = ?`,
       )
-      .get(draftKey, adapterId) as Record<string, unknown> | undefined;
+      .get(threadId, adapterId) as Record<string, unknown> | undefined;
     if (!row) {
       return null;
     }
     return {
-      draftKey: String(row.draft_key),
+      draftKey: String(row.thread_id),
       adapterId: String(row.adapter_id),
       nativeThreadId: String(row.native_thread_id),
       lastSyncedSeq: Number(row.last_synced_seq ?? 0),
@@ -375,15 +404,15 @@ export class MurasakiStateDb {
     };
   }
 
-  listProviderThreads(draftKey: string): PersistedProviderThread[] {
+  listProviderThreads(threadId: string): PersistedProviderThread[] {
     const rows = this.getDb()
       .prepare(
-        `SELECT draft_key, adapter_id, native_thread_id, last_synced_seq, cwd, updated_at
-         FROM agent_provider_threads WHERE draft_key = ?`,
+        `SELECT thread_id, adapter_id, native_thread_id, last_synced_seq, cwd, updated_at
+         FROM agent_provider_threads WHERE thread_id = ?`,
       )
-      .all(draftKey) as Array<Record<string, unknown>>;
+      .all(threadId) as Array<Record<string, unknown>>;
     return rows.map((row) => ({
-      draftKey: String(row.draft_key),
+      draftKey: String(row.thread_id),
       adapterId: String(row.adapter_id),
       nativeThreadId: String(row.native_thread_id),
       lastSyncedSeq: Number(row.last_synced_seq ?? 0),
@@ -398,9 +427,9 @@ export class MurasakiStateDb {
     const updatedAt = thread.updatedAt ?? new Date().toISOString();
     this.getDb()
       .prepare(
-        `INSERT INTO agent_provider_threads (draft_key, adapter_id, native_thread_id, last_synced_seq, cwd, updated_at)
+        `INSERT INTO agent_provider_threads (thread_id, adapter_id, native_thread_id, last_synced_seq, cwd, updated_at)
          VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT (draft_key, adapter_id) DO UPDATE SET
+         ON CONFLICT (thread_id, adapter_id) DO UPDATE SET
            native_thread_id = excluded.native_thread_id,
            last_synced_seq = excluded.last_synced_seq,
            cwd = excluded.cwd,
@@ -416,14 +445,14 @@ export class MurasakiStateDb {
       );
   }
 
-  deleteProviderThread(draftKey: string, adapterId: string): void {
+  deleteProviderThread(threadId: string, adapterId: string): void {
     this.getDb()
-      .prepare("DELETE FROM agent_provider_threads WHERE draft_key = ? AND adapter_id = ?")
-      .run(draftKey, adapterId);
+      .prepare("DELETE FROM agent_provider_threads WHERE thread_id = ? AND adapter_id = ?")
+      .run(threadId, adapterId);
   }
 
-  deleteProviderThreadsForDraft(draftKey: string): void {
-    this.getDb().prepare("DELETE FROM agent_provider_threads WHERE draft_key = ?").run(draftKey);
+  deleteProviderThreadsForDraft(threadId: string): void {
+    this.getDb().prepare("DELETE FROM agent_provider_threads WHERE thread_id = ?").run(threadId);
   }
 
   getProviderCache(adapterId: string): PersistedProviderCacheRow | null {
@@ -602,23 +631,15 @@ export class MurasakiStateDb {
       .run(body, updatedAt, id);
   }
 
-  listThreads(draftKey: string): PersistedAgentThread[] {
-    const rows = this.getDb()
-      .prepare(
-        `SELECT t.id, t.draft_key, t.project_id, t.draft_id, t.title, t.active_adapter_id,
-                t.active_model, t.active_effort, t.is_active, t.created_at, t.updated_at,
-                (SELECT COUNT(*) FROM agent_messages m WHERE m.draft_key = t.id AND m.role != 'system') AS msg_count
-         FROM agent_threads t
-         WHERE t.draft_key = ?
-         ORDER BY t.is_active DESC, t.updated_at DESC, t.created_at DESC`,
-      )
-      .all(draftKey) as Array<Record<string, unknown>>;
-
-    return rows.map((row) => ({
+  private mapThreadRow(row: Record<string, unknown>): PersistedAgentThread {
+    const assetKey = String(row.asset_key);
+    const boundDraftId = typeof row.bound_draft_id === "string" ? row.bound_draft_id : null;
+    return {
       id: String(row.id),
-      draftKey: String(row.draft_key),
-      projectId: String(row.project_id),
-      draftId: String(row.draft_id),
+      draftKey: assetKey,
+      projectId: assetKey,
+      draftId: boundDraftId,
+      boundDraftId,
       title: String(row.title),
       activeAdapterId: String(row.active_adapter_id),
       activeModel: typeof row.active_model === "string" ? row.active_model : undefined,
@@ -627,136 +648,77 @@ export class MurasakiStateDb {
       messageCount: Number(row.msg_count ?? 0),
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
-    }));
+    };
   }
 
-  getActiveThread(draftKey: string): PersistedAgentThread | null {
-    const threads = this.listThreads(draftKey);
+  listThreads(assetKey: string): PersistedAgentThread[] {
+    const rows = this.getDb()
+      .prepare(
+        `SELECT t.id, t.asset_key, t.bound_draft_id, t.title, t.active_adapter_id,
+                t.active_model, t.active_effort, t.is_active, t.created_at, t.updated_at,
+                (SELECT COUNT(*) FROM agent_messages m WHERE m.thread_id = t.id AND m.role != 'system') AS msg_count
+         FROM agent_threads t
+         WHERE t.asset_key = ?
+         ORDER BY t.is_active DESC, t.updated_at DESC, t.created_at DESC`,
+      )
+      .all(assetKey) as Array<Record<string, unknown>>;
+
+    return rows.map((row) => this.mapThreadRow(row));
+  }
+
+  getThread(threadId: string): PersistedAgentThread | null {
+    const row = this.getDb()
+      .prepare(
+        `SELECT t.id, t.asset_key, t.bound_draft_id, t.title, t.active_adapter_id,
+                t.active_model, t.active_effort, t.is_active, t.created_at, t.updated_at,
+                (SELECT COUNT(*) FROM agent_messages m WHERE m.thread_id = t.id AND m.role != 'system') AS msg_count
+         FROM agent_threads t
+         WHERE t.id = ?`,
+      )
+      .get(threadId) as Record<string, unknown> | undefined;
+    return row ? this.mapThreadRow(row) : null;
+  }
+
+  getActiveThread(assetKey: string): PersistedAgentThread | null {
+    const threads = this.listThreads(assetKey);
     return threads.find((t) => t.isActive) ?? threads[0] ?? null;
   }
 
-  getActiveThreadStrict(draftKey: string): PersistedAgentThread | null {
-    const threads = this.listThreads(draftKey);
+  getActiveThreadStrict(assetKey: string): PersistedAgentThread | null {
+    const threads = this.listThreads(assetKey);
     return threads.find((t) => t.isActive) ?? null;
   }
 
-  clearActiveThread(draftKey: string): void {
+  clearActiveThread(assetKey: string): void {
     this.getDb()
-      .prepare("UPDATE agent_threads SET is_active = 0 WHERE draft_key = ?")
-      .run(draftKey);
+      .prepare("UPDATE agent_threads SET is_active = 0 WHERE asset_key = ?")
+      .run(assetKey);
   }
 
-  migrateLegacyMessagesToThreadIfNeeded(input: {
-    draftKey: string;
-    projectId: string;
-    draftId: string;
-    defaultAdapterId?: string;
-  }): PersistedAgentThread | null {
-    const existing = this.listThreads(input.draftKey);
-    if (existing.length > 0) {
-      return existing.find((t) => t.isActive) ?? null;
-    }
-    const legacyMsgs = this.listMessages(input.draftKey).filter((m) => m.role !== "system");
-    if (legacyMsgs.length === 0) {
-      return null;
-    }
-    const legacyMeta = this.getSessionMeta(input.draftKey);
-    const now =
-      legacyMeta?.updatedAt ??
-      legacyMsgs[legacyMsgs.length - 1]?.timestamp ??
-      new Date().toISOString();
-    const firstMsg = legacyMsgs.find((m) => m.role === "user");
-    const derivedTitle = firstMsg?.text
-      ? firstMsg.text.replace(/\s+/g, " ").trim().slice(0, 48)
-      : "新对话";
-    const adapterId = legacyMeta?.activeAdapterId ?? input.defaultAdapterId ?? "codex";
-
-    this.getDb()
-      .prepare(
-        `INSERT INTO agent_threads (id, draft_key, project_id, draft_id, title, active_adapter_id, active_model, active_effort, is_active, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-      )
-      .run(
-        input.draftKey,
-        input.draftKey,
-        input.projectId,
-        input.draftId,
-        derivedTitle || "新对话",
-        adapterId,
-        legacyMeta?.activeModel ?? null,
-        legacyMeta?.activeEffort ?? null,
-        now,
-        now,
-      );
-    return this.getActiveThreadStrict(input.draftKey);
-  }
-
-  pruneEmptyThreads(draftKey: string, excludeThreadId?: string): void {
-    const emptyIds = this.listThreads(draftKey)
-      .filter((t) => t.messageCount === 0 && t.id !== excludeThreadId)
+  pruneEmptyThreads(assetKey: string, excludeThreadIds?: string | Set<string>): void {
+    const excludeSet =
+      typeof excludeThreadIds === "string"
+        ? new Set([excludeThreadIds])
+        : (excludeThreadIds ?? new Set<string>());
+    const emptyIds = this.listThreads(assetKey)
+      .filter((t) => t.messageCount === 0 && !excludeSet.has(t.id))
       .map((t) => t.id);
     if (emptyIds.length === 0) return;
     const db = this.getDb();
     for (const id of emptyIds) {
-      db.prepare("DELETE FROM agent_messages WHERE draft_key = ?").run(id);
-      db.prepare("DELETE FROM agent_provider_threads WHERE draft_key = ?").run(id);
-      if (id !== draftKey) {
-        db.prepare("DELETE FROM agent_sessions WHERE draft_key = ?").run(id);
+      db.prepare("DELETE FROM agent_messages WHERE thread_id = ?").run(id);
+      db.prepare("DELETE FROM agent_provider_threads WHERE thread_id = ?").run(id);
+      if (id !== assetKey) {
+        db.prepare("DELETE FROM agent_sessions WHERE asset_key = ?").run(id);
       }
-      db.prepare("DELETE FROM agent_threads WHERE id = ? AND draft_key = ?").run(id, draftKey);
+      db.prepare("DELETE FROM agent_threads WHERE id = ? AND asset_key = ?").run(id, assetKey);
     }
-  }
-
-  ensureDefaultThread(input: {
-    draftKey: string;
-    projectId: string;
-    draftId: string;
-    defaultAdapterId?: string;
-    defaultTitle?: string;
-  }): PersistedAgentThread {
-    const existing = this.listThreads(input.draftKey);
-    const active = existing.find((t) => t.isActive) ?? existing[0];
-    if (active) {
-      if (!active.isActive) {
-        this.setActiveThread(input.draftKey, active.id);
-        return { ...active, isActive: true };
-      }
-      return active;
-    }
-
-    const legacyMeta = this.getSessionMeta(input.draftKey);
-    const now = legacyMeta?.updatedAt ?? new Date().toISOString();
-    const firstMsg = this.listMessages(input.draftKey).find((m) => m.role === "user");
-    const derivedTitle = firstMsg?.text
-      ? firstMsg.text.replace(/\s+/g, " ").trim().slice(0, 42)
-      : (input.defaultTitle ?? "默认会话");
-    const adapterId = legacyMeta?.activeAdapterId ?? input.defaultAdapterId ?? "codex";
-
-    this.getDb()
-      .prepare(
-        `INSERT INTO agent_threads (id, draft_key, project_id, draft_id, title, active_adapter_id, active_model, active_effort, is_active, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-      )
-      .run(
-        input.draftKey,
-        input.draftKey,
-        input.projectId,
-        input.draftId,
-        derivedTitle || "默认会话",
-        adapterId,
-        legacyMeta?.activeModel ?? null,
-        legacyMeta?.activeEffort ?? null,
-        now,
-        now,
-      );
-
-    return this.getActiveThread(input.draftKey) as PersistedAgentThread;
   }
 
   createThread(input: {
     draftKey: string;
     projectId: string;
-    draftId: string;
+    draftId: string | null;
     title?: string;
     activeAdapterId: string;
     activeModel?: string;
@@ -765,15 +727,14 @@ export class MurasakiStateDb {
     const id = `${input.draftKey}::t-${randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
     const db = this.getDb();
-    db.prepare("UPDATE agent_threads SET is_active = 0 WHERE draft_key = ?").run(input.draftKey);
+    db.prepare("UPDATE agent_threads SET is_active = 0 WHERE asset_key = ?").run(input.draftKey);
     db.prepare(
-      `INSERT INTO agent_threads (id, draft_key, project_id, draft_id, title, active_adapter_id, active_model, active_effort, is_active, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+      `INSERT INTO agent_threads (id, asset_key, bound_draft_id, title, active_adapter_id, active_model, active_effort, is_active, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
     ).run(
       id,
       input.draftKey,
-      input.projectId,
-      input.draftId,
+      input.draftId ?? null,
       input.title?.trim() || "新对话",
       input.activeAdapterId,
       input.activeModel ?? null,
@@ -793,23 +754,31 @@ export class MurasakiStateDb {
     return this.getActiveThread(input.draftKey) as PersistedAgentThread;
   }
 
-  setActiveThread(draftKey: string, threadId: string): PersistedAgentThread | null {
+  setActiveThread(assetKey: string, threadId: string): PersistedAgentThread | null {
     const db = this.getDb();
     const row = db
-      .prepare("SELECT id FROM agent_threads WHERE id = ? AND draft_key = ?")
-      .get(threadId, draftKey) as { id?: string } | undefined;
+      .prepare("SELECT id FROM agent_threads WHERE id = ? AND asset_key = ?")
+      .get(threadId, assetKey) as { id?: string } | undefined;
     if (!row?.id) {
       return null;
     }
-    db.prepare("UPDATE agent_threads SET is_active = 0 WHERE draft_key = ?").run(draftKey);
+    db.prepare("UPDATE agent_threads SET is_active = 0 WHERE asset_key = ?").run(assetKey);
     db.prepare("UPDATE agent_threads SET is_active = 1 WHERE id = ?").run(threadId);
-    return this.getActiveThread(draftKey);
+    return this.getActiveThread(assetKey);
+  }
+
+  updateThreadBoundDraft(threadId: string, boundDraftId: string | null): void {
+    const updatedAt = new Date().toISOString();
+    this.getDb()
+      .prepare("UPDATE agent_threads SET bound_draft_id = ?, updated_at = ? WHERE id = ?")
+      .run(boundDraftId, updatedAt, threadId);
   }
 
   touchThread(
     threadId: string,
     patch?: {
       title?: string;
+      boundDraftId?: string | null;
       activeAdapterId?: string;
       activeModel?: string;
       activeEffort?: string;
@@ -822,6 +791,10 @@ export class MurasakiStateDb {
     if (patch?.title !== undefined) {
       sets.push("title = ?");
       params.push(patch.title);
+    }
+    if (patch?.boundDraftId !== undefined) {
+      sets.push("bound_draft_id = ?");
+      params.push(patch.boundDraftId);
     }
     if (patch?.activeAdapterId !== undefined) {
       sets.push("active_adapter_id = ?");
@@ -858,55 +831,55 @@ export class MurasakiStateDb {
     }
   }
 
-  deleteThread(draftKey: string, threadId: string): PersistedAgentThread | null {
+  deleteThread(assetKey: string, threadId: string): PersistedAgentThread | null {
     const db = this.getDb();
-    db.prepare("DELETE FROM agent_messages WHERE draft_key = ?").run(threadId);
-    db.prepare("DELETE FROM agent_provider_threads WHERE draft_key = ?").run(threadId);
-    db.prepare("DELETE FROM agent_sessions WHERE draft_key = ?").run(threadId);
-    db.prepare("DELETE FROM agent_threads WHERE id = ? AND draft_key = ?").run(threadId, draftKey);
+    db.prepare("DELETE FROM agent_messages WHERE thread_id = ?").run(threadId);
+    db.prepare("DELETE FROM agent_provider_threads WHERE thread_id = ?").run(threadId);
+    db.prepare("DELETE FROM agent_sessions WHERE asset_key = ?").run(threadId);
+    db.prepare("DELETE FROM agent_threads WHERE id = ? AND asset_key = ?").run(threadId, assetKey);
 
-    const remaining = this.listThreads(draftKey);
+    const remaining = this.listThreads(assetKey);
     if (remaining.length > 0 && !remaining.some((t) => t.isActive)) {
       const next = remaining[0];
       if (next) {
-        this.setActiveThread(draftKey, next.id);
+        this.setActiveThread(assetKey, next.id);
       }
     }
-    return this.getActiveThread(draftKey);
+    return this.getActiveThread(assetKey);
   }
 
-  async writeHandoffFile(draftKey: string, content: string): Promise<string> {
+  async writeHandoffFile(key: string, content: string): Promise<string> {
     const handoffPath = path.join(
       this.homeDir,
       "state",
       "handoffs",
-      `${sanitizeKeyForFilename(draftKey)}.md`,
+      `${sanitizeKeyForFilename(key)}.md`,
     );
     await writeFileAtomic(handoffPath, content);
     return handoffPath;
   }
 
-  deleteProjectData(projectId: string): void {
+  deleteProjectData(assetKey: string): void {
     const db = this.getDb();
-    const prefix = `${projectId}::%`;
+    const prefix = `${assetKey}::%`;
     db.exec("BEGIN");
     try {
       db.prepare(
         `DELETE FROM agent_messages
-         WHERE draft_key IN (SELECT id FROM agent_threads WHERE project_id = ?)
-            OR draft_key LIKE ?`,
-      ).run(projectId, prefix);
+         WHERE thread_id IN (SELECT id FROM agent_threads WHERE asset_key = ?)
+            OR thread_id LIKE ?`,
+      ).run(assetKey, prefix);
       db.prepare(
         `DELETE FROM agent_provider_threads
-         WHERE draft_key IN (SELECT id FROM agent_threads WHERE project_id = ?)
-            OR draft_key LIKE ?`,
-      ).run(projectId, prefix);
-      db.prepare("DELETE FROM agent_sessions WHERE project_id = ? OR draft_key LIKE ?").run(
-        projectId,
+         WHERE thread_id IN (SELECT id FROM agent_threads WHERE asset_key = ?)
+            OR thread_id LIKE ?`,
+      ).run(assetKey, prefix);
+      db.prepare("DELETE FROM agent_sessions WHERE asset_key = ? OR asset_key LIKE ?").run(
+        assetKey,
         prefix,
       );
-      db.prepare("DELETE FROM agent_threads WHERE project_id = ?").run(projectId);
-      db.prepare("DELETE FROM comment_threads WHERE project_id = ?").run(projectId);
+      db.prepare("DELETE FROM agent_threads WHERE asset_key = ?").run(assetKey);
+      db.prepare("DELETE FROM comment_threads WHERE project_id = ?").run(assetKey);
       db.exec("COMMIT");
     } catch (error) {
       try {

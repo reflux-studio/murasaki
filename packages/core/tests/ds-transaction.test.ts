@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { DesignSystemService } from "../src/index.js";
+import { DesignSystemService, ProjectService } from "../src/index.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -120,5 +120,58 @@ describe("Seam 1: DesignSystemService atomic transaction rollback (real fs + rea
       name: "Recovered Init",
     });
     expect(created.id).toBe("broken-init");
+  });
+
+  it("extracts DS previewColors/versions/componentCount and duplicates DS & Project cleanly", async () => {
+    const homeDir = await createTempHome();
+    const dsService = new DesignSystemService({ homeDir });
+    const projService = new ProjectService({ homeDir, designSystemService: dsService });
+
+    await dsService.init({ id: "aurora-ds", name: "Aurora UI" });
+    await dsService.release("aurora-ds", { version: "0.1.0", notes: "v0.1.0" });
+    const tokensPath = path.join(
+      homeDir,
+      "design-systems",
+      "aurora-ds",
+      "main",
+      "tokens",
+      "tokens.dtcg.json",
+    );
+    const tokens = JSON.parse(await readFile(tokensPath, "utf8")) as {
+      semantic: { bg: Record<string, unknown> };
+    };
+    tokens.semantic.bg.elevated = { $type: "color", $value: "{primitive.color.white}" };
+    await writeFile(tokensPath, JSON.stringify(tokens, null, 2));
+    await dsService.release("aurora-ds", { version: "0.2.0", notes: "v0.2.0" });
+
+    const dsList = await dsService.list();
+    expect(dsList).toHaveLength(1);
+    expect(dsList[0]?.versions).toEqual(["0.2.0", "0.1.0"]);
+    expect(dsList[0]?.previewColors?.length).toBeGreaterThan(0);
+    expect(dsList[0]?.componentCount).toBeGreaterThan(0);
+    expect(dsList[0]?.tokenCount).toBeGreaterThan(0);
+
+    const dsCopy = await dsService.duplicate("aurora-ds");
+    expect(dsCopy.id).toBe("aurora-ds-copy");
+    expect(dsCopy.name).toBe("Aurora UI Copy");
+    expect(dsCopy.currentVersion).toBeNull();
+    expect(dsCopy.versions).toEqual([]);
+
+    await projService.init({
+      id: "crm-app",
+      name: "CRM App",
+      designSystemId: "aurora-ds",
+      designSystemVersion: "0.1.0",
+    });
+    const projCopy = await projService.duplicate("crm-app");
+    expect(projCopy.id).toBe("crm-app-copy");
+    expect(projCopy.name).toBe("CRM App Copy");
+    expect(projCopy.designSystems[0]?.id).toBe("aurora-ds");
+    expect(projCopy.designSystems[0]?.version).toBe("0.1.0");
+    expect(
+      existsSync(
+        path.join(homeDir, "projects", "crm-app-copy", "design-systems", "aurora-ds@0.1.0"),
+      ),
+    ).toBe(true);
   });
 });
