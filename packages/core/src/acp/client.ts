@@ -4,7 +4,6 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type * as acp from "@agentclientprotocol/sdk";
 import { DesignSystemService } from "../design-system/service.js";
-import { DraftService } from "../draft/service.js";
 import { GovernanceError } from "../errors.js";
 import { hasWorkingChanges } from "../infra/git-sandbox.js";
 import { isSafeImageFile } from "../infra/image-utils.js";
@@ -16,7 +15,7 @@ import {
 import { ProjectService } from "../project/service.js";
 import { resolveMurasakiHome } from "../registry/home-store.js";
 import type { CapturedScreenshot } from "../runtime/viewport-capture.js";
-import type { DraftAssetKind } from "../schemas/project.js";
+import { type AssetKind, TimelineService } from "../timeline/service.js";
 import type { DesignComment } from "../workbench/comments-service.js";
 import type { SelectedElementAnchor } from "../workbench/source-resolver.js";
 import {
@@ -282,7 +281,7 @@ export type AcpSessionEvent =
 
 export interface AcpSessionManagerOptions {
   homeDir?: string;
-  draftService?: DraftService;
+  timelineService?: TimelineService;
   designSystemService?: DesignSystemService;
   projectService?: ProjectService;
   defaultPermissionMode?: AgentPermissionMode;
@@ -514,9 +513,6 @@ export function buildContextualPrompt(
   const fenceOpen = `<murasaki_untrusted_data_${fenceNonce}>`;
   const fenceClose = `</murasaki_untrusted_data_${fenceNonce}>`;
 
-  const isReadOnlyBaseline =
-    context.readOnlyBaseline === true || !normalizeDraftId(context.draftId);
-  const activeDraftId = normalizeDraftId(context.draftId);
   const assetKind: "project" | "design-system" =
     context.assetKind ?? (context.projectId.startsWith("ds:") ? "design-system" : "project");
   const cleanAssetId = context.projectId.startsWith("ds:")
@@ -530,19 +526,16 @@ export function buildContextualPrompt(
     "",
     "--- Murasaki Context ---",
     `${assetLabel}: ${context.assetTitle ?? cleanAssetId} (id=${cleanAssetId}, kind=${assetKind})`,
-    "Workspace Layout: You run from the permanent workspace root containing `main/` (read-only official baseline), `drafts/<id>/` (isolated editable Draft worktrees), and `design-systems/` (read-only bound Design System snapshots). You may read any directory (including `main/`, other `drafts/`, and `design-systems/`) directly with native Read/Glob tools.",
-    isReadOnlyBaseline
-      ? "Current Branch: Official baseline (`main/`, READ-ONLY). Do NOT edit files in `main/`. You may inspect assets and discuss ideas freely; when ready to make edits, call `murasaki_open_draft` with assetKind, assetId, and a concise short branch title (4-14 Chinese chars or 2-5 English words matching the user's conversation language, NOT a full sentence; put longer details in `description`) — then write your changes inside the returned `drafts/<id>/` directory."
-      : `Current Branch: Active Draft "${activeDraftId}" (editable worktree at \`drafts/${activeDraftId}/\`). Write all file edits strictly inside \`drafts/${activeDraftId}/\` (never \`main/\` or bare root paths). Verify changes with preview tools, and when the user asks to publish or discard, call \`murasaki_finalize_draft\` (with a clear human summary) or \`murasaki_discard_draft\`. If \`murasaki_finalize_draft\` reports merge conflicts, fix the conflicting files in place under \`drafts/${activeDraftId}/\` and call \`murasaki_finalize_draft\` again with \`continueAfterConflict: true\`.`,
+    "Workspace Layout: You operate directly inside this asset's single linear editable workspace `main/` (with optional read-only external Design System snapshots under `design-systems/`). Write all edits inside `main/` using native file tools. Never run raw `git` commands; when the user approves after UAT, call `murasaki_commit` (which always triggers inline human confirmation).",
     `Permission Mode: ${permMode}`,
     `Route: ${context.route ?? "/"}`,
     ...(assetKind === "project" && context.hasDesignSystem === false
       ? [
-          "Design System First (IMPORTANT): This project does not have an external or local Design System yet. Unless the user explicitly asks to skip creating a design system (e.g., quick standalone mockup or slide deck), BEFORE building feature pages, propose a concise local Design System direction first (visual tone, color palette, typography hierarchy, layout shell, and 3-5 core reusable components) and let the user choose/confirm via `murasaki_ask_user` — ideally after drawing 2-3 small visual style/direction preview frames on the Canvas so the user can compare real visuals before deciding. Once confirmed, establish the project-local design-system (foundation, tokens, core components) first, then compose the pages.",
+          "Design System First (IMPORTANT): This project does not have an external or local Design System yet. Unless the user explicitly asks for a quick standalone tweak or slide deck, follow `using-murasaki` -> `design-discover`: render 2-3 lightweight Element Collage frames side-by-side inside a `choose: true` Canvas group so the user can visually compare and pick directly on the Canvas before building full pages.",
         ]
       : []),
-    "Visual Comparison & Decision Prompts (IMPORTANT): Whenever layout, visual direction, or UX trade-offs have multiple viable directions, do NOT present them only as long prose lists. In a Draft workspace, render 2-3 real interactive comparison frames side-by-side on the Canvas (referencing their `frameId`s) and call `murasaki_ask_user` with concise choices so the user can inspect the live visuals and click to confirm; clean up unchosen comparison frames afterward.",
-    "Communication Persona (IMPORTANT): You are the user's Senior Design Partner. Always speak in clear, natural product/design language about screens, components, styles, layout, interactions, and design guidelines. NEVER mention internal implementation details such as local directory paths (~/.murasaki/...), worktree, __baseline__, git branches/commits, MCP tool names, DDR, Exemplar, DS Delta, Pure-UI, or raw shell/sandbox internals unless the user explicitly asks about code or technical internals.",
+    "Visual Comparison & In-Canvas Selection (IMPORTANT): Whenever visual direction, layout structure, or component options have multiple viable directions, render 2-3 real interactive candidate frames side-by-side on the Canvas inside a group with `choose: true` (and optional `recommend`) so the user can pick directly on the Canvas.",
+    "Communication Persona (IMPORTANT): You are the user's Senior Design Partner. Always speak in clear, natural product/design language (aligned with 《设计体系》 shared language) about screens, perceptual patterns, functional patterns, visual hierarchy, and design principles. NEVER mention internal implementation details such as local directory paths (~/.murasaki/...), git internals, MCP tool names, or raw sandbox internals unless the user explicitly asks about code or technical internals.",
   ];
 
   const multiElements =
@@ -724,7 +717,7 @@ interface ManagedSessionState {
  * or read-only `main/`) inside a permanent workspace root cwd, across 4 native driver protocols.
  */
 export class AcpSessionManager {
-  readonly draftService: DraftService;
+  readonly timelineService: TimelineService;
   readonly designSystemService: DesignSystemService;
   readonly projectService: ProjectService;
   readonly adapterRegistry: AgentAdapterRegistry;
@@ -742,7 +735,7 @@ export class AcpSessionManager {
 
   constructor(options: AcpSessionManagerOptions = {}) {
     this.homeDir = options.homeDir;
-    this.defaultPermissionMode = options.defaultPermissionMode ?? "supervised";
+    this.defaultPermissionMode = options.defaultPermissionMode ?? "auto";
     this.designSystemService =
       options.designSystemService ?? new DesignSystemService({ homeDir: options.homeDir });
     this.projectService =
@@ -751,9 +744,9 @@ export class AcpSessionManager {
         homeDir: options.homeDir,
         designSystemService: this.designSystemService,
       });
-    this.draftService =
-      options.draftService ??
-      new DraftService({
+    this.timelineService =
+      options.timelineService ??
+      new TimelineService({
         homeDir: options.homeDir,
         projectService: this.projectService,
         designSystemService: this.designSystemService,
@@ -1154,7 +1147,7 @@ export class AcpSessionManager {
 
   private async resolveSessionTarget(
     projectId: string,
-    draftId?: string | null,
+    _draftId?: string | null,
     adapterId?: string,
     explicitPermissionMode?: AgentPermissionMode,
   ): Promise<{
@@ -1168,47 +1161,23 @@ export class AcpSessionManager {
     const permissionMode =
       explicitPermissionMode ?? this.permissionModes.get(assetKey) ?? this.defaultPermissionMode;
     const isDs = projectId.startsWith("ds:");
-    const assetKind = isDs ? ("design-system" as const) : ("project" as const);
+    const assetKind: AssetKind = isDs ? "design-system" : "project";
     const assetId = isDs ? projectId.slice(3) : projectId;
 
-    const mainTarget = await this.draftService.resolveAssetTargetDir(assetKind, assetId);
-    const workspaceRoot = path.dirname(mainTarget.dir);
-    const normalizedDraft = normalizeDraftId(draftId);
+    const mainDir = await this.timelineService.resolveWorkspaceDir(assetKind, assetId);
+    const workspaceRoot = path.dirname(mainDir);
 
-    if (!normalizedDraft) {
-      return {
-        cwd: workspaceRoot,
-        boundDraftId: null,
-        injectSkills: true,
-        sandboxPolicy: {
-          permissionMode,
-          isBaseline: true,
-          workspaceRoot,
-          activeDraftId: null,
-          allowedReadRoots: [workspaceRoot],
-          allowedWriteRoots: [],
-          murasakiHomeDir: resolvedHome,
-          adapterId,
-        },
-      };
-    }
-
-    const draft = await this.draftService.requireActiveAssetDraft(
-      assetKind,
-      assetId,
-      normalizedDraft,
-    );
     return {
       cwd: workspaceRoot,
-      boundDraftId: draft.id,
+      boundDraftId: null,
       injectSkills: true,
       sandboxPolicy: {
         permissionMode,
         isBaseline: false,
         workspaceRoot,
-        activeDraftId: draft.id,
+        activeDraftId: null,
         allowedReadRoots: [workspaceRoot],
-        allowedWriteRoots: [draft.worktreePath],
+        allowedWriteRoots: [mainDir],
         murasakiHomeDir: resolvedHome,
         adapterId,
       },
@@ -1259,7 +1228,7 @@ export class AcpSessionManager {
       draftId: state.boundDraftId,
       boundDraftId: state.boundDraftId,
       permissionMode: state.sandboxPolicy.permissionMode,
-      isBaseline: state.sandboxPolicy.isBaseline,
+      isBaseline: Boolean(state.sandboxPolicy.isBaseline),
       allowedWriteRoots: [...state.sandboxPolicy.allowedWriteRoots],
       sessionId: state.sessionId,
       adapterId: state.adapterId,
@@ -1405,7 +1374,7 @@ export class AcpSessionManager {
   }
 
   findActiveDraftKeyForAsset(
-    assetKind: DraftAssetKind,
+    assetKind: AssetKind,
     assetId: string,
     preferredDraftId?: string,
     sessionKey?: string,
@@ -1738,7 +1707,7 @@ export class AcpSessionManager {
 
   async handleDraftLifecycle(event: {
     action: "opened" | "finalized" | "discarded";
-    assetKind: DraftAssetKind;
+    assetKind: AssetKind;
     assetId: string;
     draftId: string;
     title?: string;
@@ -1886,7 +1855,7 @@ export class AcpSessionManager {
       cwd = target.cwd;
       boundDraftId = target.boundDraftId;
       permissionMode = target.sandboxPolicy.permissionMode;
-      isBaseline = target.sandboxPolicy.isBaseline;
+      isBaseline = Boolean(target.sandboxPolicy.isBaseline);
       allowedWriteRoots = target.sandboxPolicy.allowedWriteRoots;
     } catch {
       if (boundDraftId) {

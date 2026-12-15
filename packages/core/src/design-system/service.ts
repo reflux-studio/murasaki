@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { chmod, cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import semver from "semver";
 import {
@@ -18,6 +18,7 @@ import {
   countCommitsBetween,
   createAnnotatedTag,
   deleteTag,
+  exportTreeAtRef,
   getHeadSha,
   hasWorkingChanges,
   initRepo,
@@ -68,7 +69,33 @@ export interface DesignSystemSummary {
   componentCount?: number;
   tokenCount?: number;
   createdAt: string;
+  updatedAt: string;
   trashedAt?: string;
+}
+
+async function computeDsUpdatedAt(sandboxPath: string, fallbackIso: string): Promise<string> {
+  let latestMs = Date.parse(fallbackIso);
+  if (Number.isNaN(latestMs)) latestMs = 0;
+  const candidates = [
+    sandboxPath,
+    path.join(sandboxPath, "murasaki.ds.json"),
+    path.join(sandboxPath, "tokens", "tokens.dtcg.json"),
+    path.join(sandboxPath, "components"),
+    path.join(sandboxPath, "patterns"),
+    path.join(sandboxPath, ".git", "logs", "HEAD"),
+    path.join(sandboxPath, ".git", "index"),
+  ];
+  await Promise.all(
+    candidates.map(async (target) => {
+      try {
+        const info = await stat(target);
+        if (info.mtimeMs > latestMs) latestMs = info.mtimeMs;
+      } catch {
+        // Optional path
+      }
+    }),
+  );
+  return latestMs > 0 ? new Date(latestMs).toISOString() : fallbackIso;
 }
 
 const COLOR_VALUE_RE =
@@ -291,15 +318,33 @@ async function loadSnapshotFromReaders(readers: {
     })),
   );
 
+  async function readOptionalJson(relPath: string): Promise<unknown> {
+    try {
+      const raw = await readers.readText(relPath);
+      return JSON.parse(raw) as unknown;
+    } catch {
+      return undefined;
+    }
+  }
+
+  const [perceptual, glossary, experiments] = await Promise.all([
+    readOptionalJson("foundation/perceptual.json"),
+    readOptionalJson("shared-language/glossary.json"),
+    readOptionalJson("shared-language/experiments.json"),
+  ]);
+
   const validated = validateDesignSystemSnapshot({
     manifest,
     foundation,
+    perceptual,
     principlesMarkdown,
     tokens,
     components,
     patterns,
     exemplars,
     ddrs,
+    glossary,
+    experiments,
   });
 
   if (preIssues.length > 0 || !validated.valid || !validated.snapshot) {
@@ -347,6 +392,10 @@ export class DesignSystemService {
     this.faultInjection = options.faultInjection;
   }
 
+  async requireDesignSystemEntry(id: string, options: { allowTrashed?: boolean } = {}) {
+    return this.requireEntry(id, options);
+  }
+
   private async requireEntry(id: string, options: { allowTrashed?: boolean } = {}) {
     const entry = await this.homeStore.getDesignSystemEntry(id);
     if (!entry || !existsSync(entry.sandboxPath) || (!options.allowTrashed && entry.trashedAt)) {
@@ -387,7 +436,7 @@ export class DesignSystemService {
       }
 
       await initRepo(sandboxPath);
-      await commitAll(sandboxPath, `chore: initialize design system ${id}`);
+      await commitAll(sandboxPath, `milestone: 初始化设计体系「${input.name.trim()}」`);
       await this.faultInjection?.afterRepoInitBeforeRegister?.();
 
       await this.homeStore.registerDesignSystem({
@@ -405,6 +454,7 @@ export class DesignSystemService {
         currentVersion: null,
         releaseCount: 0,
         createdAt,
+        updatedAt: createdAt,
       };
     } catch (error) {
       await this.homeStore.unregisterDesignSystem(id).catch(() => undefined);
@@ -450,6 +500,8 @@ export class DesignSystemService {
         // Optional component metadata fallback
       }
 
+      const updatedAt = await computeDsUpdatedAt(entry.sandboxPath, manifest.createdAt);
+
       return {
         id: manifest.id,
         name: manifest.name,
@@ -462,6 +514,7 @@ export class DesignSystemService {
         componentCount,
         tokenCount,
         createdAt: manifest.createdAt,
+        updatedAt,
         ...(entry.trashedAt ? { trashedAt: entry.trashedAt } : {}),
       };
     } catch (error) {
@@ -480,6 +533,7 @@ export class DesignSystemService {
         componentCount: 0,
         tokenCount: 0,
         createdAt: entry.createdAt,
+        updatedAt: entry.createdAt,
         trashedAt: entry.trashedAt,
       };
     }
@@ -515,9 +569,29 @@ export class DesignSystemService {
     throw new DesignSystemAlreadyExistsError(`${sourceId}-copy`);
   }
 
+  async rename(id: string, nextName: string): Promise<DesignSystemSummary> {
+    const trimmed = nextName.trim();
+    if (!trimmed) {
+      throw new InvalidDesignSystemIdError("DesignSystem name cannot be empty.");
+    }
+    const entry = await this.requireEntry(id);
+    const manifestPath = path.join(entry.sandboxPath, "murasaki.ds.json");
+    const rawManifest = JSON.parse(await readFile(manifestPath, "utf8")) as DesignSystemManifest;
+    const updatedManifest: DesignSystemManifest = {
+      ...rawManifest,
+      name: trimmed,
+    };
+    await writeJsonAtomic(manifestPath, updatedManifest);
+    await this.homeStore.registerDesignSystem({
+      ...entry,
+      name: trimmed,
+    });
+    return this.readSummaryFromEntry({ ...entry, name: trimmed });
+  }
+
   async duplicate(
     sourceId: string,
-    input?: { id?: string; name?: string },
+    input?: { id?: string; name?: string; fromRef?: string },
   ): Promise<DesignSystemSummary> {
     const sourceEntry = await this.requireEntry(sourceId);
     const sourceSummary = await this.readSummaryFromEntry(sourceEntry);
@@ -529,13 +603,17 @@ export class DesignSystemService {
 
     try {
       await mkdir(newSandboxPath, { recursive: true });
-      const excluded = new Set([".git", "node_modules", "dist"]);
-      const entries = await readdir(sourceEntry.sandboxPath);
-      for (const item of entries) {
-        if (excluded.has(item)) continue;
-        await cp(path.join(sourceEntry.sandboxPath, item), path.join(newSandboxPath, item), {
-          recursive: true,
-        });
+      if (input?.fromRef) {
+        await exportTreeAtRef(sourceEntry.sandboxPath, input.fromRef, newSandboxPath);
+      } else {
+        const excluded = new Set([".git", "node_modules", "dist"]);
+        const entries = await readdir(sourceEntry.sandboxPath);
+        for (const item of entries) {
+          if (excluded.has(item)) continue;
+          await cp(path.join(sourceEntry.sandboxPath, item), path.join(newSandboxPath, item), {
+            recursive: true,
+          });
+        }
       }
 
       const manifestPath = path.join(newSandboxPath, "murasaki.ds.json");
@@ -550,7 +628,7 @@ export class DesignSystemService {
       };
       await writeJsonAtomic(manifestPath, nextManifest);
       await initRepo(newSandboxPath);
-      await commitAll(newSandboxPath, `chore: duplicate design system from ${sourceId}`);
+      await commitAll(newSandboxPath, `milestone: 从「${rawManifest.name}」创建副本`);
       await this.homeStore.registerDesignSystem({
         id: newId,
         name: newName,
@@ -578,6 +656,7 @@ export class DesignSystemService {
       summaries.push(await this.readSummaryFromEntry(entry));
     }
 
+    summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     return summaries;
   }
 

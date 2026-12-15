@@ -3,10 +3,8 @@ import { writeFileAtomic, writeJsonAtomic } from "../infra/atomic-file.js";
 import type { CanvasDocument } from "../schemas/canvas.js";
 import type {
   DesignSystemRef,
-  ExceptionLedger,
   PresentationFlowsDocument,
   ProjectManifest,
-  ProposalsIndex,
 } from "../schemas/project.js";
 
 export type ProjectTemplateId = "blank" | "pitch-deck" | "event-poster" | "saas-app";
@@ -782,12 +780,9 @@ export async function writeStarterProject(
     runtime: "murasaki-ui-sdk",
     designSystems: input.designSystems,
     ...(primary ? { designSystem: primary } : {}),
-    activeDraft: null,
   };
 
   const emptyDdr = { ddrs: [] };
-  const emptyExceptions: ExceptionLedger = { exceptions: [] };
-  const emptyProposals: ProposalsIndex = { proposals: [] };
 
   const templateKind = input.template ?? "blank";
   const templateBundle =
@@ -816,7 +811,5 @@ export async function writeStarterProject(
       writeFileAtomic(path.join(sandboxDir, rel), content),
     ),
     writeJsonAtomic(path.join(sandboxDir, ".murasaki", "ddr.json"), emptyDdr),
-    writeJsonAtomic(path.join(sandboxDir, ".murasaki", "exceptions.json"), emptyExceptions),
-    writeJsonAtomic(path.join(sandboxDir, ".murasaki", "proposals.json"), emptyProposals),
   ]);
 }

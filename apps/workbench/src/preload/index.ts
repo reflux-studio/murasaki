@@ -2,8 +2,8 @@ import { contextBridge, ipcRenderer } from "electron";
 import type {
   AcpSessionEvent,
   CommentsChangedEvent,
-  DraftLifecycleEvent,
   MurasakiDesktopApi,
+  TimelineChangedEvent,
 } from "../shared/ipc-types.js";
 
 const murasakiApi: MurasakiDesktopApi = {
@@ -11,6 +11,7 @@ const murasakiApi: MurasakiDesktopApi = {
     list: () => ipcRenderer.invoke("murasaki:ds:list"),
     listTrashed: () => ipcRenderer.invoke("murasaki:ds:listTrashed"),
     init: (input) => ipcRenderer.invoke("murasaki:ds:init", input),
+    rename: (id, name) => ipcRenderer.invoke("murasaki:ds:rename", id, name),
     duplicate: (id, name) => ipcRenderer.invoke("murasaki:ds:duplicate", id, name),
     trash: (id) => ipcRenderer.invoke("murasaki:ds:trash", id),
     restore: (id) => ipcRenderer.invoke("murasaki:ds:restore", id),
@@ -30,6 +31,7 @@ const murasakiApi: MurasakiDesktopApi = {
     list: () => ipcRenderer.invoke("murasaki:project:list"),
     listTrashed: () => ipcRenderer.invoke("murasaki:project:listTrashed"),
     init: (input) => ipcRenderer.invoke("murasaki:project:init", input),
+    rename: (id, name) => ipcRenderer.invoke("murasaki:project:rename", id, name),
     duplicate: (id, name) => ipcRenderer.invoke("murasaki:project:duplicate", id, name),
     trash: (id) => ipcRenderer.invoke("murasaki:project:trash", id),
     restore: (id) => ipcRenderer.invoke("murasaki:project:restore", id),
@@ -59,30 +61,23 @@ const murasakiApi: MurasakiDesktopApi = {
     savePastedAttachment: (input) =>
       ipcRenderer.invoke("murasaki:dialog:savePastedAttachment", input),
   },
-  draft: {
-    list: (projectId, options) => ipcRenderer.invoke("murasaki:draft:list", projectId, options),
-    create: (projectId, input) => ipcRenderer.invoke("murasaki:draft:create", projectId, input),
-    switchDraft: (projectId, draftId) =>
-      ipcRenderer.invoke("murasaki:draft:switch", projectId, draftId),
-    discard: (projectId, draftId) =>
-      ipcRenderer.invoke("murasaki:draft:discard", projectId, draftId),
-    open: (input) => ipcRenderer.invoke("murasaki:draft:open", input),
-    listAsset: (kind, assetId, options) =>
-      ipcRenderer.invoke("murasaki:draft:listAsset", kind, assetId, options),
-    switchAsset: (kind, assetId, draftId) =>
-      ipcRenderer.invoke("murasaki:draft:switchAsset", kind, assetId, draftId),
-    finalize: (input) => ipcRenderer.invoke("murasaki:draft:finalize", input),
-    discardAsset: (kind, assetId, draftId) =>
-      ipcRenderer.invoke("murasaki:draft:discardAsset", kind, assetId, draftId),
-    listVersions: (kind, assetId) =>
-      ipcRenderer.invoke("murasaki:draft:listVersions", kind, assetId),
+  timeline: {
+    list: (assetKind, assetId, limit) =>
+      ipcRenderer.invoke("murasaki:timeline:list", assetKind, assetId, limit),
+    commit: (input) => ipcRenderer.invoke("murasaki:timeline:commit", input),
+    captureCheckpoint: (assetKind, assetId, label) =>
+      ipcRenderer.invoke("murasaki:timeline:captureCheckpoint", assetKind, assetId, label),
+    restore: (assetKind, assetId, ref) =>
+      ipcRenderer.invoke("murasaki:timeline:restore", assetKind, assetId, ref),
+    fork: (assetKind, assetId, ref, name) =>
+      ipcRenderer.invoke("murasaki:timeline:fork", assetKind, assetId, ref, name),
     onChanged: (listener) => {
-      const wrapped = (_event: Electron.IpcRendererEvent, payload: DraftLifecycleEvent) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: TimelineChangedEvent) => {
         listener(payload);
       };
-      ipcRenderer.on("murasaki:draft-changed", wrapped);
+      ipcRenderer.on("murasaki:timeline-changed", wrapped);
       return () => {
-        ipcRenderer.removeListener("murasaki:draft-changed", wrapped);
+        ipcRenderer.removeListener("murasaki:timeline-changed", wrapped);
       };
     },
   },
@@ -134,35 +129,8 @@ const murasakiApi: MurasakiDesktopApi = {
       };
     },
   },
-  variations: {
-    list: (projectId, draftId) =>
-      ipcRenderer.invoke("murasaki:variations:list", projectId, draftId),
-    createSet: (projectId, draftId, input) =>
-      ipcRenderer.invoke("murasaki:variations:createSet", projectId, draftId, input),
-    activate: (projectId, draftId, setId, variantId) =>
-      ipcRenderer.invoke("murasaki:variations:activate", projectId, draftId, setId, variantId),
-    keep: (projectId, draftId, setId, variantId) =>
-      ipcRenderer.invoke("murasaki:variations:keep", projectId, draftId, setId, variantId),
-    discard: (projectId, draftId, setId) =>
-      ipcRenderer.invoke("murasaki:variations:discard", projectId, draftId, setId),
-  },
-  audit: {
-    runAudit: (projectId, options) =>
-      ipcRenderer.invoke("murasaki:audit:runAudit", projectId, options),
-    recordException: (projectId, input) =>
-      ipcRenderer.invoke("murasaki:audit:recordException", projectId, input),
-    listExceptions: (projectId, draftId) =>
-      ipcRenderer.invoke("murasaki:audit:listExceptions", projectId, draftId),
-    propose: (projectId, input) => ipcRenderer.invoke("murasaki:audit:propose", projectId, input),
-    promote: (projectId, input) => ipcRenderer.invoke("murasaki:audit:promote", projectId, input),
-  },
-  review: {
-    listRefs: (projectId) => ipcRenderer.invoke("murasaki:review:listRefs", projectId),
-    startSession: (input) => ipcRenderer.invoke("murasaki:review:startSession", input),
-    stopSession: (input) => ipcRenderer.invoke("murasaki:review:stopSession", input),
-    computeDomDiff: (v1Nodes, v2Nodes) =>
-      ipcRenderer.invoke("murasaki:review:computeDomDiff", v1Nodes, v2Nodes),
-    completeAndMerge: (input) => ipcRenderer.invoke("murasaki:review:completeAndMerge", input),
+  pageCheck: {
+    run: (input) => ipcRenderer.invoke("murasaki:pageCheck:run", input),
   },
   acp: {
     discoverAdapters: () => ipcRenderer.invoke("murasaki:acp:discoverAdapters"),

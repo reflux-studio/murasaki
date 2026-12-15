@@ -226,3 +226,23 @@
   color: inherit;
   animation: none;
 }
+
+/* Smooth Studio View Transitions (Home Composer -> Sidebar Composer) */
+::view-transition-group(murasaki-composer) {
+  animation-duration: 280ms;
+  animation-timing-function: var(--ease-studio);
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 220ms;
+  animation-timing-function: var(--ease-studio);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation-duration: 0ms;
+  }
+}

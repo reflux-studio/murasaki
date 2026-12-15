@@ -9,7 +9,6 @@ import {
   CommentService,
   DesignSystemAlreadyExistsError,
   DesignSystemService,
-  DraftService,
   MurasakiStateDb,
   PreviewRuntimeManager,
   ProjectAlreadyExistsError,
@@ -69,16 +68,9 @@ describe("Trash lifecycle & node_modules-style project-local DS decoupling", () 
     });
     expect(gitStatus.stdout.trim()).toBe("");
 
-    // Create a draft, SQLite agent thread + comment thread, and handoff file
-    const draftService = new DraftService({ homeDir, projectService });
-    const draft = await draftService.create("crm-app", {
-      id: "req-11",
-      title: "Drawer Edit",
-    });
-    expect(existsSync(draft.worktreePath)).toBe(true);
-
-    const commentService = new CommentService({ homeDir, draftService });
-    await commentService.create("crm-app", "req-11", {
+    // Create SQLite agent thread + comment thread, and handoff file
+    const commentService = new CommentService({ homeDir, projectService });
+    await commentService.create("crm-app", "main", {
       route: "/",
       anchor: { kind: "general" },
       body: "Check spacing",
@@ -88,7 +80,7 @@ describe("Trash lifecycle & node_modules-style project-local DS decoupling", () 
     const thread = db.createThread({
       draftKey: "crm-app",
       projectId: "crm-app",
-      draftId: "req-11",
+      draftId: "main",
       activeAdapterId: "codex",
     });
     db.insertMessage({
@@ -99,16 +91,16 @@ describe("Trash lifecycle & node_modules-style project-local DS decoupling", () 
       text: "Hello",
       timestamp: new Date().toISOString(),
     });
-    const handoffPath = await db.writeHandoffFile("crm-app::req-11", "handoff");
+    const handoffPath = await db.writeHandoffFile("crm-app::main", "handoff");
     expect(existsSync(handoffPath)).toBe(true);
     db.close();
 
-    // Trash project -> hidden from active list, visible in trashed list, worktree untouched
+    // Trash project -> hidden from active list, visible in trashed list, sandbox untouched
     const trashed = await projectService.trash("crm-app");
     expect(trashed.trashedAt).toBeTruthy();
     expect(await projectService.list()).toHaveLength(0);
     expect(await projectService.list({ trashed: "trashed" })).toHaveLength(1);
-    expect(existsSync(draft.worktreePath)).toBe(true);
+    expect(existsSync(proj.sandboxPath)).toBe(true);
 
     // Creating project with same id while in Trash throws inTrash: true
     await expect(
@@ -123,11 +115,10 @@ describe("Trash lifecycle & node_modules-style project-local DS decoupling", () 
         (err.details as { inTrash?: boolean } | undefined)?.inTrash === true,
     );
 
-    // Restore project -> back in active list with drafts intact
+    // Restore project -> back in active list
     const restored = await projectService.restore("crm-app");
     expect(restored.trashedAt).toBeUndefined();
     expect(await projectService.list()).toHaveLength(1);
-    expect((await draftService.list("crm-app")).drafts.map((d) => d.id)).toContain("req-11");
 
     // Re-trash and permanently delete -> zero disk or SQLite residue
     await projectService.trash("crm-app");
@@ -136,13 +127,12 @@ describe("Trash lifecycle & node_modules-style project-local DS decoupling", () 
     expect(await projectService.list({ trashed: "all" })).toHaveLength(0);
     expect(existsSync(proj.sandboxPath)).toBe(false);
     expect(existsSync(projectService.homeStore.getProjectWorkspaceDir("crm-app"))).toBe(false);
-    expect(existsSync(projectService.homeStore.getProjectWorktreesDir("crm-app"))).toBe(false);
     expect(existsSync(handoffPath)).toBe(false);
 
     const dbCheck = new MurasakiStateDb(homeDir);
     expect(dbCheck.listThreads("crm-app")).toHaveLength(0);
     expect(dbCheck.listMessages(thread.id)).toHaveLength(0);
-    expect(dbCheck.listCommentThreads("crm-app::req-11")).toHaveLength(0);
+    expect(dbCheck.listCommentThreads("crm-app::main")).toHaveLength(0);
     dbCheck.close();
   });
 
@@ -255,24 +245,19 @@ describe("Trash lifecycle & node_modules-style project-local DS decoupling", () 
     await projectService.init({ id: "app-one", name: "App One", designSystemId: "ui-ds" });
     await projectService.init({ id: "app-two", name: "App Two", designSystemId: "ui-ds" });
 
-    const draftService = new DraftService({ homeDir, projectService });
-    await draftService.create("app-one", { id: "d1", title: "Draft 1" });
-
     const manager = new PreviewRuntimeManager({
       homeDir,
       designSystemService: dsService,
       projectService,
-      draftService,
     });
     managersToCleanup.push(manager);
 
     await manager.start({ projectId: "app-one" });
-    await manager.start({ projectId: "app-one", draftId: "d1" });
     await manager.start({ projectId: "app-two" });
     await manager.startDesignSystem({ designSystemId: "ui-ds" });
 
     const stopRes = await manager.stopAllForProject("app-one");
-    expect(stopRes.stoppedCount).toBeGreaterThanOrEqual(2);
+    expect(stopRes.stoppedCount).toBeGreaterThanOrEqual(1);
 
     const remaining = (await manager.status()).filter((s) => s.alive);
     expect(remaining.some((s) => s.projectId === "app-one")).toBe(false);

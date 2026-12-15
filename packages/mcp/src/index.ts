@@ -12,7 +12,7 @@ export {
   type McpAskUserQuestionOption,
   type McpAskUserQuestionResult,
   type McpCommentsChangedEvent,
-  type McpDraftLifecycleEvent,
   type McpInlineApprovalRequest,
+  type McpTimelineChangedEvent,
   runMcpStdioServer,
 } from "./server.js";

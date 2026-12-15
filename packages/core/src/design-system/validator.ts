@@ -6,8 +6,11 @@ import {
   type DesignSystemSnapshot,
   DtcgTokenTreeSchema,
   ExemplarsIndexSchema,
+  ExperimentsIndexSchema,
   FoundationSchema,
+  GlossaryIndexSchema,
   PatternsIndexSchema,
+  PerceptualPatternsSchema,
   ProductComponentSchema,
   validateDtcgAliases,
 } from "../schemas/design-system.js";
@@ -33,12 +36,15 @@ function collectZodIssues(layer: string, error: z.ZodError, issues: ValidationIs
 export function validateDesignSystemSnapshot(raw: {
   manifest: unknown;
   foundation: unknown;
+  perceptual?: unknown;
   principlesMarkdown: unknown;
   tokens: unknown;
   components: Array<{ file: string; data: unknown }>;
   patterns: unknown;
   exemplars: unknown;
   ddrs: unknown;
+  glossary?: unknown;
+  experiments?: unknown;
 }): { valid: boolean; issues: ValidationIssue[]; snapshot?: DesignSystemSnapshot } {
   const issues: ValidationIssue[] = [];
 
@@ -180,6 +186,24 @@ export function validateDesignSystemSnapshot(raw: {
     }
   }
 
+  const perceptualRes =
+    raw.perceptual !== undefined ? PerceptualPatternsSchema.safeParse(raw.perceptual) : null;
+  if (perceptualRes && !perceptualRes.success) {
+    collectZodIssues("perceptual", perceptualRes.error, issues);
+  }
+
+  const glossaryRes =
+    raw.glossary !== undefined ? GlossaryIndexSchema.safeParse(raw.glossary) : null;
+  if (glossaryRes && !glossaryRes.success) {
+    collectZodIssues("glossary", glossaryRes.error, issues);
+  }
+
+  const experimentsRes =
+    raw.experiments !== undefined ? ExperimentsIndexSchema.safeParse(raw.experiments) : null;
+  if (experimentsRes && !experimentsRes.success) {
+    collectZodIssues("experiments", experimentsRes.error, issues);
+  }
+
   if (
     issues.length > 0 ||
     !manifestRes.success ||
@@ -202,11 +226,14 @@ export function validateDesignSystemSnapshot(raw: {
         ...foundationRes.data,
         principlesMarkdown: raw.principlesMarkdown,
       },
+      ...(perceptualRes?.success ? { perceptual: perceptualRes.data } : {}),
       tokens: tokensRes.data,
       components: parsedComponents.sort((a, b) => a.id.localeCompare(b.id)),
       patterns: patternsRes.data.patterns,
       exemplars: exemplarsRes.data.exemplars,
       ddrs: ddrsRes.data.ddrs,
+      ...(glossaryRes?.success ? { glossary: glossaryRes.data.terms } : {}),
+      ...(experimentsRes?.success ? { experiments: experimentsRes.data.experiments } : {}),
     },
   };
 }

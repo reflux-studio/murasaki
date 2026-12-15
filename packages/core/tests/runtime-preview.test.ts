@@ -8,7 +8,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   capturePreviewRoute,
   DesignSystemService,
-  DraftService,
   PreviewRuntimeManager,
   ProjectService,
 } from "../src/index.js";
@@ -40,7 +39,7 @@ afterEach(async () => {
 });
 
 describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & Headless Chromium Capture (ADR-0005)", () => {
-  it("serves concurrent zero-node_modules Project and Draft sandboxes, captures desktop/narrow PNGs and runtime errors, and stops cleanly", async () => {
+  it("serves concurrent zero-node_modules Project sandboxes, captures desktop/narrow PNGs and runtime errors, and stops cleanly", async () => {
     const homeDir = await createTempHome();
     const dsService = new DesignSystemService({ homeDir });
     await dsService.init({ id: "preview-ds", name: "Preview DS" });
@@ -52,21 +51,20 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
       name: "Preview App",
       designSystemId: "preview-ds",
     });
-
-    const draftService = new DraftService({ homeDir, projectService });
-    const draft = await draftService.create("preview-app", {
-      id: "req-broken",
-      title: "Runtime Error Draft",
+    const brokenProj = await projectService.init({
+      id: "preview-broken",
+      name: "Broken Preview App",
+      designSystemId: "preview-ds",
     });
 
     // Zero node_modules required in either sandbox!
     expect(existsSync(path.join(proj.sandboxPath, "node_modules"))).toBe(false);
-    expect(existsSync(path.join(draft.worktreePath, "node_modules"))).toBe(false);
+    expect(existsSync(path.join(brokenProj.sandboxPath, "node_modules"))).toBe(false);
 
-    // Inject intentional console.error + uncaught runtime throw into Draft's HomePage
-    const draftHomePath = path.join(draft.worktreePath, "src", "pages", "HomePage.tsx");
+    // Inject intentional console.error + uncaught runtime throw into brokenProj's HomePage
+    const brokenHomePath = path.join(brokenProj.sandboxPath, "src", "pages", "HomePage.tsx");
     await writeFile(
-      draftHomePath,
+      brokenHomePath,
       [
         'import { useEffect } from "react";',
         "export function HomePage() {",
@@ -85,14 +83,13 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
       homeDir,
       designSystemService: dsService,
       projectService,
-      draftService,
     });
     managersToCleanup.push(manager);
 
     const mainServer = await manager.start({ projectId: "preview-app" });
-    const draftServer = await manager.start({ projectId: "preview-app", draftId: "req-broken" });
-    expect(mainServer.port).toBe(draftServer.port);
-    expect(mainServer.url).not.toBe(draftServer.url);
+    const brokenServer = await manager.start({ projectId: "preview-broken" });
+    expect(mainServer.port).toBe(brokenServer.port);
+    expect(mainServer.url).not.toBe(brokenServer.url);
     expect(mainServer.url).toContain("/s/");
 
     const statuses = await manager.status();
@@ -118,24 +115,26 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
       expect(buf[1]).toBe(0x50);
     }
 
-    // Capture Draft route -> detects console error and uncaught runtime error
-    const draftOutDir = path.join(homeDir, "captures", "draft");
-    const draftCapture = await capturePreviewRoute({
-      baseUrl: draftServer.url,
+    // Capture broken project route -> detects console error and uncaught runtime error
+    const brokenOutDir = path.join(homeDir, "captures", "broken");
+    const brokenCapture = await capturePreviewRoute({
+      baseUrl: brokenServer.url,
       route: "/",
-      outputDir: draftOutDir,
+      outputDir: brokenOutDir,
       settleMs: 350,
     });
-    expect(draftCapture.consoleErrors.some((msg) => msg.includes("murasaki-console-boom"))).toBe(
+    expect(brokenCapture.consoleErrors.some((msg) => msg.includes("murasaki-console-boom"))).toBe(
       true,
     );
-    expect(draftCapture.pageErrors.some((msg) => msg.includes("murasaki-runtime-boom"))).toBe(true);
+    expect(brokenCapture.pageErrors.some((msg) => msg.includes("murasaki-runtime-boom"))).toBe(
+      true,
+    );
 
     const stopMain = await manager.stop({ projectId: "preview-app" });
     expect(stopMain.stopped).toBe(true);
     const remaining = await manager.status();
     expect(remaining).toHaveLength(1);
-    expect(remaining[0]?.key).toBe("preview-app::req-broken");
+    expect(remaining[0]?.key).toBe("preview-broken");
 
     await manager.cleanupOrphans();
     expect(await manager.status()).toEqual([]);
@@ -154,31 +153,24 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
       designSystemId: "static-ds",
     });
 
-    const draftService = new DraftService({ homeDir, projectService });
-    const draft = await draftService.create("static-app", {
-      id: "req-static",
-      title: "Isolation & Export Draft",
-    });
-
     const manager = new PreviewRuntimeManager({
       homeDir,
       designSystemService: dsService,
       projectService,
-      draftService,
     });
     managersToCleanup.push(manager);
 
-    const server = await manager.start({ projectId: "static-app", draftId: "req-static" });
+    const server = await manager.start({ projectId: "static-app" });
 
     // Git working tree remains completely clean (no .murasaki/dist or .entries written during preview!)
     const { stdout: gitStatusOut } = await execFileAsync("git", ["status", "--short"], {
-      cwd: draft.worktreePath,
+      cwd: proj.sandboxPath,
     });
     expect(gitStatusOut.trim()).toBe("");
 
     // Write a broken page next to the healthy HomePage -> HomePage stays 100% healthy!
     await writeFile(
-      path.join(draft.worktreePath, "src", "pages", "BrokenPage.tsx"),
+      path.join(proj.sandboxPath, "src", "pages", "BrokenPage.tsx"),
       "export function BrokenPage() { return <<<< SYNTAX_BOOM; }",
       "utf8",
     );
@@ -193,7 +185,7 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
     expect(await healthyModRes.text()).not.toContain("throw new SyntaxError");
 
     // Directory index.tsx canonical 302 redirect preserves relative ESM resolution
-    const compoundDir = path.join(draft.worktreePath, "src", "components", "radio");
+    const compoundDir = path.join(proj.sandboxPath, "src", "components", "radio");
     await mkdir(compoundDir, { recursive: true });
     await writeFile(
       path.join(compoundDir, "index.tsx"),
@@ -220,7 +212,7 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
       "/__murasaki/ds/static-ds/code/react/Button.tsx",
     );
 
-    const localOverrideDir = path.join(draft.worktreePath, "design-system", "code", "react");
+    const localOverrideDir = path.join(proj.sandboxPath, "design-system", "code", "react");
     await mkdir(localOverrideDir, { recursive: true });
     await writeFile(
       path.join(localOverrideDir, "Button.tsx"),
@@ -295,9 +287,7 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
     expect(exported.exportedFiles).toContain("dist/frames/overview-default.html");
     expect(exported.exportedFiles).not.toContain("src/design-system/llms.txt");
 
-    await manager.stop({ projectId: "static-app", draftId: "req-static" });
-    await draftService.discard("static-app", "req-static");
-    expect(existsSync(draft.worktreePath)).toBe(false);
+    await manager.stop({ projectId: "static-app" });
   });
 
   it("initializes pitch-deck, event-poster, and saas-app starter templates with valid grid canvas documents", async () => {

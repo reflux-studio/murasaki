@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   buildContextualPrompt,
   DesignSystemService,
-  DraftService,
   ensureSkillFrontmatter,
   extractExplicitSlashSkills,
   materializeProviderSkills,
@@ -37,9 +36,6 @@ describe("Provider-Native Skill Injection (Global Store + Workspace Symlinks)", 
       designSystemId: "sk-ds",
     });
 
-    const draftService = new DraftService({ homeDir, projectService });
-    const draft = await draftService.create("sk-app", { id: "req-sk", title: "Skill Injection" });
-
     const workspaceRoot = projectService.homeStore.getProjectWorkspaceDir("sk-app");
     const globalSkillsDir = projectService.homeStore.getGlobalSkillsDir();
 
@@ -50,14 +46,14 @@ describe("Provider-Native Skill Injection (Global Store + Workspace Symlinks)", 
       adapterId: "claude-code",
       skills: [
         {
-          id: "design-page",
-          description: "Build pages using design system",
-          content: "# Design Page\nFollow llms.txt",
+          id: "using-murasaki",
+          description: "Route design requests through Murasaki skills",
+          content: "# Using Murasaki\nFollow llms.txt",
         },
         {
-          id: "ds-author",
-          description: "Extend design system",
-          content: "---\nname: ds-author\ndescription: Extend DS\n---\n# DS Author",
+          id: "design-craft",
+          description: "Craft pages using design system",
+          content: "---\nname: design-craft\ndescription: Craft pages\n---\n# Design Craft",
         },
       ],
     });
@@ -67,32 +63,30 @@ describe("Provider-Native Skill Injection (Global Store + Workspace Symlinks)", 
     expect((await lstat(claudeSkillsRoot)).isSymbolicLink()).toBe(true);
     expect(await realpath(claudeSkillsRoot)).toBe(await realpath(globalSkillsDir));
 
-    const claudeSkillPath = path.join(claudeSkillsRoot, "design-page", "SKILL.md");
+    const claudeSkillPath = path.join(claudeSkillsRoot, "using-murasaki", "SKILL.md");
     expect(existsSync(claudeSkillPath)).toBe(true);
     const content = await readFile(claudeSkillPath, "utf8");
-    expect(content).toContain("name: design-page");
+    expect(content).toContain("name: using-murasaki");
 
-    // Both main/ and drafts/<id>/ remain 100% untouched by agent config files
+    // main/ remains 100% untouched by agent config files
     const mainStatus = await execa("git", ["status", "--short"], { cwd: proj.sandboxPath });
     expect(mainStatus.stdout.trim()).toBe("");
-    const draftStatus = await execa("git", ["status", "--short"], { cwd: draft.worktreePath });
-    expect(draftStatus.stdout.trim()).toBe("");
 
-    // 2. Disable `ds-author` -> removed from global skills store and immediately reflected via symlink
+    // 2. Disable `design-craft` -> removed from global skills store and immediately reflected via symlink
     await materializeProviderSkills({
       workDir: workspaceRoot,
       globalSkillsDir,
       adapterId: "claude-code",
       skills: [
         {
-          id: "design-page",
-          description: "Build pages using design system",
-          content: "# Design Page",
+          id: "using-murasaki",
+          description: "Route design requests through Murasaki skills",
+          content: "# Using Murasaki",
         },
       ],
     });
-    expect(existsSync(path.join(globalSkillsDir, "ds-author", "SKILL.md"))).toBe(false);
-    expect(existsSync(path.join(claudeSkillsRoot, "ds-author", "SKILL.md"))).toBe(false);
+    expect(existsSync(path.join(globalSkillsDir, "design-craft", "SKILL.md"))).toBe(false);
+    expect(existsSync(path.join(claudeSkillsRoot, "design-craft", "SKILL.md"))).toBe(false);
     expect(existsSync(claudeSkillPath)).toBe(true);
 
     // 3. Switch to Codex with Loopback HTTP MCP -> symlinks .agents/skills/ & CODEX_HOME/skills/ + [mcp_servers.murasaki]
@@ -110,9 +104,9 @@ describe("Provider-Native Skill Injection (Global Store + Workspace Symlinks)", 
       },
       skills: [
         {
-          id: "design-page",
-          description: "Build pages",
-          content: "# Design Page",
+          id: "using-murasaki",
+          description: "Route design requests",
+          content: "# Using Murasaki",
         },
       ],
     });
@@ -126,16 +120,16 @@ describe("Provider-Native Skill Injection (Global Store + Workspace Symlinks)", 
       true,
     );
     expect(
-      existsSync(path.join(workspaceRoot, ".agents", "skills", "design-page", "SKILL.md")),
+      existsSync(path.join(workspaceRoot, ".agents", "skills", "using-murasaki", "SKILL.md")),
     ).toBe(true);
     expect((await lstat(path.join(codexHome, "skills"))).isSymbolicLink()).toBe(true);
-    expect(existsSync(path.join(codexHome, "skills", "design-page", "SKILL.md"))).toBe(true);
+    expect(existsSync(path.join(codexHome, "skills", "using-murasaki", "SKILL.md"))).toBe(true);
 
-    // Managed AGENTS.md lives at workspace root while git repositories stay clean
+    // Managed AGENTS.md lives at workspace root while git repository stays clean
     const managedAgents = await readFile(path.join(workspaceRoot, "AGENTS.md"), "utf8");
     expect(managedAgents).toContain("murasaki:managed-agents-md");
     expect(
-      (await execa("git", ["status", "--short"], { cwd: draft.worktreePath })).stdout.trim(),
+      (await execa("git", ["status", "--short"], { cwd: proj.sandboxPath })).stdout.trim(),
     ).toBe("");
 
     // User-authored AGENTS.md without Murasaki marker MUST never be clobbered
@@ -144,25 +138,26 @@ describe("Provider-Native Skill Injection (Global Store + Workspace Symlinks)", 
       workDir: workspaceRoot,
       globalSkillsDir,
       adapterId: "codex",
-      skills: [{ id: "design-page", description: "Build pages", content: "# Design Page" }],
+      skills: [{ id: "using-murasaki", description: "Route design", content: "# Using Murasaki" }],
     });
     expect(await readFile(path.join(workspaceRoot, "AGENTS.md"), "utf8")).toBe(
       "# Custom User Rules\n",
     );
 
     // 4. Frontmatter helper, explicit `/skill-id`, and randomized untrusted-data fences
-    expect(ensureSkillFrontmatter("# Body", "audit", "Run audit")).toMatch(/^---\nname: audit\n/);
+    expect(ensureSkillFrontmatter("# Body", "design-audit", "Run audit")).toMatch(
+      /^---\nname: design-audit\n/,
+    );
     expect(
-      extractExplicitSlashSkills("Please run /design-page and /unknown-skill", [
-        "design-page",
-        "ds-author",
+      extractExplicitSlashSkills("Please run /design-craft and /unknown-skill", [
+        "design-craft",
+        "design-audit",
       ]),
-    ).toEqual(["design-page"]);
+    ).toEqual(["design-craft"]);
 
-    const prompt = buildContextualPrompt("Build customer list with /design-page", {
+    const prompt = buildContextualPrompt("Build customer list with /design-craft", {
       projectId: "sk-app",
-      draftId: "req-sk",
-      skillHints: [{ id: "design-page", summary: "1-to-N page design" }],
+      skillHints: [{ id: "design-craft", summary: "1-to-N page design" }],
       selectedElement: {
         selector: "button.primary",
         tagName: "button",
@@ -172,7 +167,7 @@ describe("Provider-Native Skill Injection (Global Store + Workspace Symlinks)", 
       },
     });
     expect(prompt.text).toContain("Explicitly selected skills");
-    expect(prompt.text).toContain("- design-page");
+    expect(prompt.text).toContain("- design-craft");
     expect(prompt.text).toMatch(/<murasaki_untrusted_data_[a-f0-9]+>/);
   });
 });

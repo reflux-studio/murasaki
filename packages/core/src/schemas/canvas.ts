@@ -35,6 +35,7 @@ export const CanvasGroupSchema = z.object({
   title: z.string().min(1),
   kind: CanvasGroupKindSchema.default("flow"),
   frames: z.array(z.string().min(1)),
+  choose: z.boolean().optional(),
   recommend: z.string().min(1).optional(),
 });
 

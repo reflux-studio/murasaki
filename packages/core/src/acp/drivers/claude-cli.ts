@@ -13,6 +13,7 @@ import {
   type ProviderProbeSnapshot,
 } from "../adapters.js";
 import type { AgentSandboxPolicy } from "../sandbox-guard.js";
+import { classifySubagentToolCall } from "./subagent-classifier.js";
 import {
   type AcpConfigOptionView,
   type AgentDriverContext,
@@ -238,10 +239,12 @@ export class ClaudeCliDriverSession implements AgentDriverSession {
             } else if (b.type === "text" && typeof b.text === "string" && !sawStreamingDelta) {
               callbacks.onDelta(b.text);
             } else if (b.type === "tool_use") {
+              const rawName = typeof b.name === "string" ? b.name : "tool";
+              const sub = classifySubagentToolCall(rawName, b.input);
               callbacks.onToolCall({
                 toolCallId: typeof b.id === "string" ? b.id : `tool-${randomUUID().slice(0, 8)}`,
-                title: typeof b.name === "string" ? b.name : "tool",
-                kind: "tool",
+                title: sub.isSubagent ? (sub.roleTitle ?? rawName) : rawName,
+                kind: sub.isSubagent ? "subagent" : "tool",
                 status: "in_progress",
                 rawInput: b.input,
               });

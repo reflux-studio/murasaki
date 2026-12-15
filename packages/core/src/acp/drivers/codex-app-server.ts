@@ -10,6 +10,7 @@ import {
   type ProviderProbeSnapshot,
 } from "../adapters.js";
 import type { AgentPermissionMode, AgentSandboxPolicy } from "../sandbox-guard.js";
+import { classifySubagentToolCall } from "./subagent-classifier.js";
 import {
   type AcpConfigOptionView,
   type AcpPermissionRequestInput,
@@ -822,9 +823,10 @@ export class CodexAppServerDriverSession implements AgentDriverSession {
       if (
         itemType === "commandExecution" ||
         itemType === "fileChange" ||
-        itemType === "mcpToolCall"
+        itemType === "mcpToolCall" ||
+        itemType === "collabAgentToolCall"
       ) {
-        const title =
+        const rawTitle =
           typeof item.command === "string"
             ? item.command
             : typeof item.tool === "string"
@@ -832,10 +834,14 @@ export class CodexAppServerDriverSession implements AgentDriverSession {
               : typeof item.title === "string"
                 ? item.title
                 : itemType;
+        const sub = classifySubagentToolCall(
+          itemType === "collabAgentToolCall" ? "collabAgentToolCall" : rawTitle,
+          item,
+        );
         const record: AcpToolCallRecord = {
           toolCallId: itemId,
-          title,
-          kind: itemType,
+          title: sub.isSubagent ? (sub.roleTitle ?? rawTitle) : rawTitle,
+          kind: sub.isSubagent ? "subagent" : itemType,
           status:
             method === "item/started"
               ? "in_progress"

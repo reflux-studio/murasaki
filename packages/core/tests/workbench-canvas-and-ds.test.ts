@@ -9,14 +9,12 @@ import {
   createInspectorOverlayScript,
   DesignSystemEditorService,
   DesignSystemService,
-  DraftService,
   PreviewRuntimeManager,
   ProjectService,
   parseReactDebugStack,
   resolveChromiumExecutablePath,
   resolveElementToWorkspaceSource,
   resolveSourceMapPosition,
-  VariationService,
 } from "../src/index.js";
 
 const REPO_NODE_MODULES = path.resolve(import.meta.dirname, "../../../node_modules");
@@ -45,8 +43,8 @@ afterEach(async () => {
   }
 });
 
-describe("Seam 2: Workbench Canvas Selection, Comments, Multi-Variant Bar & Live DS Propagation (Tickets 10 & 11)", () => {
-  it("resolves clicked React DOM elements via source-map/_debugStack, persists Draft-scoped comments with image attachments, atomically switches/keeps/discards local variations in Chromium, and propagates DS edits", async () => {
+describe("Seam 2: Workbench Canvas Selection, Comments & Live DS Propagation", () => {
+  it("resolves clicked React DOM elements via source-map/_debugStack, persists project-scoped comments with image attachments, and propagates DS edits", async () => {
     const homeDir = await createTempHome();
     const dsService = new DesignSystemService({ homeDir });
     await dsService.init({ id: "studio-ds", name: "Studio Design System" });
@@ -59,18 +57,8 @@ describe("Seam 2: Workbench Canvas Selection, Comments, Multi-Variant Bar & Live
       designSystemId: "studio-ds",
     });
 
-    const draftService = new DraftService({ homeDir, projectService });
-    const draftA = await draftService.create("crm-ui", {
-      id: "req-11",
-      title: "Req 11 Canvas Flow",
-    });
-    const draftB = await draftService.create("crm-ui", {
-      id: "req-other",
-      title: "Other Isolated Draft",
-    });
-
     await writeFile(
-      path.join(draftA.worktreePath, "src", "pages", "HomePage.tsx"),
+      path.join(proj.sandboxPath, "src", "pages", "HomePage.tsx"),
       [
         'import { Button } from "@ds/studio-ds/button";',
         "",
@@ -87,16 +75,14 @@ describe("Seam 2: Workbench Canvas Selection, Comments, Multi-Variant Bar & Live
     );
 
     await symlink(REPO_NODE_MODULES, path.join(proj.sandboxPath, "node_modules"));
-    await symlink(REPO_NODE_MODULES, path.join(draftA.worktreePath, "node_modules"));
 
     const devManager = new PreviewRuntimeManager({
       homeDir,
       designSystemService: dsService,
       projectService,
-      draftService,
     });
     managersToCleanup.push(devManager);
-    const server = await devManager.start({ projectId: "crm-ui", draftId: "req-11" });
+    const server = await devManager.start({ projectId: "crm-ui" });
 
     // 1. Headless Chromium selection + React stack/source-map mapping + live variation HMR verification
     const browser = await chromium.launch({
@@ -136,7 +122,7 @@ describe("Seam 2: Workbench Canvas Selection, Comments, Multi-Variant Bar & Live
       expect(selectedFromBrowser.textSnippet).toContain("Create Record");
 
       const resolvedAnchor = await resolveElementToWorkspaceSource(
-        draftA.worktreePath,
+        proj.sandboxPath,
         selectedFromBrowser,
       );
       expect(resolvedAnchor.productComponentId).toBe("button");
@@ -156,71 +142,13 @@ describe("Seam 2: Workbench Canvas Selection, Comments, Multi-Variant Bar & Live
         },
         14,
         9,
-        draftA.worktreePath,
+        proj.sandboxPath,
       );
       expect(mappedPos?.file).toBe("src/pages/HomePage.tsx");
 
-      // 2. Test VariationService: create 2 variants -> live switch rendered in Chromium -> Discard restores Original -> Keep commits cleanly
-      const homePagePath = path.join(draftA.worktreePath, "src", "pages", "HomePage.tsx");
-      const originalSource = await readFile(homePagePath, "utf8");
-      const variantAContent = originalSource.replace("Create Record", "Variant A Save");
-      const variantBContent = originalSource.replace("Create Record", "Variant B Launch");
-
-      const variationService = new VariationService({ homeDir, draftService });
-      const varSet = await variationService.createSet("crm-ui", "req-11", {
-        targetFile: "src/pages/HomePage.tsx",
-        anchorLabel: "Header Primary CTA",
-        variants: [
-          { id: "var-a", name: "Editorial Primary", content: variantAContent },
-          { id: "var-b", name: "Bold Launch", content: variantBContent },
-        ],
-        activateVariantId: "var-b",
-      });
-
-      await page.waitForFunction(
-        () =>
-          document
-            .querySelector('[data-murasaki-component="button"]')
-            ?.textContent?.includes("Variant B Launch"),
-        { timeout: 10000 },
-      );
-
-      // Flip back to Original cleanly
-      await variationService.activate("crm-ui", "req-11", varSet.id, "original");
-      await page.waitForFunction(
-        () =>
-          document
-            .querySelector('[data-murasaki-component="button"]')
-            ?.textContent?.includes("Create Record"),
-        { timeout: 10000 },
-      );
-
-      // Discard removes variation state and restores exact original source
-      await variationService.discard("crm-ui", "req-11", varSet.id);
-      expect(await variationService.list("crm-ui", "req-11")).toEqual([]);
-      expect(await readFile(homePagePath, "utf8")).toBe(originalSource);
-
-      // Create another variation set and Keep var-a -> atomic write + zero leftover sets
-      const keepSet = await variationService.createSet("crm-ui", "req-11", {
-        targetFile: "src/pages/HomePage.tsx",
-        anchorLabel: "CTA Copy Experiment",
-        variants: [{ id: "var-a", name: "Variant A Save", content: variantAContent }],
-      });
-      const keepResult = await variationService.keep("crm-ui", "req-11", keepSet.id, "var-a");
-      expect(keepResult.keptVariantId).toBe("var-a");
-      expect(await variationService.list("crm-ui", "req-11")).toEqual([]);
-      expect(await readFile(homePagePath, "utf8")).toBe(variantAContent);
-      await page.waitForFunction(
-        () =>
-          document
-            .querySelector('[data-murasaki-component="button"]')
-            ?.textContent?.includes("Variant A Save"),
-        { timeout: 10000 },
-      );
-
-      // 3. Test SQLite 4-Anchor CommentService isolation, reply thread, 4-state transitions & image persistence
-      const commentService = new CommentService({ homeDir, draftService });
-      const createdComment = await commentService.create("crm-ui", "req-11", {
+      // 2. Test SQLite 4-Anchor CommentService isolation, reply thread, 4-state transitions & image persistence
+      const commentService = new CommentService({ homeDir, projectService });
+      const createdComment = await commentService.create("crm-ui", "main", {
         route: "/",
         anchor: resolvedAnchor,
         body: "Use high-contrast accent border for primary CTA",
@@ -242,13 +170,12 @@ describe("Seam 2: Workbench Canvas Selection, Comments, Multi-Variant Bar & Live
         throw new Error("Expected saved comment attachment.");
       }
       expect(existsSync(firstAttachment.path)).toBe(true);
-      expect(await commentService.list("crm-ui", "req-other")).toEqual([]);
 
-      const pointComment = await commentService.create("crm-ui", "req-11", {
+      const pointComment = await commentService.create("crm-ui", "main", {
         anchor: { kind: "point", frameId: "home", xPercent: 42.5, yPercent: 18 },
         body: "Adjust header spacing here",
       });
-      const regionComment = await commentService.create("crm-ui", "req-11", {
+      const regionComment = await commentService.create("crm-ui", "main", {
         anchor: {
           kind: "region",
           frameId: "home",
@@ -259,15 +186,15 @@ describe("Seam 2: Workbench Canvas Selection, Comments, Multi-Variant Bar & Live
         },
         body: "Re-align KPI cards in this box",
       });
-      const generalComment = await commentService.create("crm-ui", "req-11", {
+      const generalComment = await commentService.create("crm-ui", "main", {
         anchor: { kind: "general" },
         body: "Overall contrast looks crisp",
       });
-      const canvasPointComment = await commentService.create("crm-ui", "req-11", {
+      const canvasPointComment = await commentService.create("crm-ui", "main", {
         anchor: { kind: "point", pageId: "main", canvasX: 720, canvasY: 420 },
         body: "Missing transition state between List and Detail frames",
       });
-      const canvasRegionComment = await commentService.create("crm-ui", "req-11", {
+      const canvasRegionComment = await commentService.create("crm-ui", "main", {
         anchor: {
           kind: "region",
           pageId: "main",
@@ -296,8 +223,8 @@ describe("Seam 2: Workbench Canvas Selection, Comments, Multi-Variant Bar & Live
         canvasH: 140,
       });
 
-      await commentService.updateStatus("crm-ui", "req-11", createdComment.id, "in_progress");
-      const replied = await commentService.reply("crm-ui", "req-11", createdComment.id, {
+      await commentService.updateStatus("crm-ui", "main", createdComment.id, "in_progress");
+      const replied = await commentService.reply("crm-ui", "main", createdComment.id, {
         authorRole: "agent",
         authorName: "Codex",
         body: "Updated border token and verified contrast.",
@@ -309,20 +236,19 @@ describe("Seam 2: Workbench Canvas Selection, Comments, Multi-Variant Bar & Live
       expect(replied.messages[1]?.authorRole).toBe("agent");
 
       // Survives fresh CommentService instantiation via SQLite
-      const reloadedService = new CommentService({ homeDir, draftService });
-      await reloadedService.resolve("crm-ui", "req-11", createdComment.id);
-      const allListed = await reloadedService.list("crm-ui", "req-11");
+      const reloadedService = new CommentService({ homeDir, projectService });
+      await reloadedService.resolve("crm-ui", "main", createdComment.id);
+      const allListed = await reloadedService.list("crm-ui", "main");
       expect(allListed.find((c) => c.id === createdComment.id)?.status).toBe("closed");
-      const activeOnly = await reloadedService.list("crm-ui", "req-11", { includeClosed: false });
+      const activeOnly = await reloadedService.list("crm-ui", "main", { includeClosed: false });
       expect(activeOnly.some((c) => c.id === createdComment.id)).toBe(false);
       expect(activeOnly).toHaveLength(5);
 
-      // 4. Test Living DesignSystem component edit & live propagation to Project + Draft previews
+      // 3. Test Living DesignSystem component edit & live propagation to Project preview
       const dsEditor = new DesignSystemEditorService({
         homeDir,
         designSystemService: dsService,
         projectService,
-        draftService,
       });
       const currentDs = (await dsService.inspect("studio-ds")).snapshot;
       const buttonComp = currentDs.components.find((c) => c.id === "button");
@@ -358,12 +284,6 @@ describe("Seam 2: Workbench Canvas Selection, Comments, Multi-Variant Bar & Live
       expect(syncRes.syncedProjects[0]?.projectId).toBe("crm-ui");
       expect(
         await readFile(path.join(proj.sandboxPath, "src", "components", "Button.tsx"), "utf8"),
-      ).toContain('data-synced="true"');
-      expect(
-        await readFile(path.join(draftA.worktreePath, "src", "components", "Button.tsx"), "utf8"),
-      ).toContain('data-synced="true"');
-      expect(
-        await readFile(path.join(draftB.worktreePath, "src", "components", "Button.tsx"), "utf8"),
       ).toContain('data-synced="true"');
 
       // 4. Verify unique selector resolution when clicking repeated data-murasaki-component siblings

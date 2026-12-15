@@ -10,42 +10,38 @@ import {
   AgentAdapterRegistry,
   type AgentAdapterSpec,
   type AgentPermissionMode,
-  AuditService,
+  type AssetKind,
   buildAugmentedChildEnv,
   CanvasService,
   CommentService,
   capturePreviewRoute,
-  computeDomDiff,
   createInspectorOverlayScript,
   DesignSystemEditorService,
   DesignSystemService,
-  type DraftAssetKind,
-  DraftIdSchema,
-  DraftService,
   exportDtcgTokens,
   GenericAcpDriverSession,
-  GovernanceService,
   LivePreviewDiagnostics,
   MAX_ATTACHMENT_IMAGE_BYTES,
   makeDesignSystemBaselineProjectId,
+  PageCheckService,
   PreviewRuntimeManager,
   ProjectIdSchema,
   ProjectService,
   persistAttachmentImage,
-  ReviewDiffService,
   readJsonFile,
   resolveChromiumExecutablePath,
   resolveElementToWorkspaceSource,
   resolveMurasakiHome,
   type SkillMaterializeItem,
-  VariationService,
+  TimelineService,
+  TurnBusyError,
   writeJsonAtomic,
 } from "@murasaki/core";
 import {
   type McpAskUserQuestionInput,
   type McpAskUserQuestionResult,
-  type McpDraftLifecycleEvent,
   type McpInlineApprovalRequest,
+  type McpTimelineChangedEvent,
   type MurasakiLoopbackMcpServer,
   startMurasakiLoopbackMcpServer,
 } from "@murasaki/mcp";
@@ -78,7 +74,7 @@ const DEFAULT_SETTINGS: WorkbenchSettings = {
   defaultViewport: "desktop",
   defaultExpandWorkSteps: false,
   sendShortcut: "enter",
-  defaultPermissionMode: "supervised",
+  defaultPermissionMode: "auto",
   defaultAdapterId: "codex",
   defaultSkillIds: listBundledSkills().map((s) => s.id),
   customAdapters: [],
@@ -209,7 +205,7 @@ function deriveHeuristicMeta(
   const baseSlug =
     asciiTokens.length >= 2 && !/^\d+$/.test(asciiTokens) ? asciiTokens : `${prefix}-${shortHash}`;
 
-  const schema = kind === "draft" ? DraftIdSchema : ProjectIdSchema;
+  const schema = ProjectIdSchema;
   let candidate = baseSlug;
   let idx = 2;
   while (existingIds.has(candidate) || !schema.safeParse(candidate).success) {
@@ -222,7 +218,7 @@ function deriveHeuristicMeta(
 export interface WorkbenchCoreRuntime {
   homeDir: string;
   previewManager: PreviewRuntimeManager;
-  reviewDiffService: ReviewDiffService;
+  timelineService: TimelineService;
   acpSessionManager: AcpSessionManager;
   ensureLoopbackMcp: () => Promise<MurasakiLoopbackMcpServer>;
   cleanup: () => Promise<void>;
@@ -239,45 +235,27 @@ export function registerWorkbenchIpc(
   const homeDir = resolveMurasakiHome(explicitHomeDir);
   const designSystemService = new DesignSystemService({ homeDir });
   const projectService = new ProjectService({ homeDir, designSystemService });
-  const draftService = new DraftService({ homeDir, projectService, designSystemService });
+  const timelineService = new TimelineService({ homeDir, projectService, designSystemService });
   const dsEditorService = new DesignSystemEditorService({
     homeDir,
     designSystemService,
     projectService,
-    draftService,
-  });
-  const auditService = new AuditService({
-    homeDir,
-    projectService,
-    draftService,
-  });
-  const governanceService = new GovernanceService({
-    homeDir,
-    designSystemService,
-    projectService,
-    draftService,
   });
   const previewManager = new PreviewRuntimeManager({
     homeDir,
     designSystemService,
     projectService,
-    draftService,
+  });
+  const pageCheckService = new PageCheckService({
+    homeDir,
+    projectService,
+    previewManager,
   });
   const canvasService = new CanvasService({
     homeDir,
     projectService,
-    draftService,
   });
-  const commentService = new CommentService({ homeDir, draftService });
-  const variationService = new VariationService({ homeDir, draftService });
-  const reviewDiffService = new ReviewDiffService({
-    homeDir,
-    projectService,
-    draftService,
-    auditService,
-    governanceService,
-    previewManager,
-  });
+  const commentService = new CommentService({ homeDir, projectService });
 
   const settingsPath = path.join(homeDir, "state", "workbench-settings.json");
   const initialSettings = readSettingsSync(settingsPath);
@@ -290,7 +268,7 @@ export function registerWorkbenchIpc(
   const diagnostics = new LivePreviewDiagnostics({ previewManager, homeDir });
   const acpSessionManager = new AcpSessionManager({
     homeDir,
-    draftService,
+    timelineService,
     designSystemService,
     projectService,
     defaultPermissionMode: initialSettings.defaultPermissionMode,
@@ -305,10 +283,10 @@ export function registerWorkbenchIpc(
     }
   };
 
-  const emitDraftChanged = (event: McpDraftLifecycleEvent) => {
+  const emitTimelineChanged = (event: McpTimelineChangedEvent) => {
     const win = getWindow();
     if (win && !win.isDestroyed()) {
-      win.webContents.send("murasaki:draft-changed", event);
+      win.webContents.send("murasaki:timeline-changed", event);
     }
   };
 
@@ -318,7 +296,7 @@ export function registerWorkbenchIpc(
     const draftKey = acpSessionManager.findActiveDraftKeyForAsset(
       input.assetKind,
       input.assetId,
-      input.draftId,
+      undefined,
       input.sessionKey,
     );
     if (!draftKey) {
@@ -336,7 +314,6 @@ export function registerWorkbenchIpc(
       rawInput: {
         assetKind: input.assetKind,
         assetId: input.assetId,
-        ...(input.draftId ? { draftId: input.draftId } : {}),
       },
     });
   };
@@ -347,7 +324,7 @@ export function registerWorkbenchIpc(
     const draftKey = acpSessionManager.findActiveDraftKeyForAsset(
       input.assetKind,
       input.assetId,
-      input.draftId,
+      undefined,
       input.sessionKey,
     );
     if (!draftKey) {
@@ -371,31 +348,24 @@ export function registerWorkbenchIpc(
     if (!loopbackMcpStartPromise) {
       loopbackMcpStartPromise = startMurasakiLoopbackMcpServer({
         homeDir,
-        draftService,
+        timelineService,
+        pageCheckService,
         previewManager,
         commentService,
         diagnostics,
         onCommentsChanged: emitCommentsChanged,
         requestInlineApproval,
         requestUserQuestions,
-        onDraftLifecycleChanged: (event) => {
-          if (event.action === "finalized" || event.action === "discarded") {
-            if (event.assetKind === "project") {
-              void previewManager
-                .stop({ projectId: event.assetId, draftId: event.draftId })
-                .catch(() => undefined);
-            } else {
-              void previewManager
-                .stopDesignSystem(event.assetId, event.draftId)
-                .catch(() => undefined);
-            }
+        onTimelineChanged: (event) => {
+          if (event.assetKind === "project") {
+            void captureProjectPreview({
+              projectId: event.assetId,
+              projectService,
+              previewManager,
+              force: true,
+            }).catch(() => undefined);
           }
-          void acpSessionManager
-            .handleDraftLifecycle(event)
-            .catch(() => undefined)
-            .finally(() => {
-              emitDraftChanged(event);
-            });
+          emitTimelineChanged(event);
         },
       }).then((server) => {
         loopbackMcp = server;
@@ -465,21 +435,7 @@ export function registerWorkbenchIpc(
     return next;
   };
 
-  const activeReviewSessions = new Map<string, { projectId: string; draftId?: string | null }>();
-
   const cleanupProjectRuntime = async (projectId: string): Promise<void> => {
-    for (const [slotKey, entry] of activeReviewSessions.entries()) {
-      if (entry.projectId === projectId) {
-        activeReviewSessions.delete(slotKey);
-        await reviewDiffService
-          .stopReviewSession({
-            projectId: entry.projectId,
-            draftId: entry.draftId,
-            stopDraftServer: true,
-          })
-          .catch(() => undefined);
-      }
-    }
     await previewManager.stopAllForProject(projectId).catch(() => undefined);
     await acpSessionManager.disposeProjectSessions(projectId).catch(() => undefined);
   };
@@ -495,6 +451,9 @@ export function registerWorkbenchIpc(
   ipcMain.handle("murasaki:ds:list", () => designSystemService.list());
   ipcMain.handle("murasaki:ds:listTrashed", () => designSystemService.list({ trashed: "trashed" }));
   ipcMain.handle("murasaki:ds:init", (_e, input) => designSystemService.init(input));
+  ipcMain.handle("murasaki:ds:rename", (_e, id: string, name: string) =>
+    designSystemService.rename(id, name),
+  );
   ipcMain.handle("murasaki:ds:duplicate", (_e, id: string, name?: string) =>
     designSystemService.duplicate(id, { name }),
   );
@@ -510,19 +469,8 @@ export function registerWorkbenchIpc(
     acpSessionManager.stateDb?.deleteProjectData(dsAssetKey);
     return designSystemService.deletePermanently(id);
   });
-  ipcMain.handle(
-    "murasaki:ds:inspect",
-    async (_e, id: string, options?: { version?: string; draftId?: string }) => {
-      if (options?.draftId) {
-        const resolved = await draftService.resolveAssetTargetDir(
-          "design-system",
-          id,
-          options.draftId,
-        );
-        return designSystemService.inspect(id, { dirOverride: resolved.dir });
-      }
-      return designSystemService.inspect(id, options);
-    },
+  ipcMain.handle("murasaki:ds:inspect", async (_e, id: string, options?: { version?: string }) =>
+    designSystemService.inspect(id, options),
   );
   ipcMain.handle("murasaki:ds:validate", (_e, id) => designSystemService.validate(id));
   ipcMain.handle("murasaki:ds:listVersions", (_e, id) => designSystemService.listVersions(id));
@@ -548,6 +496,9 @@ export function registerWorkbenchIpc(
   ipcMain.handle("murasaki:project:list", () => projectService.list());
   ipcMain.handle("murasaki:project:listTrashed", () => projectService.list({ trashed: "trashed" }));
   ipcMain.handle("murasaki:project:init", (_e, input) => projectService.init(input));
+  ipcMain.handle("murasaki:project:rename", (_e, id: string, name: string) =>
+    projectService.rename(id, name),
+  );
   ipcMain.handle("murasaki:project:duplicate", (_e, id: string, name?: string) =>
     projectService.duplicate(id, { name }),
   );
@@ -563,13 +514,11 @@ export function registerWorkbenchIpc(
   ipcMain.handle("murasaki:project:inspect", (_e, id, override) =>
     projectService.inspect(id, override),
   );
-  ipcMain.handle("murasaki:project:inspectResolvedDs", async (_e, id, draftId) => {
-    const resolved = await draftService.resolveTargetDir(id, draftId);
-    return projectService.inspectResolvedDesignSystem(id, resolved.dir);
+  ipcMain.handle("murasaki:project:inspectResolvedDs", async (_e, id) => {
+    return projectService.inspectResolvedDesignSystem(id);
   });
-  ipcMain.handle("murasaki:project:exportResolvedTokens", async (_e, id, format, draftId) => {
-    const resolved = await draftService.resolveTargetDir(id, draftId);
-    const ds = await projectService.inspectResolvedDesignSystem(id, resolved.dir);
+  ipcMain.handle("murasaki:project:exportResolvedTokens", async (_e, id, format) => {
+    const ds = await projectService.inspectResolvedDesignSystem(id);
     return {
       format,
       output: exportDtcgTokens(ds.snapshot.tokens as never, format),
@@ -712,90 +661,52 @@ export function registerWorkbenchIpc(
     },
   );
 
-  // Draft channels (single-asset Project & DesignSystem)
-  ipcMain.handle("murasaki:draft:list", (_e, projectId, options) =>
-    draftService.list(projectId, options),
-  );
-  ipcMain.handle("murasaki:draft:create", (_e, projectId, input) =>
-    draftService.create(projectId, input),
-  );
-  ipcMain.handle("murasaki:draft:switch", (_e, projectId, draftId) =>
-    draftService.switch(projectId, draftId),
-  );
-  ipcMain.handle("murasaki:draft:discard", async (_e, projectId, draftId) => {
-    await previewManager.stop({ projectId, draftId }).catch(() => undefined);
-    const draft = await draftService.discard(projectId, draftId);
-    await acpSessionManager
-      .handleDraftLifecycle({
-        action: "discarded",
-        assetKind: "project",
-        assetId: projectId,
-        draftId,
-        title: draft.title,
-      })
-      .catch(() => undefined);
-    return draft;
-  });
-  ipcMain.handle("murasaki:draft:open", (_e, input) => draftService.openDraft(input));
-  ipcMain.handle("murasaki:draft:listAsset", (_e, kind: DraftAssetKind, assetId: string, options) =>
-    draftService.listDrafts(kind, assetId, options),
-  );
+  // Linear Timeline channels (Milestones, Auto-Checkpoints & Safe Restore)
   ipcMain.handle(
-    "murasaki:draft:switchAsset",
-    (_e, kind: DraftAssetKind, assetId: string, draftId: string | null) =>
-      draftService.switchAssetDraft(kind, assetId, draftId),
+    "murasaki:timeline:list",
+    (_e, assetKind: AssetKind, assetId: string, limit?: number) =>
+      timelineService.listTimeline({ assetKind, assetId, limit }),
   );
-  ipcMain.handle("murasaki:draft:finalize", async (_e, input) => {
-    const res = await draftService.finalizeDraft(input);
-    if (res.status === "finalized") {
-      if (input.kind === "project") {
-        await previewManager
-          .stop({ projectId: input.assetId, draftId: input.draftId })
-          .catch(() => undefined);
-        void captureProjectPreview({
-          projectId: input.assetId,
-          projectService,
-          previewManager,
-          force: true,
-        }).catch(() => undefined);
-      } else {
-        await previewManager.stopDesignSystem(input.assetId, input.draftId).catch(() => undefined);
-      }
-      const event: McpDraftLifecycleEvent = {
-        action: "finalized",
-        assetKind: input.kind,
-        assetId: input.assetId,
-        draftId: input.draftId,
-        versionTag: res.versionTag,
-      };
-      await acpSessionManager.handleDraftLifecycle(event).catch(() => undefined);
-      emitDraftChanged(event);
-    }
-    return res;
+  ipcMain.handle("murasaki:timeline:commit", async (_e, input) => {
+    const result = await timelineService.commitMilestone(input);
+    emitTimelineChanged({
+      action: "committed",
+      assetKind: input.assetKind,
+      assetId: input.assetId,
+      sha: result.sha,
+      title: result.title,
+      releasedVersion: result.releasedVersion,
+    });
+    return result;
   });
   ipcMain.handle(
-    "murasaki:draft:discardAsset",
-    async (_e, kind: DraftAssetKind, assetId: string, draftId: string) => {
-      if (kind === "project") {
-        await previewManager.stop({ projectId: assetId, draftId }).catch(() => undefined);
-      } else {
-        await previewManager.stopDesignSystem(assetId, draftId).catch(() => undefined);
+    "murasaki:timeline:captureCheckpoint",
+    (_e, assetKind: AssetKind, assetId: string, label: string) =>
+      timelineService.captureAutoCheckpoint({ assetKind, assetId, label }),
+  );
+  ipcMain.handle(
+    "murasaki:timeline:restore",
+    async (_e, assetKind: AssetKind, assetId: string, ref: string) => {
+      const sessionAssetId =
+        assetKind === "design-system" ? makeDesignSystemBaselineProjectId(assetId) : assetId;
+      const activeSession = acpSessionManager.getSessionSnapshot(sessionAssetId);
+      if (activeSession?.isRunning) {
+        throw new TurnBusyError(assetId);
       }
-      const draft = await draftService.discardDraft({ kind, assetId, draftId });
-      const event: McpDraftLifecycleEvent = {
-        action: "discarded",
-        assetKind: kind,
+      const result = await timelineService.restoreSnapshot({ assetKind, assetId, ref });
+      emitTimelineChanged({
+        action: "restored",
+        assetKind,
         assetId,
-        draftId,
-        title: draft.title,
-      };
-      await acpSessionManager.handleDraftLifecycle(event).catch(() => undefined);
-      emitDraftChanged(event);
-      return draft;
+        sha: result.restoredSha,
+      });
+      return result;
     },
   );
-  ipcMain.handle("murasaki:draft:listVersions", (_e, kind: DraftAssetKind, assetId: string) =>
-    draftService.listAssetVersions(kind, assetId),
+  ipcMain.handle(
+    "murasaki:timeline:fork",
+    async (_e, assetKind: AssetKind, assetId: string, ref: string, name?: string) =>
+      timelineService.forkFromSnapshot({ assetKind, assetId, ref, name }),
   );
 
   // Invisible Native ESM Preview Server channels
@@ -848,8 +759,8 @@ export function registerWorkbenchIpc(
     createInspectorOverlayScript({ selectionEnabled: Boolean(selectionEnabled) }),
   );
   ipcMain.handle("murasaki:canvas:resolveElement", async (_e, input) => {
-    const resolved = await draftService.resolveTargetDir(input.projectId, input.draftId);
-    return resolveElementToWorkspaceSource(resolved.dir, input);
+    const entry = await projectService.requireProjectEntry(input.projectId);
+    return resolveElementToWorkspaceSource(entry.sandboxPath, input);
   });
   ipcMain.handle("murasaki:canvas:captureCrop", async (_e, input) => {
     const win = getWindow();
@@ -942,73 +853,8 @@ export function registerWorkbenchIpc(
     return result;
   });
 
-  // Local multi-candidate Variations channels
-  ipcMain.handle("murasaki:variations:list", (_e, projectId, draftId) =>
-    variationService.list(projectId, draftId),
-  );
-  ipcMain.handle("murasaki:variations:createSet", (_e, projectId, draftId, input) =>
-    variationService.createSet(projectId, draftId, input),
-  );
-  ipcMain.handle("murasaki:variations:activate", (_e, projectId, draftId, setId, variantId) =>
-    variationService.activate(projectId, draftId, setId, variantId),
-  );
-  ipcMain.handle("murasaki:variations:keep", (_e, projectId, draftId, setId, variantId) =>
-    variationService.keep(projectId, draftId, setId, variantId),
-  );
-  ipcMain.handle("murasaki:variations:discard", (_e, projectId, draftId, setId) =>
-    variationService.discard(projectId, draftId, setId),
-  );
-
-  // Audit & Governance channels
-  ipcMain.handle("murasaki:audit:runAudit", (_e, projectId, options) =>
-    auditService.runAudit(projectId, options),
-  );
-  ipcMain.handle("murasaki:audit:recordException", (_e, projectId, input) =>
-    governanceService.recordException(projectId, input),
-  );
-  ipcMain.handle("murasaki:audit:listExceptions", (_e, projectId, draftId) =>
-    governanceService.listExceptions(projectId, { draftId }),
-  );
-  ipcMain.handle("murasaki:audit:propose", (_e, projectId, input) =>
-    governanceService.propose(projectId, input),
-  );
-  ipcMain.handle("murasaki:audit:promote", (_e, projectId, input) =>
-    governanceService.promote(projectId, input),
-  );
-
-  // Side-by-side Review & Diff channels
-  ipcMain.handle("murasaki:review:listRefs", (_e, projectId) =>
-    reviewDiffService.listReviewRefs(projectId),
-  );
-  ipcMain.handle("murasaki:review:startSession", async (_e, input) => {
-    const info = await reviewDiffService.startReviewSession(input);
-    const slotKey = `${input.projectId}::${input.draftId ?? "project"}`;
-    activeReviewSessions.set(slotKey, {
-      projectId: input.projectId,
-      draftId: input.draftId ?? null,
-    });
-    return info;
-  });
-  ipcMain.handle("murasaki:review:stopSession", async (_e, input) => {
-    activeReviewSessions.delete(`${input.projectId}::${input.draftId ?? "project"}`);
-    return reviewDiffService.stopReviewSession(input);
-  });
-  ipcMain.handle("murasaki:review:computeDomDiff", (_e, v1Nodes, v2Nodes) =>
-    computeDomDiff(v1Nodes, v2Nodes),
-  );
-  ipcMain.handle("murasaki:review:completeAndMerge", async (_e, input) => {
-    activeReviewSessions.delete(`${input.projectId}::${input.draftId}`);
-    const res = await reviewDiffService.completeReviewAndMerge(input);
-    await acpSessionManager
-      .handleDraftLifecycle({
-        action: "finalized",
-        assetKind: "project",
-        assetId: input.projectId,
-        draftId: input.draftId,
-      })
-      .catch(() => undefined);
-    return res;
-  });
+  // Deterministic Page Health Sensor channel
+  ipcMain.handle("murasaki:pageCheck:run", (_e, input) => pageCheckService.checkPage(input));
 
   // ACP / Agent Integration channels
   ipcMain.handle("murasaki:acp:discoverAdapters", () => acpSessionManager.discoverAdapters());
@@ -1166,40 +1012,63 @@ export function registerWorkbenchIpc(
     "murasaki:utility:deriveMeta",
     async (
       _e,
-      input: { kind: "project" | "design-system" | "draft"; assetId?: string; prompt: string },
+      input: {
+        kind: "auto" | "project" | "design-system" | "draft";
+        assetId?: string;
+        prompt: string;
+        hasSelectedDesignSystem?: boolean;
+      },
     ): Promise<UtilityDeriveMetaResult> => {
-      const existingIds = new Set<string>();
-      if (input.kind === "project") {
-        const list = await projectService.list({ trashed: "all" }).catch(() => []);
-        for (const item of list) existingIds.add(item.id);
-      } else if (input.kind === "design-system") {
-        const list = await designSystemService.list({ trashed: "all" }).catch(() => []);
-        for (const item of list) existingIds.add(item.id);
-      } else if (input.assetId) {
-        const listed = await draftService
-          .listDrafts("project", input.assetId, { includeClosed: true })
-          .catch(() => ({ drafts: [] }));
-        for (const item of listed.drafts) existingIds.add(item.id);
-      }
+      const detectKind = (promptText: string): "project" | "design-system" => {
+        if (input.hasSelectedDesignSystem) return "project";
+        if (input.kind === "project" || input.kind === "design-system") return input.kind;
+        const looksLikeDs =
+          /(设计体系|设计系统|组件库|规范体系|色板规范|design\s*system|component\s*library|token\s*system|style\s*guide)/i.test(
+            promptText,
+          ) &&
+          !/(基于|使用|按照).{0,20}(设计体系|设计系统|组件库).{0,20}(做|建|画|设计|生成)/i.test(
+            promptText,
+          );
+        return looksLikeDs ? "design-system" : "project";
+      };
 
-      const heuristic = deriveHeuristicMeta(input.kind, input.prompt, existingIds);
+      const resolvedHeuristicKind = input.kind === "draft" ? "draft" : detectKind(input.prompt);
+
+      const existingIds = new Set<string>();
+      const [projList, dsList] = await Promise.all([
+        projectService.list({ trashed: "all" }).catch(() => []),
+        designSystemService.list({ trashed: "all" }).catch(() => []),
+      ]);
+      for (const item of projList) existingIds.add(item.id);
+      for (const item of dsList) existingIds.add(item.id);
+
+      const heuristic = deriveHeuristicMeta(resolvedHeuristicKind, input.prompt, existingIds);
+      const heuristicKind: "project" | "design-system" =
+        resolvedHeuristicKind === "design-system" ? "design-system" : "project";
       const settings = await loadSettings();
       if (!settings.utilityAdapterId) {
-        return { ...heuristic, usedUtilityModel: false };
+        return { ...heuristic, kind: heuristicKind, usedUtilityModel: false };
       }
 
       const adapter = acpSessionManager
         .discoverAdapters()
         .find((a) => a.id === settings.utilityAdapterId);
       if (!adapter?.enabled || !adapter.available || !adapter.command) {
-        return { ...heuristic, usedUtilityModel: false };
+        return { ...heuristic, kind: heuristicKind, usedUtilityModel: false };
       }
 
-      const instruction = [
-        `Generate a concise display title (2-14 chars) and a unique lowercase kebab-case slug (a-z0-9-, 2-32 chars) for a Murasaki ${input.kind}.`,
-        `Respond ONLY with valid JSON: {"title":"...","slug":"..."}`,
-        `Prompt: ${input.prompt.slice(0, 400)}`,
-      ].join("\n");
+      const instruction =
+        input.kind === "auto" && !input.hasSelectedDesignSystem
+          ? [
+              `Classify whether the user wants to create a Murasaki "design-system" (reusable tokens/component library/style guide) or a "project" (app/website/pages/slides/posters), and generate a concise display title (2-14 chars) and unique lowercase kebab-case slug (a-z0-9-, 2-32 chars).`,
+              `Respond ONLY with valid JSON: {"kind":"project"|"design-system","title":"...","slug":"..."}`,
+              `Prompt: ${input.prompt.slice(0, 400)}`,
+            ].join("\n")
+          : [
+              `Generate a concise display title (2-14 chars) and a unique lowercase kebab-case slug (a-z0-9-, 2-32 chars) for a Murasaki ${resolvedHeuristicKind}.`,
+              `Respond ONLY with valid JSON: {"title":"...","slug":"..."}`,
+              `Prompt: ${input.prompt.slice(0, 400)}`,
+            ].join("\n");
 
       try {
         let rawOutput = "";
@@ -1277,7 +1146,16 @@ export function registerWorkbenchIpc(
         if (rawOutput) {
           const match = rawOutput.match(/\{[\s\S]*?"title"[\s\S]*?"slug"[\s\S]*?\}/);
           if (match) {
-            const parsed = JSON.parse(match[0]) as { title?: string; slug?: string };
+            const parsed = JSON.parse(match[0]) as {
+              kind?: string;
+              title?: string;
+              slug?: string;
+            };
+            const resolvedKind: "project" | "design-system" = input.hasSelectedDesignSystem
+              ? "project"
+              : parsed.kind === "design-system" || parsed.kind === "project"
+                ? parsed.kind
+                : heuristicKind;
             const cleanTitle =
               typeof parsed.title === "string" && parsed.title.trim()
                 ? parsed.title.trim().slice(0, 28)
@@ -1290,17 +1168,27 @@ export function registerWorkbenchIpc(
                     .replace(/^-+|-+$/g, "")
                     .slice(0, 40)
                 : "";
-            const schema = input.kind === "draft" ? DraftIdSchema : ProjectIdSchema;
+            const schema = ProjectIdSchema;
             if (rawSlug && !existingIds.has(rawSlug) && schema.safeParse(rawSlug).success) {
-              return { title: cleanTitle, slug: rawSlug, usedUtilityModel: true };
+              return {
+                kind: resolvedKind,
+                title: cleanTitle,
+                slug: rawSlug,
+                usedUtilityModel: true,
+              };
             }
-            return { title: cleanTitle, slug: heuristic.slug, usedUtilityModel: true };
+            return {
+              kind: resolvedKind,
+              title: cleanTitle,
+              slug: heuristic.slug,
+              usedUtilityModel: true,
+            };
           }
         }
       } catch {
         // Fallback transparently to heuristic
       }
-      return { ...heuristic, usedUtilityModel: false };
+      return { ...heuristic, kind: heuristicKind, usedUtilityModel: false };
     },
   );
 
@@ -1354,20 +1242,10 @@ export function registerWorkbenchIpc(
   return {
     homeDir,
     previewManager,
-    reviewDiffService,
+    timelineService,
     acpSessionManager,
     ensureLoopbackMcp,
     cleanup: async () => {
-      for (const entry of activeReviewSessions.values()) {
-        await reviewDiffService
-          .stopReviewSession({
-            projectId: entry.projectId,
-            draftId: entry.draftId,
-            stopDraftServer: true,
-          })
-          .catch(() => undefined);
-      }
-      activeReviewSessions.clear();
       await diagnostics.dispose().catch(() => undefined);
       await loopbackMcp?.close().catch(() => undefined);
       loopbackMcp = null;

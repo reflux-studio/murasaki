@@ -13,7 +13,6 @@ import {
 } from "../design-system/resolver.js";
 import { DesignSystemService } from "../design-system/service.js";
 import { exportDtcgTokens } from "../design-system/token-exporter.js";
-import { DraftService } from "../draft/service.js";
 import { RuntimeServerError } from "../errors.js";
 import { readJsonFile, writeJsonAtomic } from "../infra/atomic-file.js";
 import { ProjectService } from "../project/service.js";
@@ -52,7 +51,6 @@ export interface PreviewRuntimeManagerOptions {
   homeDir?: string;
   designSystemService?: DesignSystemService;
   projectService?: ProjectService;
-  draftService?: DraftService;
 }
 
 export interface StartPreviewServerInput {
@@ -457,7 +455,6 @@ export class PreviewRuntimeManager {
   readonly homeStore: HomeStore;
   readonly designSystemService: DesignSystemService;
   readonly projectService: ProjectService;
-  readonly draftService: DraftService;
   private opQueue: Promise<unknown> = Promise.resolve();
   private sharedServer: Server | null = null;
   private sharedPort: number | null = null;
@@ -473,13 +470,6 @@ export class PreviewRuntimeManager {
       options.projectService ??
       new ProjectService({
         homeDir: options.homeDir,
-        designSystemService: this.designSystemService,
-      });
-    this.draftService =
-      options.draftService ??
-      new DraftService({
-        homeDir: options.homeDir,
-        projectService: this.projectService,
         designSystemService: this.designSystemService,
       });
   }
@@ -1080,31 +1070,27 @@ export default ${JSON.stringify(rawCss)};
   }
 
   async start(input: StartPreviewServerInput): Promise<ManagedServerRecord> {
-    const resolved = await this.draftService.resolveTargetDir(input.projectId, input.draftId);
-    const key = makeProjectServerKey(input.projectId, input.draftId);
+    const entry = await this.projectService.requireProjectEntry(input.projectId);
+    const key = makeProjectServerKey(input.projectId);
     return this.startDirectory({
       key,
       kind: "project",
       projectId: input.projectId,
-      draftId: resolved.draft?.id ?? null,
-      dir: resolved.dir,
+      draftId: null,
+      dir: entry.sandboxPath,
     });
   }
 
   async startDesignSystem(input: StartDesignSystemServerInput): Promise<ManagedServerRecord> {
-    const resolved = await this.draftService.resolveAssetTargetDir(
-      "design-system",
-      input.designSystemId,
-      input.draftId,
-    );
-    const key = makeDesignSystemServerKey(input.designSystemId, resolved.draft?.id);
+    const entry = await this.designSystemService.requireDesignSystemEntry(input.designSystemId);
+    const key = makeDesignSystemServerKey(input.designSystemId);
     return this.startDirectory({
       key,
       kind: "design-system",
       projectId: key,
-      draftId: resolved.draft?.id ?? null,
+      draftId: null,
       designSystemId: input.designSystemId,
-      dir: resolved.dir,
+      dir: entry.sandboxPath,
     });
   }
 

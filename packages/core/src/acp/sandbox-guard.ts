@@ -25,7 +25,7 @@ export type AgentPermissionMode = "ask" | "supervised" | "auto";
 
 export interface AgentSandboxPolicy {
   permissionMode: AgentPermissionMode;
-  isBaseline: boolean;
+  isBaseline?: boolean;
   workspaceRoot?: string;
   activeDraftId?: string | null;
   allowedReadRoots?: string[];
@@ -39,7 +39,7 @@ export type ToolGuardDecision =
   | { action: "prompt"; reason: string; highImpact?: boolean }
   | {
       action: "deny";
-      code: "ASK_MODE" | "BASELINE_READ_ONLY" | "OUTSIDE_WORKSPACE";
+      code: "ASK_MODE" | "OUTSIDE_WORKSPACE";
       reason: string;
     };
 
@@ -48,11 +48,9 @@ const MUTATING_TOOL_NAME_RE =
   /^(?:write|edit|multiedit|notebookedit|delete|remove|patch|bash|sh|shell|exec|run_command|write_file|edit_file|delete_file|replace_file_content|multi_replace_file_content)$/i;
 
 const READ_ONLY_SAFE_MCP_RE =
-  /^(?:(?:mcp__)?murasaki(?:__|[:./]))?(?:murasaki_inspect|murasaki_ask_user|murasaki_run_audit|preview_console|preview_screenshot|preview_inspect|preview_interact|comment_list)$/i;
+  /^(?:(?:mcp__)?murasaki(?:__|[:./]))?(?:murasaki_inspect|murasaki_ask_user|murasaki_check_page|murasaki_timeline|preview_console|preview_screenshot|preview_inspect|preview_interact|comment_list)$/i;
 
-const HIGH_IMPACT_LIFECYCLE_MCP_RE =
-  /^(?:(?:mcp__)?murasaki(?:__|[:./]))?(?:murasaki_finalize_draft|murasaki_discard_draft)$/i;
-const OPEN_DRAFT_MCP_RE = /^(?:(?:mcp__)?murasaki(?:__|[:./]))?murasaki_open_draft$/i;
+const HIGH_IMPACT_COMMIT_MCP_RE = /^(?:(?:mcp__)?murasaki(?:__|[:./]))?murasaki_commit$/i;
 
 function isInsideRoot(rootDir: string, candidatePath: string): boolean {
   const root = canonicalizePath(rootDir);
@@ -121,31 +119,19 @@ export function evaluateToolPermissionGuard(
     };
   }
 
-  if (HIGH_IMPACT_LIFECYCLE_MCP_RE.test(titleTrimmed)) {
+  if (HIGH_IMPACT_COMMIT_MCP_RE.test(titleTrimmed)) {
     if (policy.permissionMode === "ask") {
       return {
         action: "deny",
         code: "ASK_MODE",
-        reason:
-          "Currently in Ask (read-only) mode. Switch permission mode to open or finalize a Draft.",
+        reason: "Currently in Ask (read-only) mode. Switch permission mode before committing.",
       };
     }
     return {
       action: "prompt",
       highImpact: true,
-      reason: "Finalizing or discarding a Draft requires explicit confirmation.",
+      reason: "Committing a milestone requires explicit human confirmation.",
     };
-  }
-
-  if (OPEN_DRAFT_MCP_RE.test(titleTrimmed)) {
-    if (policy.permissionMode === "ask") {
-      return {
-        action: "deny",
-        code: "ASK_MODE",
-        reason: "Currently in Ask (read-only) mode. Switch permission mode before opening a Draft.",
-      };
-    }
-    return { action: "allow" };
   }
 
   const isMutating =
@@ -155,15 +141,6 @@ export function evaluateToolPermissionGuard(
 
   if (!isMutating) {
     return { action: "allow" };
-  }
-
-  if (policy.isBaseline) {
-    return {
-      action: "deny",
-      code: "BASELINE_READ_ONLY",
-      reason:
-        "The official version is read-only. Open a Draft via murasaki_open_draft before modifying files.",
-    };
   }
 
   if (policy.permissionMode === "ask") {

@@ -5,45 +5,25 @@ import {
   ChevronDownIcon,
   CopyIcon,
   CrosshairIcon,
-  EyeIcon,
   FileIcon,
   FolderOpenIcon,
-  GitBranchIcon,
   HistoryIcon,
+  LayersIcon,
   ListPlusIcon,
   Loader2Icon,
   MessageSquareIcon,
   MoreHorizontalIcon,
   PaperclipIcon,
   PlusIcon,
-  ShieldCheckIcon,
   SquareIcon,
   Trash2Icon,
   XIcon,
-  ZapIcon,
 } from "lucide-react";
-import {
-  type ClipboardEvent,
-  type DragEvent,
-  type ReactNode,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { type ClipboardEvent, type DragEvent, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { AgentHarnessPicker } from "@/components/AgentHarnessPicker";
 import { ChatTimeline } from "@/components/ChatTimeline";
 import { ReferenceDirPicker } from "@/components/ReferenceDirPicker";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import {
   Attachment,
   AttachmentAction,
@@ -54,23 +34,7 @@ import {
   AttachmentTitle,
 } from "@/components/ui/attachment";
 import { Button } from "@/components/ui/button";
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-  CommandSeparator,
-} from "@/components/ui/command";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { Command, CommandGroup, CommandItem, CommandList } from "@/components/ui/command";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -78,8 +42,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
 import {
   MessageScroller,
   MessageScrollerButton,
@@ -87,12 +49,10 @@ import {
   MessageScrollerProvider,
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { resolveActiveAcpTarget, useWorkbenchStore } from "@/store/workbench-store";
-import type { AgentPermissionMode } from "../../../shared/ipc-types";
 
 interface AcpSidebarProps {
   width?: number;
@@ -114,9 +74,6 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
     selectedProjectId,
     selectedDsId,
     activeDraftId,
-    drafts,
-    assetVersions,
-    permissionMode,
     adapters,
     selectedAdapterId,
     acpSessions,
@@ -132,12 +89,10 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
     lastCapture,
     skills,
     systemInfo,
-    busy,
     removeSelectedElement,
     clearSelectedElements,
     clearCheckedComments,
     setRightDrawer,
-    setPermissionMode,
     sendAcpPrompt,
     removeQueuedPrompt,
     promoteQueuedPrompt,
@@ -149,10 +104,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
     retryAcpTurn,
     createAcpThread,
     switchAcpThread,
-    switchThreadDraft,
     deleteAcpThread,
-    openManualDraft,
-    discardDraft,
     addReferenceDir,
     removeReferenceDir,
     addChatAttachments,
@@ -161,13 +113,6 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
 
   const [promptInput, setPromptInput] = useState("");
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
-  const [branchPopoverOpen, setBranchPopoverOpen] = useState(false);
-  const [createDraftOpen, setCreateDraftOpen] = useState(false);
-  const [newDraftTitle, setNewDraftTitle] = useState("");
-  const [confirmDiscardDraft, setConfirmDiscardDraft] = useState<{
-    id: string;
-    title: string;
-  } | null>(null);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [dismissedSlashFor, setDismissedSlashFor] = useState<string | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
@@ -179,7 +124,6 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
     selectedDsId,
     activeDraftId,
   });
-  const activeDraft = activeDraftId ? (drafts.find((d) => d.id === activeDraftId) ?? null) : null;
   const draftKey = acpTarget?.draftKey ?? null;
   const session = draftKey ? acpSessions[draftKey] : undefined;
   const threads = draftKey ? (acpThreads[draftKey] ?? []) : [];
@@ -198,11 +142,6 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
   const connectingAdapterName =
     adapters.find((a) => a.id === (connectingAdapterId ?? session?.adapterId ?? selectedAdapterId))
       ?.name ?? t("acp.title");
-
-  const latestVersion = assetVersions[assetVersions.length - 1]?.version;
-  const mainVersionLabel = latestVersion
-    ? `${t("acp.branchMain")} v${latestVersion}`
-    : t("acp.branchMain");
 
   const handleNewThread = async () => {
     if (!acpTarget) return;
@@ -224,34 +163,6 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
 
   const slashItems = useMemo<SlashCommandItem[]>(() => {
     const items: SlashCommandItem[] = [];
-    if (activeDraft) {
-      items.push({
-        id: "cmd-publish",
-        group: "actions",
-        command: "/publish",
-        label: t("acp.cmdPublishLabel"),
-        description: t("acp.cmdPublishDesc"),
-        promptText: t("acp.cmdPublishDesc"),
-      });
-    }
-    items.push({
-      id: "cmd-audit",
-      group: "actions",
-      command: "/audit",
-      label: t("acp.cmdAuditLabel"),
-      description: t("acp.cmdAuditDesc"),
-      promptText: t("acp.cmdAuditDesc"),
-    });
-    if (activeDraft) {
-      items.push({
-        id: "cmd-discard",
-        group: "actions",
-        command: "/discard",
-        label: t("acp.cmdDiscardLabel"),
-        description: t("acp.cmdDiscardDesc"),
-        promptText: t("acp.cmdDiscardDesc"),
-      });
-    }
     for (const skill of skills) {
       items.push({
         id: `skill-${skill.id}`,
@@ -268,7 +179,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
         item.label.toLowerCase().includes(slashQuery) ||
         item.description.toLowerCase().includes(slashQuery),
     );
-  }, [activeDraft, skills, slashQuery, t]);
+  }, [skills, slashQuery]);
 
   const activeSlashIndex = slashItems.length > 0 ? Math.min(slashIndex, slashItems.length - 1) : 0;
 
@@ -282,11 +193,6 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
 
   const applySlashItem = (item: SlashCommandItem) => {
     setDismissedSlashFor(null);
-    if (item.promptText) {
-      setPromptInput("");
-      void handleSend(item.promptText);
-      return;
-    }
     setPromptInput(`${item.command} `);
     requestAnimationFrame(() => {
       textareaRef.current?.focus();
@@ -424,9 +330,6 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
                     {threads.map((th) => {
                       const isCurrent = th.id === activeThread?.id;
                       const canDelete = !(isCurrent && isTurnBusy) && !th.isRunning;
-                      const boundDraftTitle = th.boundDraftId
-                        ? (drafts.find((d) => d.id === th.boundDraftId)?.title ?? th.boundDraftId)
-                        : null;
                       return (
                         <div
                           key={th.id}
@@ -458,15 +361,6 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
                                   {th.title}
                                 </span>
                               </div>
-                              {boundDraftTitle && (
-                                <span
-                                  title={boundDraftTitle}
-                                  className="flex min-w-0 items-center gap-1 text-[10.5px] text-muted-foreground"
-                                >
-                                  <GitBranchIcon className="size-2.5 shrink-0 text-primary/80" />
-                                  <span className="min-w-0 truncate">{boundDraftTitle}</span>
-                                </span>
-                              )}
                             </div>
                             {isCurrent && <CheckIcon className="size-3.5 shrink-0 text-primary" />}
                           </DropdownMenuItem>
@@ -553,9 +447,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
                       {(session?.threadId || activeThread?.id) && <DropdownMenuSeparator />}
                       <DropdownMenuItem
                         onClick={() => {
-                          const targetDir = activeDraft
-                            ? `${session.cwd}/drafts/${activeDraft.id}`
-                            : `${session.cwd}/main`;
+                          const targetDir = `${session.cwd}/main`;
                           void window.murasaki.system.openPath(targetDir).then((res) => {
                             if (!res.ok && res.error) {
                               toast.error(res.error);
@@ -568,9 +460,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
                       </DropdownMenuItem>
                       <DropdownMenuItem
                         onClick={() => {
-                          const targetDir = activeDraft
-                            ? `${session.cwd}/drafts/${activeDraft.id}`
-                            : `${session.cwd}/main`;
+                          const targetDir = `${session.cwd}/main`;
                           void navigator.clipboard.writeText(targetDir).then(() => {
                             toast.success(t("acp.copiedWorkingDir"));
                           });
@@ -596,7 +486,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
               {!acpTarget ? (
                 <div className="flex flex-col items-start gap-3 rounded-xl border bg-card p-4">
                   <div className="flex size-8 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-                    <GitBranchIcon className="size-4" />
+                    <LayersIcon className="size-4" />
                   </div>
                   <div>
                     <div className="text-[13px] font-medium text-foreground">
@@ -611,35 +501,27 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
                 <div className="flex flex-col gap-3 py-2">
                   <div className="flex flex-col gap-1.5">
                     <div className="line-clamp-2 break-words text-[13px] font-medium text-foreground">
-                      {acpTarget.readOnlyBaseline
-                        ? t("acp.readOnlyHeading")
-                        : activeDraft
-                          ? activeDraft.title
-                          : `${t("acp.draftHeading")} ${acpTarget.draftId}`}
+                      {t("acp.title")}
                     </div>
                     <p className="text-xs leading-relaxed text-muted-foreground">
-                      {acpTarget.readOnlyBaseline
-                        ? t("acp.readOnlyEmptyDesc")
-                        : t("acp.draftEmptyDesc")}
+                      {t("acp.draftEmptyDesc")}
                     </p>
                   </div>
-                  {!activeDraft && (
-                    <div className="flex flex-col gap-1.5 pt-1">
-                      {starterPrompts.map((starter) => (
-                        <button
-                          key={starter}
-                          type="button"
-                          onClick={() => {
-                            setPromptInput(starter);
-                            textareaRef.current?.focus();
-                          }}
-                          className="w-full rounded-lg border bg-card/70 px-3 py-2 text-left text-xs leading-relaxed text-foreground/85 transition-colors hover:border-foreground/20 hover:bg-muted/60 hover:text-foreground"
-                        >
-                          {starter}
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                  <div className="flex flex-col gap-1.5 pt-1">
+                    {starterPrompts.map((starter) => (
+                      <button
+                        key={starter}
+                        type="button"
+                        onClick={() => {
+                          setPromptInput(starter);
+                          textareaRef.current?.focus();
+                        }}
+                        className="w-full rounded-lg border bg-card/70 px-3 py-2 text-left text-xs leading-relaxed text-foreground/85 transition-colors hover:border-foreground/20 hover:bg-muted/60 hover:text-foreground"
+                      >
+                        {starter}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               ) : (
                 <ChatTimeline
@@ -877,9 +759,10 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
           </div>
         )}
 
-        {/* ZCode-Style Composer Card with Top Branch Switcher Strip */}
+        {/* Clean Composer Card with View Transition Name */}
         <section
           aria-label={t("acp.ariaLabel")}
+          style={{ viewTransitionName: "murasaki-composer" }}
           onDragOver={handleComposerDragOver}
           onDragLeave={() => setIsDraggingFiles(false)}
           onDrop={handleComposerDrop}
@@ -889,111 +772,11 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
           )}
         >
           {acpTarget && (
-            <div className="flex h-8 items-center justify-between gap-2 border-b border-border/60 bg-muted/30 px-2.5">
-              <div className="min-w-0 flex-1">
-                <Popover open={branchPopoverOpen} onOpenChange={setBranchPopoverOpen}>
-                  <PopoverTrigger asChild>
-                    <button
-                      type="button"
-                      data-branch-switcher
-                      disabled={isTurnBusy}
-                      title={isTurnBusy ? t("acp.branchBusyTooltip") : t("acp.branchLabel")}
-                      className="inline-flex h-5.5 max-w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 text-[11.5px] font-medium text-foreground/90 transition-colors hover:bg-muted disabled:pointer-events-none disabled:opacity-55"
-                    >
-                      <GitBranchIcon
-                        className={cn(
-                          "size-3 shrink-0",
-                          activeDraft ? "text-primary" : "text-muted-foreground",
-                        )}
-                      />
-                      <span className="min-w-0 truncate">
-                        {activeDraft ? activeDraft.title : mainVersionLabel}
-                      </span>
-                      <ChevronDownIcon className="size-3 shrink-0 text-muted-foreground" />
-                    </button>
-                  </PopoverTrigger>
-                  <PopoverContent side="top" align="start" className="w-72 p-0">
-                    <Command>
-                      <CommandInput placeholder={t("acp.branchSearchPlaceholder")} />
-                      <CommandList>
-                        <CommandEmpty>{t("acp.noCommandResults")}</CommandEmpty>
-                        <CommandGroup heading={t("acp.branchLabel")}>
-                          <CommandItem
-                            value={`__main__ ${mainVersionLabel}`}
-                            data-checked={!activeDraftId}
-                            onSelect={() => {
-                              setBranchPopoverOpen(false);
-                              void switchThreadDraft(null);
-                            }}
-                            className="text-xs"
-                          >
-                            <GitBranchIcon className="size-3.5 text-muted-foreground" />
-                            <span className="truncate font-medium">{mainVersionLabel}</span>
-                          </CommandItem>
-                          {drafts.map((draft) => (
-                            <div
-                              key={draft.id}
-                              className="group flex min-w-0 items-center gap-1 pr-1"
-                            >
-                              <CommandItem
-                                value={`${draft.id} ${draft.title}`}
-                                data-checked={activeDraftId === draft.id}
-                                onSelect={() => {
-                                  setBranchPopoverOpen(false);
-                                  void switchThreadDraft(draft.id);
-                                }}
-                                className="min-w-0 flex-1 overflow-hidden text-xs"
-                              >
-                                <GitBranchIcon className="size-3.5 shrink-0 text-primary" />
-                                <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-                                  <span title={draft.title} className="truncate font-medium">
-                                    {draft.title}
-                                  </span>
-                                  {draft.description && (
-                                    <span className="truncate text-[10.5px] text-muted-foreground">
-                                      {draft.description}
-                                    </span>
-                                  )}
-                                </div>
-                              </CommandItem>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setBranchPopoverOpen(false);
-                                  setConfirmDiscardDraft({
-                                    id: draft.id,
-                                    title: draft.title || draft.id,
-                                  });
-                                }}
-                                title={t("acp.deleteDraftTooltip")}
-                                className="inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100"
-                              >
-                                <Trash2Icon className="size-3" />
-                              </button>
-                            </div>
-                          ))}
-                        </CommandGroup>
-                        <CommandSeparator />
-                        <CommandGroup>
-                          <CommandItem
-                            value="__create_draft__"
-                            onSelect={() => {
-                              setBranchPopoverOpen(false);
-                              setNewDraftTitle("");
-                              setCreateDraftOpen(true);
-                            }}
-                            className="text-xs font-medium text-primary"
-                          >
-                            <PlusIcon className="size-3.5" />
-                            <span>{t("acp.newDraftAction")}</span>
-                          </CommandItem>
-                        </CommandGroup>
-                      </CommandList>
-                    </Command>
-                  </PopoverContent>
-                </Popover>
-              </div>
+            <div className="flex items-center justify-between gap-2 border-b border-border/55 bg-muted/20 px-3 py-1.5">
+              <span className="text-[11px] text-muted-foreground/80">
+                输入 <code className="rounded bg-muted px-1 py-0.5 font-mono text-[10px]">/</code>{" "}
+                调用设计技能
+              </span>
               <ReferenceDirPicker
                 referenceDirs={referenceDirs}
                 homeDir={systemInfo?.homeDir}
@@ -1003,8 +786,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
               />
             </div>
           )}
-
-          <div className="flex flex-col px-3 pt-2 pb-2">
+          <div className="flex flex-col px-3 pt-2.5 pb-2">
             <Textarea
               ref={textareaRef}
               rows={3}
@@ -1061,8 +843,8 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
               disabled={!acpTarget}
               className="min-h-[64px] max-h-44 resize-none border-0 bg-transparent px-0.5 py-0 text-[13px] leading-relaxed shadow-none focus-visible:ring-0"
             />
-            <div className="mt-2 flex items-center justify-between gap-1.5">
-              <div className="flex min-w-0 flex-1 items-center gap-1">
+            <div className="mt-2 flex items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-1 items-center gap-1.5">
                 <button
                   type="button"
                   disabled={!acpTarget}
@@ -1080,84 +862,8 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
                 </button>
                 <AgentHarnessPicker
                   disabled={!acpTarget}
-                  triggerClassName="min-w-0 max-w-[164px] h-7 bg-muted/55 hover:bg-muted"
+                  triggerClassName="min-w-0 max-w-[240px] h-7 bg-muted/55 hover:bg-muted"
                 />
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <button
-                      type="button"
-                      disabled={!acpTarget}
-                      aria-label={t("permissions.ariaLabel")}
-                      title={t(`permissions.${permissionMode}Hint`)}
-                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-transparent bg-muted/55 px-2 text-xs text-foreground/85 transition-colors hover:border-border hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
-                    >
-                      {permissionMode === "ask" ? (
-                        <EyeIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                      ) : permissionMode === "auto" ? (
-                        <ZapIcon className="size-3.5 shrink-0 text-amber-500" />
-                      ) : (
-                        <ShieldCheckIcon className="size-3.5 shrink-0 text-foreground/80" />
-                      )}
-                      <span className="whitespace-nowrap font-medium">
-                        {t(`permissions.${permissionMode}`)}
-                      </span>
-                      <ChevronDownIcon className="size-3 shrink-0 text-muted-foreground" />
-                    </button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent side="top" align="start" className="w-64 p-1">
-                    {(
-                      [
-                        {
-                          id: "ask",
-                          label: t("permissions.ask"),
-                          hint: t("permissions.askHint"),
-                          icon: (
-                            <EyeIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
-                          ),
-                        },
-                        {
-                          id: "supervised",
-                          label: t("permissions.supervised"),
-                          hint: t("permissions.supervisedHint"),
-                          icon: (
-                            <ShieldCheckIcon className="mt-0.5 size-3.5 shrink-0 text-foreground/80" />
-                          ),
-                        },
-                        {
-                          id: "auto",
-                          label: t("permissions.auto"),
-                          hint: t("permissions.autoHint"),
-                          icon: <ZapIcon className="mt-0.5 size-3.5 shrink-0 text-amber-500" />,
-                        },
-                      ] as Array<{
-                        id: AgentPermissionMode;
-                        label: string;
-                        hint: string;
-                        icon: ReactNode;
-                      }>
-                    ).map((item) => {
-                      const active = permissionMode === item.id;
-                      return (
-                        <DropdownMenuItem
-                          key={item.id}
-                          onClick={() => void setPermissionMode(item.id)}
-                          className="items-start gap-2 rounded-md py-1.5"
-                        >
-                          {item.icon}
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-2 text-xs font-medium text-foreground">
-                              <span>{item.label}</span>
-                              {active && <CheckIcon className="size-3.5 shrink-0 text-primary" />}
-                            </div>
-                            <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
-                              {item.hint}
-                            </p>
-                          </div>
-                        </DropdownMenuItem>
-                      );
-                    })}
-                  </DropdownMenuContent>
-                </DropdownMenu>
               </div>
               {isTurnBusy ? (
                 <div className="flex shrink-0 items-center gap-1">
@@ -1201,81 +907,6 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
           </div>
         </section>
       </div>
-      {/* Manual Create Draft Modal */}
-      <Dialog open={createDraftOpen} onOpenChange={setCreateDraftOpen}>
-        <DialogContent className="max-w-sm">
-          <DialogHeader>
-            <DialogTitle>{t("acp.createDraftTitle")}</DialogTitle>
-            <DialogDescription>{t("acp.createDraftDesc")}</DialogDescription>
-          </DialogHeader>
-          <FieldGroup>
-            <Field>
-              <FieldLabel htmlFor="new-draft-title">{t("acp.createDraftNameLabel")}</FieldLabel>
-              <Input
-                id="new-draft-title"
-                autoFocus
-                value={newDraftTitle}
-                onChange={(e) => setNewDraftTitle(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing && newDraftTitle.trim()) {
-                    e.preventDefault();
-                    void openManualDraft(newDraftTitle).then((created) => {
-                      if (created) setCreateDraftOpen(false);
-                    });
-                  }
-                }}
-                placeholder={t("acp.createDraftNamePlaceholder")}
-              />
-            </Field>
-          </FieldGroup>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setCreateDraftOpen(false)}>
-              {t("common.cancel")}
-            </Button>
-            <Button
-              disabled={busy || !newDraftTitle.trim()}
-              onClick={async () => {
-                const created = await openManualDraft(newDraftTitle);
-                if (created) {
-                  setCreateDraftOpen(false);
-                }
-              }}
-            >
-              {t("acp.createDraftSubmit")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Confirm Discard Draft Dialog */}
-      <AlertDialog
-        open={Boolean(confirmDiscardDraft)}
-        onOpenChange={(open) => !open && setConfirmDiscardDraft(null)}
-      >
-        <AlertDialogContent size="sm">
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t("acp.discardDraftTitle", { title: confirmDiscardDraft?.title ?? "" })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>{t("acp.discardDraftDesc")}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              onClick={() => {
-                if (confirmDiscardDraft) {
-                  const targetId = confirmDiscardDraft.id;
-                  setConfirmDiscardDraft(null);
-                  void discardDraft(targetId);
-                }
-              }}
-            >
-              {t("acp.discardDraftConfirm")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </aside>
   );
 }

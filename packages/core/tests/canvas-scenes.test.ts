@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   CanvasService,
   DesignSystemService,
-  DraftService,
   PreviewRuntimeManager,
   ProjectService,
 } from "../src/index.js";
@@ -29,13 +28,11 @@ describe("CanvasService and Native ESM RenderTarget Runtime (ADR-0005)", () => {
     homeDir = await mkdtemp(path.join(os.tmpdir(), "murasaki-canvas-esm-"));
     const dsService = new DesignSystemService({ homeDir });
     const projectService = new ProjectService({ homeDir, designSystemService: dsService });
-    const draftService = new DraftService({ homeDir, projectService });
-    const canvasService = new CanvasService({ homeDir, projectService, draftService });
+    const canvasService = new CanvasService({ homeDir, projectService });
     previewManager = new PreviewRuntimeManager({
       homeDir,
       designSystemService: dsService,
       projectService,
-      draftService,
     });
 
     await dsService.init({ id: "acme-ds", name: "Acme DS" });

@@ -97,14 +97,6 @@ export class HomeStore {
     return path.join(this.getProjectWorkspaceDir(id), "main");
   }
 
-  getProjectWorktreesDir(projectId: string): string {
-    return path.join(this.getProjectWorkspaceDir(projectId), "drafts");
-  }
-
-  getDesignSystemWorktreesDir(dsId: string): string {
-    return path.join(this.getDesignSystemWorkspaceDir(dsId), "drafts");
-  }
-
   getProjectDesignSystemsDir(projectId: string): string {
     return path.join(this.getProjectWorkspaceDir(projectId), "design-systems");
   }
@@ -113,24 +105,8 @@ export class HomeStore {
     return path.join(this.homeDir, "runtime", "skills");
   }
 
-  getProjectReviewWorktreesDir(projectId: string): string {
-    return path.join(this.homeDir, "review-worktrees", projectId);
-  }
-
   getRuntimeServersPath(): string {
     return path.join(this.homeDir, "runtime", "servers.json");
-  }
-
-  getProjectVariationsDir(projectId: string): string {
-    return path.join(this.homeDir, "state", "variations", projectId);
-  }
-
-  getVariationsStatePath(projectId: string, draftId: string): string {
-    return path.join(this.getProjectVariationsDir(projectId), `${draftId}.json`);
-  }
-
-  getReviewWorktreeDir(projectId: string, draftId: string): string {
-    return path.join(this.getProjectReviewWorktreesDir(projectId), `${draftId}-v1`);
   }
 
   getProjectCapturesDir(projectId: string): string {

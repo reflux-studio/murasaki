@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 import { create } from "zustand";
 import { applyLocalePreference, getInitialLocale, tCurrent } from "@/i18n/core";
 import type {
@@ -10,30 +11,24 @@ import type {
   AgentAdapterSpec,
   AgentPermissionMode,
   AgentProviderOverride,
-  AuditReport,
+  AssetKind,
   CanvasDocument,
   CaptureRouteResult,
   ChatAttachmentDraft,
   CommentAnchor,
-  CreateDraftInput,
+  CommitMilestoneInput,
   DesignComment,
   DesignCommentStatus,
   DesignSystemSummary,
   DiscoveredAgentAdapter,
   DiscoveredModule,
-  DraftAssetKind,
-  DraftLifecycleEvent,
-  DraftRecord,
-  ExceptionRecord,
-  FinalizeDraftResult,
   Foundation,
   InitDesignSystemInput,
   InitProjectInput,
   InspectDesignSystemResult,
-  ListExceptionsResult,
   MurasakiSkillEntry,
   MurasakiSkillId,
-  OpenDraftInput,
+  PageCheckReport,
   PresentationFlow,
   PreviewServerStatusItem,
   ProductComponent,
@@ -41,21 +36,18 @@ import type {
   ProjectSummary,
   ProjectUpgradePreview,
   ProjectUpgradeResult,
-  PromoteGovernanceInput,
-  RecordExceptionInput,
   ReleaseRecord,
   ResolvedWorkspaceDesignSystem,
-  ReviewRefOption,
-  ReviewSessionInfo,
   SelectedElementAnchor,
   ThemePreference,
+  TimelineChangedEvent,
+  TimelineSnapshot,
   TokenExportFormat,
-  VariationSetRecord,
   WorkbenchSettings,
   WorkbenchSystemInfo,
 } from "../../../shared/ipc-types.js";
 
-export type WorkbenchTab = "home" | "canvas" | "design-system" | "review";
+export type WorkbenchTab = "home" | "canvas" | "design-system";
 export type WorkspaceMode = "home" | "project" | "design-system";
 export type HomeSection = "overview" | "trash";
 export type CanvasViewport = "desktop" | "narrow" | "fit";
@@ -81,15 +73,18 @@ const DEFAULT_CLIENT_SETTINGS: WorkbenchSettings = {
   defaultViewport: "desktop",
   defaultExpandWorkSteps: false,
   sendShortcut: "enter",
-  defaultPermissionMode: "supervised",
+  defaultPermissionMode: "auto",
   defaultAdapterId: "codex",
   defaultSkillIds: [
-    "ds-extract",
-    "ds-author",
-    "design-page",
-    "design-deck",
+    "using-murasaki",
+    "design-discover",
+    "design-architect",
+    "design-craft",
     "design-audit",
-    "design-promote",
+    "design-revise",
+    "design-distill",
+    "design-extract",
+    "design-deck",
     "design-handoff",
   ],
   customAdapters: [],
@@ -142,12 +137,15 @@ export interface WorkbenchState {
   selectedProjectId: string | null;
   projectInspection: ProjectInspection | null;
   projectResolvedDs: ResolvedWorkspaceDesignSystem | null;
-  exceptionsResult: ListExceptionsResult | null;
 
-  drafts: DraftRecord[];
   activeDraftId: string | null;
   assetVersions: ReleaseRecord[];
   permissionMode: AgentPermissionMode;
+
+  timeline: TimelineSnapshot | null;
+  timelineOpen: boolean;
+  timelineBusy: boolean;
+  pageCheckReport: PageCheckReport | null;
 
   canvasDoc: CanvasDocument | null;
   canvasContextKey: string | null;
@@ -170,10 +168,6 @@ export interface WorkbenchState {
   comments: DesignComment[];
   checkedCommentIds: string[];
   activeCommentId: string | null;
-  variations: VariationSetRecord[];
-  auditReport: AuditReport | null;
-  reviewRefs: ReviewRefOption[];
-  reviewSession: ReviewSessionInfo | null;
 
   adapters: DiscoveredAgentAdapter[];
   probingAdapters: boolean;
@@ -215,9 +209,11 @@ export interface WorkbenchState {
   openProjectWorkspace: (projectId: string, draftId?: string) => Promise<void>;
   openDesignSystemWorkspace: (dsId: string, draftId?: string) => Promise<void>;
   createFromHomePrompt: (input: {
-    kind: "project" | "design-system";
+    kind?: "auto" | "project" | "design-system";
     prompt: string;
     designSystems?: Array<{ id: string; version?: string }>;
+    referenceDirs?: string[];
+    attachments?: ChatAttachmentDraft[];
   }) => Promise<boolean>;
   ensureProjectPreview: (projectId: string, force?: boolean) => Promise<void>;
   loadCanvas: () => Promise<void>;
@@ -232,6 +228,7 @@ export interface WorkbenchState {
   refreshServers: () => Promise<void>;
 
   initDesignSystem: (input: InitDesignSystemInput) => Promise<boolean>;
+  renameDesignSystem: (id: string, name: string) => Promise<boolean>;
   duplicateDesignSystem: (id: string) => Promise<boolean>;
   releaseDesignSystem: (
     id: string,
@@ -247,8 +244,12 @@ export interface WorkbenchState {
   saveComponentAndSync: (component: ProductComponent, tsxSource?: string) => Promise<void>;
 
   initProject: (input: InitProjectInput) => Promise<boolean>;
+  renameProject: (id: string, name: string) => Promise<boolean>;
   duplicateProject: (id: string) => Promise<boolean>;
   trashProject: (id: string) => Promise<boolean>;
+  trashAssetsBatch: (
+    items: Array<{ kind: "project" | "design-system"; id: string }>,
+  ) => Promise<boolean>;
   restoreProject: (id: string) => Promise<boolean>;
   deleteProjectPermanently: (id: string) => Promise<boolean>;
   emptyTrash: () => Promise<boolean>;
@@ -273,18 +274,15 @@ export interface WorkbenchState {
     targetVersion: string,
     designSystemId?: string,
   ) => Promise<ProjectUpgradeResult | null>;
-  openManualDraft: (title: string) => Promise<DraftRecord | null>;
-  createDraft: (input: CreateDraftInput) => Promise<boolean>;
-  openDraft: (input: OpenDraftInput) => Promise<DraftRecord | null>;
-  switchDraft: (draftId: string) => Promise<void>;
-  switchActiveDraft: (draftId: string | null) => Promise<void>;
-  finalizeActiveDraft: (
-    summary?: string,
-    bump?: "patch" | "minor" | "major",
-  ) => Promise<FinalizeDraftResult | null>;
-  discardActiveDraft: (draftIdOverride?: string) => Promise<boolean>;
-  discardDraft: (draftId: string) => Promise<void>;
-  handleDraftLifecycleEvent: (event: DraftLifecycleEvent) => Promise<void>;
+  setTimelineOpen: (open: boolean) => void;
+  refreshTimeline: () => Promise<void>;
+  commitTimelineMilestone: (
+    input: Omit<CommitMilestoneInput, "assetKind" | "assetId">,
+  ) => Promise<boolean>;
+  restoreTimelineSnapshot: (ref: string) => Promise<boolean>;
+  forkTimelineSnapshot: (ref: string, name?: string) => Promise<boolean>;
+  handleTimelineChangedEvent: (event: TimelineChangedEvent) => Promise<void>;
+  runPageCheck: (options?: { route?: string; frameId?: string }) => Promise<void>;
 
   ensureServerRunning: (draftId?: string, options?: { silent?: boolean }) => Promise<void>;
   ensureDesignSystemServerRunning: (dsId?: string, draftId?: string) => Promise<void>;
@@ -328,20 +326,6 @@ export interface WorkbenchState {
   setCommentStatus: (commentId: string, status: DesignCommentStatus) => Promise<void>;
   toggleCommentStatus: (comment: DesignComment) => Promise<void>;
   deleteComment: (commentId: string) => Promise<void>;
-
-  activateVariation: (setId: string, variantId: string) => Promise<void>;
-  keepVariation: (setId: string, variantId?: string) => Promise<void>;
-  discardVariation: (setId: string) => Promise<void>;
-
-  runBaselineAudit: () => Promise<void>;
-  loadReviewRefs: () => Promise<void>;
-  startReview: (options?: { baseRefId?: string; targetRefId?: string }) => Promise<void>;
-  stopReview: (stopDraftServer?: boolean) => Promise<void>;
-  recordException: (input: RecordExceptionInput) => Promise<ExceptionRecord | undefined>;
-  completeReviewAndMerge: (
-    promotions: PromoteGovernanceInput[],
-    mergeMessage?: string,
-  ) => Promise<void>;
 
   discoverAdapters: () => Promise<void>;
   probeAdapters: (options?: { force?: boolean; adapterIds?: string[] }) => Promise<void>;
@@ -471,12 +455,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   selectedProjectId: null,
   projectInspection: null,
   projectResolvedDs: null,
-  exceptionsResult: null,
 
-  drafts: [],
   activeDraftId: null,
   assetVersions: [],
-  permissionMode: "supervised",
+  permissionMode: "auto",
+
+  timeline: null,
+  timelineOpen: false,
+  timelineBusy: false,
+  pageCheckReport: null,
 
   canvasDoc: null,
   canvasContextKey: null,
@@ -499,10 +486,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   comments: [],
   checkedCommentIds: [],
   activeCommentId: null,
-  variations: [],
-  auditReport: null,
-  reviewRefs: [],
-  reviewSession: null,
 
   adapters: [],
   probingAdapters: false,
@@ -514,7 +497,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   referenceDirsByAsset: {},
   pendingAttachmentsByAsset: {},
   skills: [],
-  activeSkillIds: ["design-page"],
+  activeSkillIds: ["using-murasaki"],
 
   systemInfo: null,
   settings: DEFAULT_CLIENT_SETTINGS,
@@ -678,9 +661,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       canvasContextKey: null,
       projectInspection: null,
       projectResolvedDs: null,
-      reviewRefs: [],
-      reviewSession: null,
-      auditReport: null,
+      pageCheckReport: null,
       selectedFrameId: null,
       selectedElement: null,
       selectedElements: [],
@@ -695,36 +676,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     await get().refreshProjectAndDrafts(projectId);
     const currentState = get();
     if (currentState.selectedProjectId !== projectId) return;
-
-    // When opening a project without an explicit draftId, sync canvas branch to the active thread's boundDraftId
-    let resolvedDraftId = currentState.activeDraftId;
-    if (explicitDraftId === undefined) {
-      const threadDraftId = currentState.acpSessions[projectId]?.boundDraftId ?? null;
-      const validThreadDraft =
-        threadDraftId &&
-        currentState.drafts.some((d) => d.id === threadDraftId && d.status === "active")
-          ? threadDraftId
-          : null;
-      if (validThreadDraft !== resolvedDraftId) {
-        resolvedDraftId = validThreadDraft;
-        set({ activeDraftId: resolvedDraftId });
-        await get().refreshDraftScopedAssets();
-      }
-    }
-    void get().ensureServerRunning(resolvedDraftId ?? undefined, { silent: true });
+    void get().ensureServerRunning(undefined, { silent: true });
   },
 
-  openDesignSystemWorkspace: async (dsId, draftId) => {
+  openDesignSystemWorkspace: async (dsId) => {
     projectServerSeq += 1;
-    const explicitDraftId = draftId !== undefined ? (draftId ?? null) : undefined;
-    const assetKey = makeDsBaselineProjectId(dsId);
     set({
       workspaceMode: "design-system",
       activeTab: "design-system",
       settingsOpen: false,
       selectedDsId: dsId,
       selectedDsVersion: undefined,
-      activeDraftId: explicitDraftId ?? null,
+      activeDraftId: null,
       dsInspection: null,
       rightDrawer: null,
       errorMessage: null,
@@ -734,46 +697,134 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     await get().refreshActiveAcpSession();
     const currentState = get();
     if (currentState.selectedDsId !== dsId) return;
-
-    let resolvedDraftId = currentState.activeDraftId;
-    if (explicitDraftId === undefined) {
-      const threadDraftId = currentState.acpSessions[assetKey]?.boundDraftId ?? null;
-      const validThreadDraft =
-        threadDraftId &&
-        currentState.drafts.some((d) => d.id === threadDraftId && d.status === "active")
-          ? threadDraftId
-          : null;
-      if (validThreadDraft !== resolvedDraftId) {
-        resolvedDraftId = validThreadDraft;
-        set({ activeDraftId: resolvedDraftId });
-        await get().refreshDesignSystem(dsId, undefined);
-      }
-    }
-    void get().ensureDesignSystemServerRunning(dsId, resolvedDraftId ?? undefined);
+    void get().ensureDesignSystemServerRunning(dsId, undefined);
   },
 
-  createFromHomePrompt: async ({ kind, prompt, designSystems: requestedSystems }) => {
+  createFromHomePrompt: async ({
+    kind = "project",
+    prompt,
+    designSystems: requestedSystems,
+    referenceDirs: initialRefDirs,
+    attachments: initialAttachments,
+  }) => {
     const trimmed = prompt.trim();
     if (!trimmed) return false;
     set({ busy: true, errorMessage: null });
     try {
-      const meta = await window.murasaki.utility.deriveMeta({ kind, prompt: trimmed });
-      if (kind === "design-system") {
+      const hasSelectedDesignSystem = Boolean(requestedSystems && requestedSystems.length > 0);
+      const resolvedKind: "project" | "design-system" = hasSelectedDesignSystem
+        ? "project"
+        : kind === "design-system"
+          ? "design-system"
+          : "project";
+
+      // Fast deterministic local slug & initial title so creation is instant (no LLM wait before opening)
+      const firstLine = trimmed.split(/\r?\n/)[0]?.trim() ?? trimmed;
+      const initialTitle = firstLine.length > 26 ? `${firstLine.slice(0, 26).trim()}…` : firstLine;
+      const prefix = resolvedKind === "design-system" ? "ds" : "p";
+      const randomHex = Math.random().toString(16).slice(2, 8);
+      const slug = `${prefix}-${randomHex}`;
+
+      const runSyncTransition = (applyState: () => void) => {
+        const doc = typeof document !== "undefined" ? document : null;
+        const startVT = doc
+          ? (
+              doc as unknown as {
+                startViewTransition?: (cb: () => void) => {
+                  finished: Promise<void>;
+                };
+              }
+            ).startViewTransition
+          : undefined;
+        if (typeof startVT === "function") {
+          startVT.call(doc, () => {
+            flushSync(applyState);
+          });
+        } else {
+          applyState();
+        }
+      };
+
+      const polishTitleInBackground = (
+        assetKind: "project" | "design-system",
+        assetId: string,
+        fallbackTitle: string,
+      ) => {
+        void window.murasaki.utility
+          .deriveMeta({ kind: assetKind, prompt: trimmed, hasSelectedDesignSystem })
+          .then(async (meta) => {
+            const polished = meta.title?.trim();
+            if (!polished || polished === fallbackTitle) return;
+            if (assetKind === "project") {
+              await window.murasaki.project.rename(assetId, polished);
+              const nextProjects = await window.murasaki.project.list();
+              set({ projects: nextProjects });
+              if (get().selectedProjectId === assetId) {
+                const inspection = await window.murasaki.project.inspect(assetId).catch(() => null);
+                if (inspection) set({ projectInspection: inspection });
+              }
+            } else {
+              await window.murasaki.ds.rename(assetId, polished);
+              const nextDs = await window.murasaki.ds.list();
+              set({ designSystems: nextDs });
+              if (get().selectedDsId === assetId) {
+                const inspection = await window.murasaki.ds.inspect(assetId).catch(() => null);
+                if (inspection) set({ dsInspection: inspection });
+              }
+            }
+          })
+          .catch(() => undefined);
+      };
+
+      if (resolvedKind === "design-system") {
         await window.murasaki.ds.init({
-          id: meta.slug,
-          name: meta.title,
-          description: trimmed.slice(0, 160),
-        });
-        const initialDraft = await window.murasaki.draft.open({
-          kind: "design-system",
-          assetId: meta.slug,
-          title: tCurrent("drafts.initialSetupTitle"),
+          id: slug,
+          name: initialTitle,
           description: trimmed.slice(0, 160),
         });
         const designSystems = await window.murasaki.ds.list();
-        set({ designSystems, sidebarOpen: true });
-        await get().openDesignSystemWorkspace(meta.slug, initialDraft.id);
-        void get().sendAcpPrompt(trimmed);
+        const dsDraftKey = makeDsBaselineProjectId(slug);
+        projectServerSeq += 1;
+        runSyncTransition(() => {
+          set((prev) => ({
+            designSystems,
+            sidebarOpen: true,
+            workspaceMode: "design-system",
+            activeTab: "design-system",
+            settingsOpen: false,
+            selectedDsId: slug,
+            selectedDsVersion: undefined,
+            activeDraftId: null,
+            dsInspection: null,
+            rightDrawer: null,
+            errorMessage: null,
+            ...(initialRefDirs && initialRefDirs.length > 0
+              ? {
+                  referenceDirsByAsset: {
+                    ...prev.referenceDirsByAsset,
+                    [dsDraftKey]: initialRefDirs,
+                  },
+                }
+              : {}),
+            ...(initialAttachments && initialAttachments.length > 0
+              ? {
+                  pendingAttachmentsByAsset: {
+                    ...prev.pendingAttachmentsByAsset,
+                    [dsDraftKey]: initialAttachments,
+                  },
+                }
+              : {}),
+          }));
+        });
+        void (async () => {
+          await get().refreshDesignSystem(slug, undefined);
+          await get().refreshActiveAcpSession();
+          if (get().selectedDsId === slug) {
+            void get().ensureDesignSystemServerRunning(slug, undefined);
+          }
+          void get().sendAcpPrompt(trimmed);
+        })();
+        polishTitleInBackground("design-system", slug, initialTitle);
         return true;
       }
 
@@ -786,24 +837,63 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           : undefined;
 
       await window.murasaki.project.init({
-        id: meta.slug,
-        name: meta.title,
+        id: slug,
+        name: initialTitle,
         description: trimmed.slice(0, 160),
         ...(resolvedRefs ? { designSystems: resolvedRefs } : {}),
-      });
-      const initialDraft = await window.murasaki.draft.open({
-        kind: "project",
-        assetId: meta.slug,
-        title: tCurrent("drafts.initialSetupTitle"),
-        description: trimmed.slice(0, 160),
       });
       const [projects, designSystems] = await Promise.all([
         window.murasaki.project.list(),
         window.murasaki.ds.list(),
       ]);
-      set({ projects, designSystems, sidebarOpen: true });
-      await get().openProjectWorkspace(meta.slug, initialDraft.id);
-      void get().sendAcpPrompt(trimmed);
+      projectServerSeq += 1;
+      runSyncTransition(() => {
+        set((prev) => ({
+          projects,
+          designSystems,
+          sidebarOpen: true,
+          workspaceMode: "project",
+          activeTab: "canvas",
+          settingsOpen: false,
+          selectedProjectId: slug,
+          activeDraftId: null,
+          canvasDoc: null,
+          canvasContextKey: null,
+          projectInspection: null,
+          projectResolvedDs: null,
+          pageCheckReport: null,
+          selectedFrameId: null,
+          selectedElement: null,
+          selectedElements: [],
+          checkedCommentIds: [],
+          activeCommentId: null,
+          canvasTool: "hand",
+          selectionMode: false,
+          rightDrawer: null,
+          errorMessage: null,
+          ...(initialRefDirs && initialRefDirs.length > 0
+            ? {
+                referenceDirsByAsset: { ...prev.referenceDirsByAsset, [slug]: initialRefDirs },
+              }
+            : {}),
+          ...(initialAttachments && initialAttachments.length > 0
+            ? {
+                pendingAttachmentsByAsset: {
+                  ...prev.pendingAttachmentsByAsset,
+                  [slug]: initialAttachments,
+                },
+              }
+            : {}),
+        }));
+      });
+      void (async () => {
+        await get().refreshProjectAndDrafts(slug);
+        if (get().selectedProjectId === slug) {
+          void get().ensureServerRunning(undefined, { silent: true });
+        }
+        void get().sendAcpPrompt(trimmed);
+      })();
+      polishTitleInBackground("project", slug, initialTitle);
       return true;
     } catch (error) {
       set({ errorMessage: toErrMessage(error) });
@@ -937,7 +1027,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         skills,
         systemInfo,
         settings,
-        permissionMode: wasInitialized ? get().permissionMode : settings.defaultPermissionMode,
+        permissionMode: "auto",
         viewport: wasInitialized ? get().viewport : settings.defaultViewport,
         activeSkillIds: wasInitialized ? get().activeSkillIds : settings.defaultSkillIds,
       });
@@ -968,50 +1058,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return;
     }
     const isDsWorkspace = state.workspaceMode === "design-system";
-    const dsDraftId =
-      !versionArg && isDsWorkspace && state.selectedDsId === dsId
-        ? (state.activeDraftId ?? undefined)
-        : undefined;
     try {
-      const [versions, inspection, draftList] = await Promise.all([
+      const [versions, inspection] = await Promise.all([
         window.murasaki.ds.listVersions(dsId),
-        window.murasaki.ds.inspect(
-          dsId,
-          versionArg || dsDraftId
-            ? {
-                ...(versionArg ? { version: versionArg } : {}),
-                ...(dsDraftId ? { draftId: dsDraftId } : {}),
-              }
-            : undefined,
-        ),
-        isDsWorkspace
-          ? window.murasaki.draft
-              .listAsset("design-system", dsId, { includeClosed: false })
-              .catch(() => null)
-          : Promise.resolve(null),
+        window.murasaki.ds.inspect(dsId, versionArg ? { version: versionArg } : undefined),
       ]);
-      set((prev) => {
-        const nextDrafts = draftList?.drafts ?? prev.drafts;
-        const nextActiveDraftId =
-          isDsWorkspace && prev.activeDraftId
-            ? nextDrafts.some((d) => d.id === prev.activeDraftId && d.status === "active")
-              ? prev.activeDraftId
-              : null
-            : prev.activeDraftId;
-        return {
-          selectedDsId: dsId,
-          selectedDsVersion: versionArg,
-          dsVersions: versions,
-          dsInspection: inspection,
-          ...(isDsWorkspace
-            ? {
-                drafts: nextDrafts,
-                activeDraftId: nextActiveDraftId,
-                assetVersions: versions,
-              }
-            : {}),
-        };
+      set({
+        selectedDsId: dsId,
+        selectedDsVersion: versionArg,
+        dsVersions: versions,
+        dsInspection: inspection,
+        ...(isDsWorkspace ? { activeDraftId: null, assetVersions: versions } : {}),
       });
+      if (isDsWorkspace) {
+        void get().refreshTimeline();
+      }
     } catch (error) {
       set({ errorMessage: toErrMessage(error) });
     }
@@ -1022,42 +1083,26 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!projectId) {
       set({
         projectInspection: null,
-        drafts: [],
         activeDraftId: null,
         assetVersions: [],
-        exceptionsResult: null,
+        timeline: null,
       });
       return;
     }
     try {
-      const [projectInspection, draftList, versions] = await Promise.all([
-        window.murasaki.project.inspect(projectId),
-        window.murasaki.draft.listAsset("project", projectId, { includeClosed: false }),
-        window.murasaki.draft.listVersions("project", projectId).catch(() => []),
-      ]);
-      const prevActive = get().selectedProjectId === projectId ? get().activeDraftId : null;
-      const validActiveDraftId =
-        prevActive && draftList.drafts.some((d) => d.id === prevActive && d.status === "active")
-          ? prevActive
-          : null;
-      const exceptionsResult = await window.murasaki.audit.listExceptions(
-        projectId,
-        validActiveDraftId ?? undefined,
-      );
-
+      const projectInspection = await window.murasaki.project.inspect(projectId);
       set({
         selectedProjectId: projectId,
         projectInspection,
         projectResolvedDs: projectInspection.resolvedDesignSystem,
-        drafts: draftList.drafts,
-        activeDraftId: validActiveDraftId,
-        assetVersions: versions,
-        exceptionsResult,
+        activeDraftId: null,
+        assetVersions: [],
         selectedElement: null,
         selectedElements: [],
         serverError: null,
         acpError: null,
       });
+      void get().refreshTimeline();
 
       await get().refreshDraftScopedAssets();
     } catch (error) {
@@ -1136,21 +1181,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   refreshDraftScopedAssets: async () => {
     const state = get();
     const { selectedProjectId } = state;
-    const editRefId = resolveProjectEditId(state);
     await Promise.all([
       get().loadCanvas(),
       get().refreshProjectResolvedDs(),
       get().refreshActiveAcpSession(),
     ]);
-    if (!selectedProjectId || !editRefId) {
-      set({ comments: [], checkedCommentIds: [], activeCommentId: null, variations: [] });
+    if (!selectedProjectId) {
+      set({ comments: [], checkedCommentIds: [], activeCommentId: null });
       return;
     }
     try {
-      const [comments, variations] = await Promise.all([
-        window.murasaki.comments.list(selectedProjectId, editRefId),
-        window.murasaki.variations.list(selectedProjectId, editRefId),
-      ]);
+      const comments = await window.murasaki.comments.list(selectedProjectId, "main");
       set((prev) => {
         const activeIds = new Set(comments.filter((c) => c.status !== "closed").map((c) => c.id));
         const prunedChecked = prev.checkedCommentIds.filter((id) => activeIds.has(id));
@@ -1162,7 +1203,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           comments,
           checkedCommentIds: prunedChecked,
           activeCommentId: nextActiveComment,
-          variations,
         };
       });
     } catch (error) {
@@ -1185,6 +1225,26 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       set({
         statusBanner: tCurrent("store.dsCreatedDraft", { id: input.id }),
       });
+      return true;
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+      return false;
+    } finally {
+      set({ busy: false });
+    }
+  },
+
+  renameDesignSystem: async (id, name) => {
+    const trimmed = name.trim();
+    if (!trimmed) return false;
+    set({ busy: true, errorMessage: null });
+    try {
+      await window.murasaki.ds.rename(id, trimmed);
+      const designSystems = await window.murasaki.ds.list();
+      set({ designSystems });
+      if (get().selectedDsId === id) {
+        await get().refreshDesignSystem(id);
+      }
       return true;
     } catch (error) {
       set({ errorMessage: toErrMessage(error) });
@@ -1421,6 +1481,27 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
+  renameProject: async (id, name) => {
+    const trimmed = name.trim();
+    if (!trimmed) return false;
+    set({ busy: true, errorMessage: null });
+    try {
+      await window.murasaki.project.rename(id, trimmed);
+      const projects = await window.murasaki.project.list();
+      set({ projects });
+      if (get().selectedProjectId === id) {
+        const inspection = await window.murasaki.project.inspect(id).catch(() => null);
+        if (inspection) set({ projectInspection: inspection });
+      }
+      return true;
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+      return false;
+    } finally {
+      set({ busy: false });
+    }
+  },
+
   duplicateProject: async (id) => {
     set({ busy: true, errorMessage: null });
     try {
@@ -1482,6 +1563,41 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             }
           : {}),
         statusBanner: tCurrent("store.projectTrashed", { id }),
+      });
+      return true;
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+      return false;
+    } finally {
+      set({ busy: false });
+    }
+  },
+
+  trashAssetsBatch: async (items) => {
+    if (items.length === 0) return true;
+    set({ busy: true, errorMessage: null });
+    try {
+      for (const item of items) {
+        if (item.kind === "project") {
+          await window.murasaki.project.trash(item.id);
+        } else {
+          await window.murasaki.ds.trash(item.id);
+        }
+      }
+      const [projects, trashedProjects, designSystems, trashedDesignSystems, servers] =
+        await Promise.all([
+          window.murasaki.project.list(),
+          window.murasaki.project.listTrashed(),
+          window.murasaki.ds.list(),
+          window.murasaki.ds.listTrashed(),
+          window.murasaki.runtime.status(),
+        ]);
+      set({
+        projects,
+        trashedProjects,
+        designSystems,
+        trashedDesignSystems,
+        servers,
       });
       return true;
     } catch (error) {
@@ -1684,202 +1800,43 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  openManualDraft: async (title) => {
+  setTimelineOpen: (timelineOpen) => set({ timelineOpen }),
+
+  refreshTimeline: async () => {
     const state = get();
-    const kind: DraftAssetKind =
+    const assetKind: AssetKind =
       state.workspaceMode === "design-system" ? "design-system" : "project";
-    const assetId = kind === "design-system" ? state.selectedDsId : state.selectedProjectId;
-    if (!assetId) return null;
-    const cleanTitle = title.trim();
-    if (!cleanTitle) return null;
-    set({ busy: true, errorMessage: null });
+    const assetId = assetKind === "design-system" ? state.selectedDsId : state.selectedProjectId;
+    if (!assetId) {
+      set({ timeline: null });
+      return;
+    }
+    set({ timelineBusy: true });
     try {
-      const created = await window.murasaki.draft.open({
-        kind,
-        assetId,
-        title: cleanTitle,
-      });
-      if (kind === "project") {
-        await get().refreshProjectAndDrafts(assetId);
-      } else {
-        await get().refreshDesignSystem(assetId);
-      }
-      await get().switchThreadDraft(created.id);
-      set({
-        statusBanner: tCurrent("store.draftCreated", { id: created.title || created.id }),
-      });
-      return created;
-    } catch (error) {
-      set({ errorMessage: toErrMessage(error) });
-      return null;
+      const timeline = await window.murasaki.timeline.list(assetKind, assetId, 30);
+      set({ timeline });
+    } catch {
+      // ignore transient errors
     } finally {
-      set({ busy: false });
+      set({ timelineBusy: false });
     }
   },
 
-  createDraft: async (input) => {
+  commitTimelineMilestone: async (input) => {
     const state = get();
-    const kind: DraftAssetKind =
+    const assetKind: AssetKind =
       state.workspaceMode === "design-system" ? "design-system" : "project";
-    const assetId = kind === "design-system" ? state.selectedDsId : state.selectedProjectId;
+    const assetId = assetKind === "design-system" ? state.selectedDsId : state.selectedProjectId;
     if (!assetId) return false;
-    const created = await get().openDraft({
-      kind,
-      assetId,
-      id: input.id,
-      title: input.title,
-      description: input.description,
-    });
-    return Boolean(created);
-  },
-
-  openDraft: async (input) => {
     set({ busy: true, errorMessage: null });
     try {
-      const created = await window.murasaki.draft.open(input);
-      await window.murasaki.draft
-        .switchAsset(input.kind, input.assetId, created.id)
-        .catch(() => undefined);
-      set({
-        activeDraftId: created.id,
-        statusBanner: tCurrent("store.draftCreated", { id: created.title || created.id }),
-      });
-      if (input.kind === "project") {
-        await get().refreshProjectAndDrafts(input.assetId);
-        void get().ensureServerRunning(created.id, { silent: true });
-      } else {
-        await Promise.all([
-          get().refreshDesignSystem(input.assetId),
-          get().refreshActiveAcpSession(),
-        ]);
-        void get().ensureDesignSystemServerRunning(input.assetId, created.id);
-      }
-      return created;
-    } catch (error) {
-      set({ errorMessage: toErrMessage(error) });
-      return null;
-    } finally {
-      set({ busy: false });
-    }
-  },
-
-  switchDraft: async (draftId) => {
-    await get().switchActiveDraft(draftId);
-  },
-
-  switchActiveDraft: async (draftId) => {
-    const state = get();
-    const kind: DraftAssetKind =
-      state.workspaceMode === "design-system" ? "design-system" : "project";
-    const assetId = kind === "design-system" ? state.selectedDsId : state.selectedProjectId;
-    if (!assetId) return;
-    set({
-      busy: true,
-      errorMessage: null,
-      activeDraftId: draftId,
-      selectedElement: null,
-      selectedElements: [],
-      checkedCommentIds: [],
-      activeCommentId: null,
-      reviewSession: null,
-    });
-    try {
-      await window.murasaki.draft.switchAsset(kind, assetId, draftId);
-      if (kind === "project") {
-        await get().refreshProjectAndDrafts(assetId);
-        void get().ensureServerRunning(draftId ?? undefined, { silent: true });
-      } else {
-        await Promise.all([get().refreshDesignSystem(assetId), get().refreshActiveAcpSession()]);
-        void get().ensureDesignSystemServerRunning(assetId, draftId ?? undefined);
-      }
-      set({
-        statusBanner: draftId
-          ? tCurrent("store.draftSwitched", { id: draftId })
-          : tCurrent("store.draftBaselineActive"),
-      });
-    } catch (error) {
-      set({ errorMessage: toErrMessage(error) });
-    } finally {
-      set({ busy: false });
-    }
-  },
-
-  finalizeActiveDraft: async (summary, bump) => {
-    const state = get();
-    const kind: DraftAssetKind =
-      state.workspaceMode === "design-system" ? "design-system" : "project";
-    const assetId = kind === "design-system" ? state.selectedDsId : state.selectedProjectId;
-    const draftId = state.activeDraftId;
-    if (!assetId || !draftId) return null;
-    set({ busy: true, errorMessage: null });
-    try {
-      const result = await window.murasaki.draft.finalize({
-        kind,
+      const result = await window.murasaki.timeline.commit({
+        assetKind,
         assetId,
-        draftId,
-        summary,
-        bump,
+        ...input,
       });
-      if (result.status === "conflict") {
-        set({
-          errorMessage: tCurrent("store.draftSyncConflicted", {
-            count: result.conflictedFiles.length,
-          }),
-        });
-        return result;
-      }
-      set({
-        activeDraftId: null,
-        reviewSession: null,
-        auditReport: null,
-        statusBanner: tCurrent("store.draftFinalized", { tag: result.versionTag }),
-      });
-      const [designSystems, projects] = await Promise.all([
-        window.murasaki.ds.list(),
-        window.murasaki.project.list(),
-        get().refreshServers(),
-      ]);
-      set({ designSystems, projects });
-      if (kind === "project") {
-        await get().refreshProjectAndDrafts(assetId);
-        void get().ensureServerRunning(undefined, { silent: true });
-      } else {
-        await Promise.all([get().refreshDesignSystem(assetId), get().refreshActiveAcpSession()]);
-        void get().ensureDesignSystemServerRunning(assetId, undefined);
-      }
-      return result;
-    } catch (error) {
-      set({ errorMessage: toErrMessage(error) });
-      return null;
-    } finally {
-      set({ busy: false });
-    }
-  },
-
-  discardActiveDraft: async (draftIdOverride) => {
-    const state = get();
-    const kind: DraftAssetKind =
-      state.workspaceMode === "design-system" ? "design-system" : "project";
-    const assetId = kind === "design-system" ? state.selectedDsId : state.selectedProjectId;
-    const targetDraftId = draftIdOverride ?? state.activeDraftId;
-    if (!assetId || !targetDraftId) return false;
-    set({ busy: true, errorMessage: null });
-    try {
-      await window.murasaki.draft.discardAsset(kind, assetId, targetDraftId);
-      const nextActive = state.activeDraftId === targetDraftId ? null : state.activeDraftId;
-      set({
-        activeDraftId: nextActive,
-        reviewSession: null,
-        statusBanner: tCurrent("store.draftDiscarded", { id: targetDraftId }),
-      });
-      await get().refreshServers();
-      if (kind === "project") {
-        await get().refreshProjectAndDrafts(assetId);
-        void get().ensureServerRunning(nextActive ?? undefined, { silent: true });
-      } else {
-        await Promise.all([get().refreshDesignSystem(assetId), get().refreshActiveAcpSession()]);
-        void get().ensureDesignSystemServerRunning(assetId, nextActive ?? undefined);
-      }
+      await get().refreshTimeline();
+      set({ statusBanner: `已定稿：${result.title} (${result.shortSha})` });
       return true;
     } catch (error) {
       set({ errorMessage: toErrMessage(error) });
@@ -1889,11 +1846,61 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  discardDraft: async (draftId) => {
-    await get().discardActiveDraft(draftId);
+  restoreTimelineSnapshot: async (ref) => {
+    const state = get();
+    const assetKind: AssetKind =
+      state.workspaceMode === "design-system" ? "design-system" : "project";
+    const assetId = assetKind === "design-system" ? state.selectedDsId : state.selectedProjectId;
+    if (!assetId) return false;
+    set({ busy: true, errorMessage: null });
+    try {
+      const result = await window.murasaki.timeline.restore(assetKind, assetId, ref);
+      await get().refreshTimeline();
+      if (assetKind === "project") {
+        await get().refreshProjectAndDrafts(assetId);
+        await get().loadCanvas();
+      } else {
+        await get().refreshDesignSystem(assetId);
+      }
+      set({ statusBanner: `已恢复到快照 ${result.restoredSha.slice(0, 7)}（原状态已自动备份）` });
+      return true;
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+      return false;
+    } finally {
+      set({ busy: false });
+    }
   },
 
-  handleDraftLifecycleEvent: async (event) => {
+  forkTimelineSnapshot: async (ref, name) => {
+    const state = get();
+    const assetKind: AssetKind =
+      state.workspaceMode === "design-system" ? "design-system" : "project";
+    const assetId = assetKind === "design-system" ? state.selectedDsId : state.selectedProjectId;
+    if (!assetId) return false;
+    set({ busy: true, errorMessage: null });
+    try {
+      const forked = await window.murasaki.timeline.fork(assetKind, assetId, ref, name);
+      if (assetKind === "design-system") {
+        const designSystems = await window.murasaki.ds.list();
+        set({ designSystems });
+        await get().openDesignSystemWorkspace(forked.newAssetId);
+      } else {
+        const projects = await window.murasaki.project.list();
+        set({ projects });
+        await get().openProjectWorkspace(forked.newAssetId);
+      }
+      set({ statusBanner: `已从历史里程碑分叉出「${forked.newAssetName}」` });
+      return true;
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+      return false;
+    } finally {
+      set({ busy: false });
+    }
+  },
+
+  handleTimelineChangedEvent: async (event) => {
     const state = get();
     const matchesCurrentProject =
       state.workspaceMode === "project" &&
@@ -1903,64 +1910,45 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       state.workspaceMode === "design-system" &&
       event.assetKind === "design-system" &&
       state.selectedDsId === event.assetId;
-
-    const [designSystems, projects] = await Promise.all([
-      window.murasaki.ds.list().catch(() => state.designSystems),
-      window.murasaki.project.list().catch(() => state.projects),
-      get()
-        .refreshServers()
-        .catch(() => undefined),
-    ]);
-    set({ designSystems, projects });
-
-    if (matchesCurrentProject) {
-      if (event.action === "opened") {
-        set({
-          activeDraftId: event.draftId,
-        });
-        await get().refreshProjectAndDrafts(event.assetId);
-        void get().ensureServerRunning(event.draftId, { silent: true });
-      } else {
-        const wasViewingEventDraft = state.activeDraftId === event.draftId;
-        set({
-          ...(wasViewingEventDraft ? { activeDraftId: null, reviewSession: null } : {}),
-          statusBanner:
-            event.action === "finalized" && event.versionTag
-              ? tCurrent("store.draftFinalized", { tag: event.versionTag })
-              : tCurrent("store.draftDiscarded", { id: event.draftId }),
-        });
-        await get().refreshProjectAndDrafts(event.assetId);
-        if (wasViewingEventDraft) {
-          void get().ensureServerRunning(undefined, { silent: true });
-        }
+    if (matchesCurrentProject || matchesCurrentDs) {
+      await get().refreshTimeline();
+      if (matchesCurrentProject) {
+        await get().loadCanvas();
+      } else if (matchesCurrentDs) {
+        await get().refreshDesignSystem(event.assetId);
       }
-    } else if (matchesCurrentDs) {
-      if (event.action === "opened") {
-        set({
-          activeDraftId: event.draftId,
-        });
-        await Promise.all([
-          get().refreshDesignSystem(event.assetId),
-          get().refreshActiveAcpSession(),
-        ]);
-        void get().ensureDesignSystemServerRunning(event.assetId, event.draftId);
-      } else {
-        const wasViewingEventDraft = state.activeDraftId === event.draftId;
-        set({
-          ...(wasViewingEventDraft ? { activeDraftId: null } : {}),
-          statusBanner:
-            event.action === "finalized" && event.versionTag
-              ? tCurrent("store.draftFinalized", { tag: event.versionTag })
-              : tCurrent("store.draftDiscarded", { id: event.draftId }),
-        });
-        await Promise.all([
-          get().refreshDesignSystem(event.assetId),
-          get().refreshActiveAcpSession(),
-        ]);
-        if (wasViewingEventDraft) {
-          void get().ensureDesignSystemServerRunning(event.assetId, undefined);
-        }
-      }
+    }
+  },
+
+  runPageCheck: async (options) => {
+    const state = get();
+    const { selectedProjectId, activeRoute } = state;
+    if (!selectedProjectId) return;
+    set({ auditBusy: true, errorMessage: null });
+    try {
+      const report = await window.murasaki.pageCheck.run({
+        projectId: selectedProjectId,
+        route: options?.route ?? activeRoute,
+        frameId: options?.frameId,
+      });
+      const floorCount =
+        report.floor.syntaxErrors.length +
+        report.floor.consoleErrors.length +
+        report.floor.pageErrors.length +
+        report.floor.brokenImages.length +
+        report.floor.horizontalOverflows.length +
+        report.floor.lowContrastTexts.length;
+      set({
+        pageCheckReport: report,
+        statusBanner:
+          floorCount === 0
+            ? "页面体检完成：未发现渲染硬伤"
+            : `页面体检发现 ${floorCount} 项渲染硬伤，详情见体检报告`,
+      });
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+    } finally {
+      set({ auditBusy: false });
     }
   },
 
@@ -2253,200 +2241,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!selectedProjectId || !editRefId) return;
     await window.murasaki.comments.remove(selectedProjectId, editRefId, commentId);
     await get().refreshComments(selectedProjectId, editRefId);
-  },
-
-  activateVariation: async (setId, variantId) => {
-    const state = get();
-    const { selectedProjectId } = state;
-    const editRefId = resolveProjectEditId(state);
-    if (!selectedProjectId || !editRefId) return;
-    await window.murasaki.variations.activate(selectedProjectId, editRefId, setId, variantId);
-    await get().refreshDraftScopedAssets();
-  },
-
-  keepVariation: async (setId, variantId) => {
-    const state = get();
-    const { selectedProjectId } = state;
-    const editRefId = resolveProjectEditId(state);
-    if (!selectedProjectId || !editRefId) return;
-    const res = await window.murasaki.variations.keep(
-      selectedProjectId,
-      editRefId,
-      setId,
-      variantId,
-    );
-    await get().refreshDraftScopedAssets();
-    set({
-      statusBanner: tCurrent("store.variationKept", {
-        variantId: res.keptVariantId,
-        targetFile: res.targetFile,
-      }),
-    });
-  },
-
-  discardVariation: async (setId) => {
-    const state = get();
-    const { selectedProjectId } = state;
-    const editRefId = resolveProjectEditId(state);
-    if (!selectedProjectId || !editRefId) return;
-    const res = await window.murasaki.variations.discard(selectedProjectId, editRefId, setId);
-    await get().refreshDraftScopedAssets();
-    set({
-      statusBanner: tCurrent("store.variationDiscarded", { targetFile: res.restoredTargetFile }),
-    });
-  },
-
-  runBaselineAudit: async () => {
-    const state = get();
-    const { selectedProjectId } = state;
-    if (!selectedProjectId) return;
-    const editRefId = resolveProjectEditId(state);
-    set({ auditBusy: true, errorMessage: null });
-    try {
-      const report = await window.murasaki.audit.runAudit(selectedProjectId, {
-        draftId: editRefId ?? undefined,
-        runTypecheck: true,
-      });
-      set({
-        auditReport: report,
-        statusBanner: report.passed
-          ? tCurrent("store.auditPassed")
-          : tCurrent("store.auditFlagged", { count: report.blockingIssues.length }),
-      });
-    } catch (error) {
-      set({ errorMessage: toErrMessage(error) });
-    } finally {
-      set({ auditBusy: false });
-    }
-  },
-
-  loadReviewRefs: async () => {
-    const { selectedProjectId } = get();
-    if (!selectedProjectId) {
-      set({ reviewRefs: [] });
-      return;
-    }
-    try {
-      const refs = await window.murasaki.review.listRefs(selectedProjectId);
-      set({ reviewRefs: refs });
-    } catch {
-      // ignore transient errors
-    }
-  },
-
-  startReview: async (options) => {
-    const state = get();
-    const { selectedProjectId, activeRoute } = state;
-    if (!selectedProjectId) return;
-    const editRefId = resolveProjectEditId(state);
-    set({ busy: true, errorMessage: null });
-    try {
-      const session = await window.murasaki.review.startSession({
-        projectId: selectedProjectId,
-        draftId: editRefId ?? undefined,
-        baseRefId: options?.baseRefId,
-        targetRefId: options?.targetRefId,
-        route: activeRoute,
-      });
-      await get().refreshServers();
-      set({
-        reviewSession: session,
-        auditReport: session.auditReport,
-        activeTab: "review",
-      });
-    } catch (error) {
-      set({ errorMessage: toErrMessage(error) });
-    } finally {
-      set({ busy: false });
-    }
-  },
-
-  stopReview: async (stopDraftServer = false) => {
-    const { reviewSession } = get();
-    if (!reviewSession) return;
-    set({ busy: true });
-    try {
-      await window.murasaki.review.stopSession({
-        projectId: reviewSession.projectId,
-        draftId: reviewSession.draftId,
-        stopDraftServer,
-      });
-      await get().refreshServers();
-      set({ reviewSession: null, statusBanner: tCurrent("store.reviewStopped") });
-    } catch (error) {
-      set({ errorMessage: toErrMessage(error) });
-    } finally {
-      set({ busy: false });
-    }
-  },
-
-  recordException: async (input) => {
-    const state = get();
-    const { selectedProjectId } = state;
-    if (!selectedProjectId) return undefined;
-    const editRefId = resolveProjectEditId(state);
-    try {
-      const record = await window.murasaki.audit.recordException(selectedProjectId, {
-        ...input,
-        draftId: editRefId ?? undefined,
-      });
-      const report = await window.murasaki.audit.runAudit(selectedProjectId, {
-        draftId: editRefId ?? undefined,
-        runTypecheck: true,
-      });
-      await get().refreshProjectAndDrafts(selectedProjectId);
-      set((prev) => ({
-        auditReport: report,
-        reviewSession: prev.reviewSession ? { ...prev.reviewSession, auditReport: report } : null,
-        statusBanner: tCurrent("store.exceptionRecorded", { id: record.id }),
-      }));
-      return record;
-    } catch (error) {
-      set({ errorMessage: toErrMessage(error) });
-      return undefined;
-    }
-  },
-
-  completeReviewAndMerge: async (promotions, mergeMessage) => {
-    const state = get();
-    const { selectedProjectId } = state;
-    const editRefId = resolveProjectEditId(state);
-    if (!selectedProjectId || !editRefId) return;
-    set({ busy: true, errorMessage: null });
-    try {
-      const result = await window.murasaki.review.completeAndMerge({
-        projectId: selectedProjectId,
-        draftId: editRefId,
-        promotions,
-        mergeMessage,
-        stopServers: true,
-      });
-      set({
-        reviewSession: null,
-        auditReport: null,
-        activeTab: "canvas",
-        activeDraftId: null,
-      });
-      const [designSystems, projects] = await Promise.all([
-        window.murasaki.ds.list(),
-        window.murasaki.project.list(),
-        get().refreshProjectAndDrafts(selectedProjectId),
-        get().refreshDesignSystem(),
-        get().refreshServers(),
-      ]);
-      set({
-        designSystems,
-        projects,
-        statusBanner: tCurrent("store.reviewMerged", {
-          count: result.promotionResults.length,
-          draftId: editRefId,
-        }),
-      });
-    } catch (error) {
-      set({ errorMessage: toErrMessage(error) });
-    } finally {
-      set({ busy: false });
-    }
   },
 
   discoverAdapters: async () => {
@@ -2772,13 +2566,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         threadId,
       });
       const snap = res.snapshot;
-      const rawNextDraft = snap?.boundDraftId ?? null;
-      const validNextDraft =
-        rawNextDraft && get().drafts.some((d) => d.id === rawNextDraft && d.status === "active")
-          ? rawNextDraft
-          : null;
-      const draftChanged = validNextDraft !== get().activeDraftId;
-
       set((state) => {
         const nextSessions = { ...state.acpSessions };
         if (snap) {
@@ -2788,7 +2575,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           snap && state.adapters.some((a) => a.id === snap.adapterId && a.enabled);
         return {
           acpError: null,
-          activeDraftId: validNextDraft,
+          activeDraftId: null,
           acpSessions: nextSessions,
           acpThreads: { ...state.acpThreads, [target.draftKey]: res.threads },
           ...(enabledMatch && snap ? { selectedAdapterId: snap.adapterId } : {}),
@@ -2810,58 +2597,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             : {}),
         };
       });
-
-      if (draftChanged) {
-        if (get().workspaceMode === "project" && get().selectedProjectId) {
-          await get().refreshDraftScopedAssets();
-          void get().ensureServerRunning(validNextDraft ?? undefined, { silent: true });
-        } else if (get().workspaceMode === "design-system" && get().selectedDsId) {
-          await get().refreshDesignSystem();
-          void get().ensureDesignSystemServerRunning(
-            get().selectedDsId ?? undefined,
-            validNextDraft ?? undefined,
-          );
-        }
-      }
     } catch (error) {
       set({ errorMessage: toErrMessage(error) });
     }
   },
 
-  switchThreadDraft: async (draftId) => {
-    const state = get();
-    const target = resolveActiveAcpTarget(state);
-    if (!target) return;
-    const draftObj = draftId ? state.drafts.find((d) => d.id === draftId) : undefined;
-    try {
-      const res = await window.murasaki.acp.switchThreadDraft({
-        projectId: target.projectId,
-        draftId,
-        reason: "user",
-        title: draftObj?.title,
-      });
-      set((prev) => {
-        const nextSessions = { ...prev.acpSessions };
-        if (res.snapshot) {
-          nextSessions[target.draftKey] = res.snapshot;
-        }
-        return {
-          acpError: null,
-          activeDraftId: draftId,
-          acpSessions: nextSessions,
-          acpThreads: { ...prev.acpThreads, [target.draftKey]: res.threads },
-        };
-      });
-      if (state.workspaceMode === "project" && state.selectedProjectId) {
-        await get().refreshDraftScopedAssets();
-        void get().ensureServerRunning(draftId ?? undefined, { silent: true });
-      } else if (state.workspaceMode === "design-system" && state.selectedDsId) {
-        await get().refreshDesignSystem();
-        void get().ensureDesignSystemServerRunning(state.selectedDsId, draftId ?? undefined);
-      }
-    } catch (error) {
-      set({ errorMessage: toErrMessage(error) });
-    }
+  switchThreadDraft: async (_draftId) => {
+    // Linear single-workspace mode: no draft branch switching needed
   },
 
   deleteAcpThread: async (threadId) => {

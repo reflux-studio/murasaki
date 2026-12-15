@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { cp, mkdir, readdir, readFile, rm } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import semver from "semver";
 import type { DesignSystemDiff } from "../design-system/diff.js";
@@ -19,21 +19,23 @@ import {
   UnreleasedDesignSystemError,
 } from "../errors.js";
 import { readJsonFile, writeFileAtomic, writeJsonAtomic } from "../infra/atomic-file.js";
-import { commitAll, getHeadSha, initRepo, resetMixed } from "../infra/git-sandbox.js";
+import {
+  commitAll,
+  exportTreeAtRef,
+  getHeadSha,
+  initRepo,
+  resetMixed,
+} from "../infra/git-sandbox.js";
 import { MurasakiStateDb } from "../infra/state-db.js";
 import { HomeStore, type TrashFilter } from "../registry/home-store.js";
 import { exportStaticHtmlBundle } from "../runtime/static-exporter.js";
 import { type Ddr, DdrIndexSchema, type DesignSystemSnapshot } from "../schemas/design-system.js";
 import {
   type DesignSystemRef,
-  type ExceptionLedger,
-  ExceptionLedgerSchema,
-  type GovernanceProposal,
   getProjectDesignSystemRefs,
   ProjectIdSchema,
   type ProjectManifest,
   ProjectManifestSchema,
-  ProposalsIndexSchema,
 } from "../schemas/project.js";
 import { type ProjectTemplateId, writeStarterProject } from "./templates.js";
 
@@ -70,11 +72,36 @@ export interface ProjectSummary {
   designSystems: DesignSystemRef[];
   designSystem?: DesignSystemRef;
   hasLocalDesignSystem: boolean;
-  activeDraft: string | null;
   frameCount?: number;
   previewDataUrl?: string;
   createdAt: string;
+  updatedAt: string;
   trashedAt?: string;
+}
+
+async function computeProjectUpdatedAt(sandboxPath: string, fallbackIso: string): Promise<string> {
+  let latestMs = Date.parse(fallbackIso);
+  if (Number.isNaN(latestMs)) latestMs = 0;
+  const candidates = [
+    sandboxPath,
+    path.join(sandboxPath, "murasaki.project.json"),
+    path.join(sandboxPath, "murasaki.canvas.json"),
+    path.join(sandboxPath, "src"),
+    path.join(sandboxPath, "src", "pages"),
+    path.join(sandboxPath, ".git", "logs", "HEAD"),
+    path.join(sandboxPath, ".git", "index"),
+  ];
+  await Promise.all(
+    candidates.map(async (target) => {
+      try {
+        const info = await stat(target);
+        if (info.mtimeMs > latestMs) latestMs = info.mtimeMs;
+      } catch {
+        // Optional path
+      }
+    }),
+  );
+  return latestMs > 0 ? new Date(latestMs).toISOString() : fallbackIso;
 }
 
 export interface ProjectInspection {
@@ -84,8 +111,6 @@ export interface ProjectInspection {
   designSystemSnapshot: DesignSystemSnapshot;
   resolvedDesignSystem: ResolvedWorkspaceDesignSystem;
   localDdrs: Ddr[];
-  exceptions: ExceptionLedger["exceptions"];
-  proposals: GovernanceProposal[];
 }
 
 export interface ProjectUpgradePreview {
@@ -221,9 +246,7 @@ export class ProjectService {
       }
 
       await initRepo(sandboxPath);
-      const refSummary =
-        refs.length > 0 ? refs.map((r) => `${r.id}@${r.version}`).join(", ") : "standalone";
-      await commitAll(sandboxPath, `chore: initialize project ${id} (${refSummary})`);
+      await commitAll(sandboxPath, `milestone: 初始化项目「${input.name.trim()}」`);
       await this.faultInjection?.afterInitBeforeRegister?.();
 
       await this.homeStore.registerProject({
@@ -244,8 +267,8 @@ export class ProjectService {
         designSystems: refs,
         ...(primary ? { designSystem: primary } : {}),
         hasLocalDesignSystem: false,
-        activeDraft: null,
         createdAt,
+        updatedAt: createdAt,
       };
     } catch (error) {
       await this.homeStore.unregisterProject(id).catch(() => undefined);
@@ -298,6 +321,8 @@ export class ProjectService {
         // Optional preview thumbnail
       }
 
+      const updatedAt = await computeProjectUpdatedAt(entry.sandboxPath, manifest.createdAt);
+
       return {
         id: manifest.id,
         name: manifest.name,
@@ -307,10 +332,10 @@ export class ProjectService {
         designSystems: refs,
         ...(primary ? { designSystem: primary } : {}),
         hasLocalDesignSystem: existsSync(path.join(entry.sandboxPath, "design-system")),
-        activeDraft: manifest.activeDraft,
         frameCount,
         ...(previewDataUrl ? { previewDataUrl } : {}),
         createdAt: manifest.createdAt,
+        updatedAt,
         ...(entry.trashedAt ? { trashedAt: entry.trashedAt } : {}),
       };
     } catch (error) {
@@ -334,9 +359,9 @@ export class ProjectService {
         designSystems: fallbackRef ? [fallbackRef] : [],
         ...(fallbackRef ? { designSystem: fallbackRef } : {}),
         hasLocalDesignSystem: false,
-        activeDraft: null,
         frameCount: 0,
         createdAt: entry.createdAt,
+        updatedAt: entry.createdAt,
         trashedAt: entry.trashedAt,
       };
     }
@@ -370,9 +395,29 @@ export class ProjectService {
     throw new ProjectAlreadyExistsError(`${sourceId}-copy`);
   }
 
+  async rename(id: string, nextName: string): Promise<ProjectSummary> {
+    const trimmed = nextName.trim();
+    if (!trimmed) {
+      throw new InvalidProjectIdError("Project name cannot be empty.");
+    }
+    const entry = await this.requireProjectEntry(id);
+    const manifestPath = path.join(entry.sandboxPath, "murasaki.project.json");
+    const manifest = await this.readManifest(entry.sandboxPath);
+    const updatedManifest: ProjectManifest = {
+      ...manifest,
+      name: trimmed,
+    };
+    await writeJsonAtomic(manifestPath, updatedManifest);
+    await this.homeStore.registerProject({
+      ...entry,
+      name: trimmed,
+    });
+    return this.readSummaryFromEntry({ ...entry, name: trimmed });
+  }
+
   async duplicate(
     sourceId: string,
-    input?: { id?: string; name?: string },
+    input?: { id?: string; name?: string; fromRef?: string },
   ): Promise<ProjectSummary> {
     const sourceEntry = await this.requireProjectEntry(sourceId);
     const sourceManifest = await this.readManifest(sourceEntry.sandboxPath);
@@ -385,13 +430,17 @@ export class ProjectService {
 
     try {
       await mkdir(newSandboxPath, { recursive: true });
-      const excluded = new Set([".git", "node_modules", "dist"]);
-      const entries = await readdir(sourceEntry.sandboxPath);
-      for (const item of entries) {
-        if (excluded.has(item)) continue;
-        await cp(path.join(sourceEntry.sandboxPath, item), path.join(newSandboxPath, item), {
-          recursive: true,
-        });
+      if (input?.fromRef) {
+        await exportTreeAtRef(sourceEntry.sandboxPath, input.fromRef, newSandboxPath);
+      } else {
+        const excluded = new Set([".git", "node_modules", "dist"]);
+        const entries = await readdir(sourceEntry.sandboxPath);
+        for (const item of entries) {
+          if (excluded.has(item)) continue;
+          await cp(path.join(sourceEntry.sandboxPath, item), path.join(newSandboxPath, item), {
+            recursive: true,
+          });
+        }
       }
 
       // Clean generated .murasaki/dist and .murasaki/.entries if present
@@ -421,12 +470,11 @@ export class ProjectService {
         id: newId,
         name: newName,
         createdAt,
-        activeDraft: null,
       };
       await writeJsonAtomic(path.join(newSandboxPath, "murasaki.project.json"), nextManifest);
 
       await initRepo(newSandboxPath);
-      await commitAll(newSandboxPath, `chore: duplicate project from ${sourceId}`);
+      await commitAll(newSandboxPath, `milestone: 从「${sourceManifest.name}」创建副本`);
 
       const refs = getProjectDesignSystemRefs(nextManifest);
       const primary = refs[0];
@@ -455,6 +503,7 @@ export class ProjectService {
       results.push(await this.readSummaryFromEntry(entry));
     }
 
+    results.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     return results;
   }
 
@@ -497,13 +546,7 @@ export class ProjectService {
 
     const workspaceDir = this.homeStore.getProjectWorkspaceDir(id);
     const targets = Array.from(
-      new Set([
-        workspaceDir,
-        entry.sandboxPath,
-        this.homeStore.getProjectReviewWorktreesDir(id),
-        this.homeStore.getProjectVariationsDir(id),
-        this.homeStore.getProjectCapturesDir(id),
-      ]),
+      new Set([workspaceDir, entry.sandboxPath, this.homeStore.getProjectCapturesDir(id)]),
     );
 
     for (const target of targets) {
@@ -550,15 +593,6 @@ export class ProjectService {
     const localDdrs = existsSync(ddrPath)
       ? DdrIndexSchema.parse(await readJsonFile(ddrPath)).ddrs
       : [];
-    const exceptionsPath = path.join(rootDir, ".murasaki", "exceptions.json");
-    const exceptions = existsSync(exceptionsPath)
-      ? ExceptionLedgerSchema.parse(await readJsonFile(exceptionsPath)).exceptions
-      : [];
-    const proposalsPath = path.join(rootDir, ".murasaki", "proposals.json");
-    const proposals = existsSync(proposalsPath)
-      ? ProposalsIndexSchema.parse(await readJsonFile(proposalsPath)).proposals
-      : [];
-
     return {
       manifest,
       sandboxPath: rootDir,
@@ -566,8 +600,6 @@ export class ProjectService {
       designSystemSnapshot: resolvedDesignSystem.snapshot,
       resolvedDesignSystem,
       localDdrs,
-      exceptions,
-      proposals,
     };
   }
 
@@ -891,7 +923,6 @@ export class ProjectService {
         exemplars: inspection.designSystemSnapshot.exemplars,
       },
       acceptedDdrs: [...acceptedGlobalDdrs, ...acceptedLocalDdrs],
-      exceptions: inspection.exceptions,
     };
 
     const handoffPath = path.join(resolvedOut, "HANDOFF.json");

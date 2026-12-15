@@ -15,6 +15,7 @@ import {
   type ProviderProbeSnapshot,
 } from "../adapters.js";
 import { type AgentSandboxPolicy, resolveInsideAllowedRoots } from "../sandbox-guard.js";
+import { classifySubagentToolCall } from "./subagent-classifier.js";
 import {
   type AcpConfigOptionChoice,
   type AcpConfigOptionView,
@@ -536,10 +537,12 @@ export class GenericAcpDriverSession implements AgentDriverSession {
           }
 
           if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
+            const rawTitle = update.title?.trim() ? update.title : "";
+            const sub = classifySubagentToolCall(rawTitle || update.kind || "", update.rawInput);
             const record: AcpToolCallRecord = {
               toolCallId: update.toolCallId,
-              title: update.title?.trim() ? update.title : "",
-              kind: update.kind ?? undefined,
+              title: sub.isSubagent ? (sub.roleTitle ?? rawTitle) : rawTitle,
+              kind: sub.isSubagent ? "subagent" : (update.kind ?? undefined),
               status:
                 update.status ?? (update.sessionUpdate === "tool_call" ? "pending" : "completed"),
               rawInput: update.rawInput,

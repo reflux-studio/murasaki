@@ -4,7 +4,6 @@ import path from "node:path";
 import { compileDesignSystemLlmsTxt } from "../design-system/llms-compiler.js";
 import { DesignSystemService } from "../design-system/service.js";
 import { exportDtcgTokens } from "../design-system/token-exporter.js";
-import { DraftService } from "../draft/service.js";
 import { DesignSystemValidationError } from "../errors.js";
 import { writeFileAtomic, writeJsonAtomic } from "../infra/atomic-file.js";
 import { ProjectService } from "../project/service.js";
@@ -21,7 +20,6 @@ export interface DesignSystemEditorServiceOptions {
   homeDir?: string;
   designSystemService?: DesignSystemService;
   projectService?: ProjectService;
-  draftService?: DraftService;
 }
 
 export interface SaveComponentAndSyncInput {
@@ -60,7 +58,6 @@ export class DesignSystemEditorService {
   readonly homeStore: HomeStore;
   readonly designSystemService: DesignSystemService;
   readonly projectService: ProjectService;
-  readonly draftService: DraftService;
 
   constructor(options: DesignSystemEditorServiceOptions = {}) {
     this.homeStore = new HomeStore(options.homeDir);
@@ -72,9 +69,6 @@ export class DesignSystemEditorService {
         homeDir: options.homeDir,
         designSystemService: this.designSystemService,
       });
-    this.draftService =
-      options.draftService ??
-      new DraftService({ homeDir: options.homeDir, projectService: this.projectService });
   }
 
   async saveFoundation(input: {
@@ -157,13 +151,8 @@ export class DesignSystemEditorService {
           continue;
         }
 
-        const worktreeList = await this.draftService.list(project.id);
-        const dirs = [project.sandboxPath, ...worktreeList.drafts.map((d) => d.worktreePath)];
-
-        for (const targetDir of dirs) {
-          if (!existsSync(targetDir)) {
-            continue;
-          }
+        const targetDir = project.sandboxPath;
+        if (existsSync(targetDir)) {
           await writeJsonAtomic(
             path.join(targetDir, "src", "design-system", "snapshot.json"),
             latestDs,
@@ -194,7 +183,7 @@ export class DesignSystemEditorService {
         syncedProjects.push({
           projectId: project.id,
           sandboxPath: project.sandboxPath,
-          worktreePaths: worktreeList.drafts.map((d) => d.worktreePath),
+          worktreePaths: [],
         });
       }
     }

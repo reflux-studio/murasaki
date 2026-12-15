@@ -50,6 +50,10 @@ export {
   probeCodexAdapter,
 } from "./acp/drivers/codex-app-server.js";
 export {
+  classifySubagentToolCall,
+  type SubagentClassification,
+} from "./acp/drivers/subagent-classifier.js";
+export {
   buildModelAndEffortConfigOptions,
   createJsonLineParser,
 } from "./acp/drivers/types.js";
@@ -68,18 +72,25 @@ export {
   resolveProviderSkillsDir,
   type SkillMaterializeItem,
 } from "./acp/skill-injector.js";
-export type {
-  AuditIssue,
-  AuditIssueCategory,
-  FileAnalysisResult,
-} from "./audit/analyzer.js";
 export {
-  type AuditReport,
-  AuditService,
-  type AuditServiceOptions,
-  type DsDeltaReport,
-  type RunAuditOptions,
-} from "./audit/service.js";
+  type BrokenImageFinding,
+  type CheckPageInput,
+  type HorizontalOverflowFinding,
+  type LowContrastFinding,
+  type PageCheckDelta,
+  type PageCheckFloor,
+  type PageCheckReflex,
+  type PageCheckReport,
+  PageCheckService,
+  type PageCheckServiceOptions,
+} from "./audit/page-check-service.js";
+export {
+  analyzeCssSource,
+  analyzeTsxSource,
+  collectWorkspaceSourceFiles,
+  type StaticDiagnosticItem,
+  type StaticWorkspaceAnalysis,
+} from "./audit/slop-rules.js";
 export {
   type DdrDiff,
   type DesignSystemDiff,
@@ -119,56 +130,26 @@ export {
 } from "./design-system/token-exporter.js";
 export { type ValidationResult, validateDesignSystemSnapshot } from "./design-system/validator.js";
 export {
-  isSemanticMergeablePath,
-  mergeArrayById,
-  mergeCanvasDocuments,
-  mergeRecordMapById,
-  trySemanticThreeWayMergeFile,
-} from "./draft/semantic-merge.js";
-export {
-  type CreateDraftInput,
-  type DraftFaultInjection,
-  DraftService,
-  type DraftServiceOptions,
-  type FinalizeDraftInput,
-  type FinalizeDraftResult,
-  type MergeDraftResult,
-  type OpenDraftInput,
-} from "./draft/service.js";
-export {
   DesignSystemAlreadyExistsError,
   DesignSystemNotFoundError,
   DesignSystemValidationError,
-  DraftAlreadyExistsError,
-  DraftClosedError,
-  DraftMergeConflictError,
-  DraftNotFoundError,
   GitSandboxError,
   GovernanceError,
   InvalidDesignSystemIdError,
-  InvalidDraftIdError,
   InvalidProjectIdError,
   InvalidVersionError,
   MurasakiError,
+  NothingToCommitError,
   NothingToReleaseError,
   ProjectAlreadyExistsError,
   ProjectNotFoundError,
   RuntimeServerError,
   SandboxBoundaryError,
+  TurnBusyError,
   UnreleasedDesignSystemError,
   type ValidationIssue,
   VersionNotFoundError,
 } from "./errors.js";
-export {
-  type ExceptionUpgradeRecommendation,
-  GovernanceService,
-  type GovernanceServiceOptions,
-  type ListExceptionsResult,
-  type PromoteGovernanceInput,
-  type PromoteGovernanceResult,
-  type ProposeGovernanceInput,
-  type RecordExceptionInput,
-} from "./governance/service.js";
 export { readJsonFile, writeFileAtomic, writeJsonAtomic } from "./infra/atomic-file.js";
 export {
   getAttachmentsDir,
@@ -262,10 +243,14 @@ export {
   type DiscoveredModule,
 } from "./schemas/canvas.js";
 export {
+  type ColorRatioItem,
+  ColorRatioItemSchema,
   type Ddr,
   DdrIndexSchema,
   DdrSchema,
   DdrStatusSchema,
+  type DesignDials,
+  DesignDialsSchema,
   DesignSystemIdSchema,
   type DesignSystemManifest,
   DesignSystemManifestSchema,
@@ -278,35 +263,37 @@ export {
   type Exemplar,
   ExemplarSchema,
   ExemplarsIndexSchema,
+  type ExperimentNote,
+  ExperimentNoteSchema,
+  ExperimentsIndexSchema,
   type Foundation,
   FoundationSchema,
   flattenDtcgTokens,
+  GlossaryIndexSchema,
+  type GlossaryTerm,
+  GlossaryTermSchema,
+  type InteractionStateRule,
+  InteractionStateRuleSchema,
   type Pattern,
   PatternSchema,
   PatternsIndexSchema,
+  type PerceptualPatterns,
+  PerceptualPatternsSchema,
+  type PrincipleItem,
+  PrincipleItemSchema,
   type ProductComponent,
   ProductComponentSchema,
   type ReleaseRecord,
   ReleaseRecordSchema,
+  type Strictness,
+  StrictnessSchema,
+  type SurfaceMode,
+  SurfaceModeSchema,
   validateDtcgAliases,
 } from "./schemas/design-system.js";
 export {
   type DesignSystemRef,
   DesignSystemRefSchema,
-  type DraftAssetKind,
-  DraftAssetKindSchema,
-  DraftIdSchema,
-  type DraftRecord,
-  DraftRecordSchema,
-  type ExceptionLedger,
-  ExceptionLedgerSchema,
-  type ExceptionRecord,
-  ExceptionRecordSchema,
-  type GovernanceProposal,
-  GovernanceProposalKindSchema,
-  GovernanceProposalSchema,
-  GovernanceProposalScopeSchema,
-  GovernanceProposalStatusSchema,
   getProjectDesignSystemRefs,
   type PresentationFlow,
   PresentationFlowSchema,
@@ -318,8 +305,6 @@ export {
   ProjectIdSchema,
   type ProjectManifest,
   ProjectManifestSchema,
-  type ProposalsIndex,
-  ProposalsIndexSchema,
 } from "./schemas/project.js";
 export {
   type ComponentDemo,
@@ -329,6 +314,20 @@ export {
   type RenderTarget,
   RenderTargetSchema,
 } from "./schemas/render-target.js";
+export {
+  type AssetKind,
+  type CommitMilestoneInput,
+  type CommitMilestoneResult,
+  type ForkSnapshotResult,
+  formatMilestoneCommitMessage,
+  type MilestoneType,
+  parseMilestoneCommitMessage,
+  type RestoreSnapshotResult,
+  type TimelineEntry,
+  TimelineService,
+  type TimelineServiceOptions,
+  type TimelineSnapshot,
+} from "./timeline/service.js";
 export {
   CanvasService,
   type CanvasServiceOptions,
@@ -365,19 +364,6 @@ export {
   type UpdateCommentInput,
 } from "./workbench/comments-service.js";
 export {
-  type CompleteReviewAndMergeInput,
-  type CompleteReviewAndMergeResult,
-  computeDomDiff,
-  type DomDiffEntry,
-  type DomDiffResult,
-  makeReviewV1ServerKey,
-  ReviewDiffService,
-  type ReviewDiffServiceOptions,
-  type ReviewRefOption,
-  type ReviewSessionInfo,
-  type StartReviewSessionInput,
-} from "./workbench/diff-service.js";
-export {
   DesignSystemEditorService,
   type DesignSystemEditorServiceOptions,
   type SaveComponentAndSyncInput,
@@ -397,15 +383,3 @@ export {
   type SourceLocation,
   type StackFrame,
 } from "./workbench/source-resolver.js";
-export {
-  type CreateVariationSetInput,
-  ORIGINAL_VARIANT_ID,
-  type VariationOption,
-  VariationOptionSchema,
-  VariationService,
-  type VariationServiceOptions,
-  type VariationSetRecord,
-  VariationSetRecordSchema,
-  type VariationsLedger,
-  VariationsLedgerSchema,
-} from "./workbench/variation-service.js";

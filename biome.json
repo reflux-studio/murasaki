@@ -7,7 +7,15 @@
   },
   "files": {
     "ignoreUnknown": false,
-    "includes": ["**", "!**/dist/**", "!**/out/**", "!**/.vite/**", "!**/node_modules/**", "!**/.scratch/**"]
+    "includes": [
+      "**",
+      "!**/dist/**",
+      "!**/out/**",
+      "!**/.vite/**",
+      "!**/node_modules/**",
+      "!**/.scratch/**",
+      "!**/*.md"
+    ]
   },
   "formatter": {
     "enabled": true,

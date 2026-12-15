@@ -49,7 +49,6 @@ import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/store/workbench-store";
 import type {
-  AgentPermissionMode,
   CanvasViewportPreference,
   DiscoveredAgentAdapter,
   LocalePreference,
@@ -1116,32 +1115,6 @@ export function SettingsView() {
                     </SetCard>
 
                     <SetCard className="py-1.5">
-                      <ConfigRow
-                        label={t("settings.defaultPermissionLabel")}
-                        desc={t("settings.defaultPermissionDesc")}
-                      >
-                        <ToggleGroup
-                          type="single"
-                          variant="outline"
-                          size="sm"
-                          spacing={0}
-                          value={settings.defaultPermissionMode ?? "supervised"}
-                          onValueChange={(value) => {
-                            if (value) {
-                              void updateSettings({
-                                defaultPermissionMode: value as AgentPermissionMode,
-                              });
-                            }
-                          }}
-                        >
-                          <ToggleGroupItem value="ask">{t("permissions.ask")}</ToggleGroupItem>
-                          <ToggleGroupItem value="supervised">
-                            {t("permissions.supervised")}
-                          </ToggleGroupItem>
-                          <ToggleGroupItem value="auto">{t("permissions.auto")}</ToggleGroupItem>
-                        </ToggleGroup>
-                      </ConfigRow>
-
                       <ConfigRow
                         label={t("settings.utilityModelLabel")}
                         desc={t("settings.utilityModelDesc")}

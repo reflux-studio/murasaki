@@ -128,50 +128,20 @@ export class UnreleasedDesignSystemError extends MurasakiError {
   }
 }
 
-export class InvalidDraftIdError extends MurasakiError {
-  constructor(id: string) {
-    super(
-      "INVALID_DRAFT_ID",
-      `Invalid Draft id "${id}". Must be 2-63 lowercase alphanumeric characters or hyphens, starting with [a-z0-9].`,
-      { id },
-    );
-  }
-}
-
-export class DraftAlreadyExistsError extends MurasakiError {
-  constructor(projectId: string, draftId: string) {
-    super("DRAFT_EXISTS", `Draft "${draftId}" already exists in Project "${projectId}".`, {
-      projectId,
-      draftId,
+export class NothingToCommitError extends MurasakiError {
+  constructor(assetId: string) {
+    super("NOTHING_TO_COMMIT", `Workspace "${assetId}" has no uncommitted changes to commit.`, {
+      assetId,
     });
   }
 }
 
-export class DraftNotFoundError extends MurasakiError {
-  constructor(projectId: string, draftId: string) {
-    super("DRAFT_NOT_FOUND", `Draft "${draftId}" was not found in Project "${projectId}".`, {
-      projectId,
-      draftId,
-    });
-  }
-}
-
-export class DraftMergeConflictError extends MurasakiError {
-  constructor(projectId: string, draftId: string, details?: unknown) {
+export class TurnBusyError extends MurasakiError {
+  constructor(assetId: string) {
     super(
-      "DRAFT_MERGE_CONFLICT",
-      `Merging Draft "${draftId}" into "${projectId}" failed due to conflict or error; main line restored cleanly.`,
-      details,
-    );
-  }
-}
-
-export class DraftClosedError extends MurasakiError {
-  constructor(assetId: string, draftId: string, status: string) {
-    super(
-      "DRAFT_CLOSED",
-      `Draft "${draftId}" in "${assetId}" is already ${status} and cannot be edited or finalized again. Open a new Draft instead.`,
-      { assetId, draftId, status },
+      "TURN_BUSY",
+      `Cannot restore timeline snapshot for "${assetId}" while an Agent turn is running.`,
+      { assetId },
     );
   }
 }

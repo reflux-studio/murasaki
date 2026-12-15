@@ -23,7 +23,6 @@ import {
   RotateCcwIcon,
   RotateCwIcon,
   SendIcon,
-  ShieldCheckIcon,
   SmartphoneIcon,
   SquareIcon,
   TabletIcon,
@@ -65,7 +64,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   Select,
@@ -177,14 +175,12 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     rightDrawer,
     servers,
     presentationFlows,
-    auditBusy,
     selectedElements,
     comments,
     checkedCommentIds,
     activeCommentId,
-    variations,
-    auditReport,
-    busy,
+    acpSessions,
+    acpConnecting,
     setCanvasTool,
     setActiveCanvasPageId,
     setSelectedFrameId,
@@ -197,7 +193,6 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     resolveSelectedElement,
     clearSelectedElements,
     ensureServerRunning,
-    runBaselineAudit,
     setActiveCommentId,
     toggleCommentChecked,
     addComment,
@@ -205,9 +200,6 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     editComment,
     toggleCommentStatus,
     deleteComment,
-    activateVariation,
-    keepVariation,
-    discardVariation,
     sendAcpPrompt,
   } = useWorkbenchStore(
     useShallow((s) => ({
@@ -222,14 +214,12 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
       rightDrawer: s.rightDrawer,
       servers: s.servers,
       presentationFlows: s.presentationFlows,
-      auditBusy: s.auditBusy,
       selectedElements: s.selectedElements,
       comments: s.comments,
       checkedCommentIds: s.checkedCommentIds,
       activeCommentId: s.activeCommentId,
-      variations: s.variations,
-      auditReport: s.auditReport,
-      busy: s.busy,
+      acpSessions: s.acpSessions,
+      acpConnecting: s.acpConnecting,
       setCanvasTool: s.setCanvasTool,
       setActiveCanvasPageId: s.setActiveCanvasPageId,
       setSelectedFrameId: s.setSelectedFrameId,
@@ -242,7 +232,6 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
       resolveSelectedElement: s.resolveSelectedElement,
       clearSelectedElements: s.clearSelectedElements,
       ensureServerRunning: s.ensureServerRunning,
-      runBaselineAudit: s.runBaselineAudit,
       setActiveCommentId: s.setActiveCommentId,
       toggleCommentChecked: s.toggleCommentChecked,
       addComment: s.addComment,
@@ -250,9 +239,6 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
       editComment: s.editComment,
       toggleCommentStatus: s.toggleCommentStatus,
       deleteComment: s.deleteComment,
-      activateVariation: s.activateVariation,
-      keepVariation: s.keepVariation,
-      discardVariation: s.discardVariation,
       sendAcpPrompt: s.sendAcpPrompt,
     })),
   );
@@ -285,7 +271,9 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
   } | null>(null);
   const flowAbortRef = useRef(false);
 
-  const [auditPopoverOpen, setAuditPopoverOpen] = useState(false);
+  // Ryugi-style in-canvas multi-option selection per choice group
+  const [selectedChoices, setSelectedChoices] = useState<Record<string, string | null>>({});
+  const [submittedChoiceSig, setSubmittedChoiceSig] = useState<string | null>(null);
 
   // Comment composer, inline canvas popover & multi-turn reply state
   const [commentText, setCommentText] = useState("");
@@ -488,10 +476,6 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     },
     [clearScheduledReloads],
   );
-
-  const reloadAllFramesStaggered = useCallback(() => {
-    reloadFrameIdsStaggered(Array.from(frameHandlesRef.current.keys()));
-  }, [reloadFrameIdsStaggered]);
 
   // Single host-level EventSource shared across all canvas frames to avoid Chromium's 6-connection-per-origin SSE starvation
   useEffect(() => {
@@ -1343,7 +1327,76 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
   const activeComments = comments.filter((c) => c.status !== "closed");
   const closedComments = comments.filter((c) => c.status === "closed");
   const visibleDrawerComments = showClosedComments ? comments : activeComments;
-  const activeVariationSet = variations[0];
+  const choiceGroups = useMemo(() => pageGroups.filter(([, g]) => Boolean(g.choose)), [pageGroups]);
+  const choiceGroupByFrameId = useMemo(() => {
+    const map = new Map<string, { groupId: string; title: string; recommend?: string }>();
+    for (const [groupId, group] of choiceGroups) {
+      for (const fid of group.frames) {
+        map.set(fid, { groupId, title: group.title, recommend: group.recommend });
+      }
+    }
+    return map;
+  }, [choiceGroups]);
+  const chosenGroupCount = useMemo(
+    () =>
+      choiceGroups.filter(([gid, g]) => {
+        const picked = selectedChoices[gid];
+        return Boolean(picked && g.frames.includes(picked));
+      }).length,
+    [choiceGroups, selectedChoices],
+  );
+  const isTurnBusy =
+    acpConnecting || Boolean(selectedProjectId && acpSessions[selectedProjectId]?.isRunning);
+  const choiceGroupsSig = useMemo(
+    () => choiceGroups.map(([gid, g]) => `${gid}:${g.frames.join(",")}`).join("|"),
+    [choiceGroups],
+  );
+  const isChoiceLocked =
+    isTurnBusy || (Boolean(submittedChoiceSig) && submittedChoiceSig === choiceGroupsSig);
+  const handleSubmitCanvasChoices = useCallback(() => {
+    if (choiceGroups.length === 0 || isChoiceLocked) return;
+    const cardItems: Array<{
+      groupTitle: string;
+      frameTitle: string;
+      frameId: string;
+      recommended?: boolean;
+    }> = [];
+    const lines: string[] = [];
+    for (const [gid, g] of choiceGroups) {
+      const pickedId = selectedChoices[gid] ?? g.recommend ?? null;
+      if (!pickedId) continue;
+      const frame = canvasDoc?.frames[pickedId];
+      const frameTitle = frame ? frame.title : pickedId;
+      const isRec = g.recommend === pickedId;
+      cardItems.push({
+        groupTitle: g.title,
+        frameTitle,
+        frameId: pickedId,
+        ...(isRec ? { recommended: true } : {}),
+      });
+      lines.push(`- ${g.title}：选择「${frameTitle} (${pickedId})」${isRec ? " [推荐]" : ""}`);
+    }
+    if (cardItems.length === 0) return;
+    const payload = [
+      `<!-- murasaki:choice-card ${JSON.stringify({ items: cardItems })} -->`,
+      "我在画布上确认了以下设计方案选择：",
+      ...lines,
+      "",
+      "请保留选中的方案作为主线继续推进，并清理或归档其余候选画板。",
+    ].join("\n");
+    setSubmittedChoiceSig(choiceGroupsSig);
+    setSidebarOpen(true);
+    void sendAcpPrompt(payload);
+  }, [
+    canvasDoc,
+    choiceGroups,
+    choiceGroupsSig,
+    isChoiceLocked,
+    selectedChoices,
+    sendAcpPrompt,
+    setSidebarOpen,
+  ]);
+
   const presentFrame = presentTargetId ? canvasDoc?.frames[presentTargetId] : undefined;
   const presentRenderTarget: RenderTarget | null = presentFrame
     ? {
@@ -1506,203 +1559,11 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
           })}
         </div>
 
-        {/* Top-Right Floating Audit, Zoom, Inspector & Present Pill (Zero build-tooling chrome) */}
+        {/* Top-Right Floating Zoom, Refresh, Comments & Present Pill */}
         <div
           data-canvas-chrome
           className="studio-pill absolute top-3 right-3 z-20 flex h-10 items-center gap-1 rounded-xl px-1.5"
         >
-          {/* Baseline Audit Shield + Structured Report Popover */}
-          <Popover
-            open={auditPopoverOpen}
-            onOpenChange={(open) => {
-              setAuditPopoverOpen(open);
-              if (open && !auditReport && !auditBusy) {
-                void runBaselineAudit();
-              }
-            }}
-          >
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                title={t("canvas.auditTooltip")}
-                className={cn(
-                  "flex h-7 items-center gap-1 rounded-lg px-2 text-xs transition-colors hover:bg-accent",
-                  auditReport
-                    ? auditReport.passed
-                      ? "text-live"
-                      : "text-destructive"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {auditBusy ? (
-                  <Loader2Icon className="size-3.5 animate-spin" />
-                ) : (
-                  <ShieldCheckIcon className="size-3.5" />
-                )}
-                {auditReport && (
-                  <span className="tabular-nums font-medium">
-                    {auditReport.passed ? t("canvas.auditPass") : auditReport.blockingIssues.length}
-                  </span>
-                )}
-              </button>
-            </PopoverTrigger>
-            <PopoverContent align="end" className="w-96 p-0">
-              <div className="flex items-center justify-between gap-2 border-b px-3.5 py-2.5">
-                <div className="flex items-center gap-2">
-                  <ShieldCheckIcon
-                    className={cn(
-                      "size-4",
-                      auditReport
-                        ? auditReport.passed
-                          ? "text-live"
-                          : "text-destructive"
-                        : "text-muted-foreground",
-                    )}
-                  />
-                  <span className="text-xs font-semibold">{t("canvas.auditReportTitle")}</span>
-                  {auditReport && (
-                    <Badge
-                      variant={auditReport.passed ? "secondary" : "destructive"}
-                      className="text-[10.5px]"
-                    >
-                      {auditReport.passed
-                        ? t("canvas.auditPass")
-                        : t("canvas.auditBlockingHeading", {
-                            count: auditReport.blockingIssues.length,
-                          })}
-                    </Badge>
-                  )}
-                </div>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  disabled={auditBusy}
-                  onClick={() => void runBaselineAudit()}
-                >
-                  {auditBusy ? (
-                    <Loader2Icon className="size-3 animate-spin" />
-                  ) : (
-                    <RefreshCwIcon className="size-3" />
-                  )}
-                  <span className="ml-1">{t("canvas.auditRunAgain")}</span>
-                </Button>
-              </div>
-
-              <div className="max-h-80 overflow-y-auto p-3 text-xs">
-                {!auditReport ? (
-                  <div className="py-4 text-center text-muted-foreground">
-                    {auditBusy ? t("common.loading") : t("canvas.auditNotRun")}
-                  </div>
-                ) : auditReport.passed &&
-                  auditReport.advisories.length === 0 &&
-                  auditReport.exemptedIssues.length === 0 ? (
-                  <div className="flex items-center gap-2 rounded-lg border border-live/25 bg-live/8 px-3 py-2.5 text-foreground">
-                    <CheckIcon className="size-3.5 shrink-0 text-live" />
-                    <span>{t("canvas.auditAllClear")}</span>
-                  </div>
-                ) : (
-                  <div className="flex flex-col gap-3">
-                    {auditReport.blockingIssues.length > 0 && (
-                      <div className="flex flex-col gap-1.5">
-                        <div className="font-medium text-destructive">
-                          {t("canvas.auditBlockingHeading", {
-                            count: auditReport.blockingIssues.length,
-                          })}
-                        </div>
-                        {auditReport.blockingIssues.map((issue) => (
-                          <div
-                            key={issue.id}
-                            className="flex flex-col gap-0.5 rounded-lg border border-destructive/25 bg-destructive/5 p-2.5"
-                          >
-                            <div className="flex items-center justify-between gap-2 font-mono text-[10.5px]">
-                              <span className="truncate font-semibold text-foreground">
-                                {issue.file}:{issue.line}
-                              </span>
-                              <span className="shrink-0 text-destructive">{issue.targetRule}</span>
-                            </div>
-                            <div className="text-[11px] leading-relaxed text-muted-foreground">
-                              {issue.message}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {auditReport.advisories.length > 0 && (
-                      <div className="flex flex-col gap-1.5">
-                        <div className="font-medium text-amber-600 dark:text-amber-400">
-                          {t("canvas.auditAdvisoriesHeading", {
-                            count: auditReport.advisories.length,
-                          })}
-                        </div>
-                        {auditReport.advisories.map((issue) => (
-                          <div
-                            key={issue.id}
-                            className="flex flex-col gap-0.5 rounded-lg border border-amber-500/25 bg-amber-500/5 p-2.5"
-                          >
-                            <div className="flex items-center justify-between gap-2 font-mono text-[10.5px]">
-                              <span className="truncate font-semibold text-foreground">
-                                {issue.file}:{issue.line}
-                              </span>
-                              <span className="shrink-0 text-amber-700 dark:text-amber-300">
-                                {issue.targetRule}
-                              </span>
-                            </div>
-                            <div className="text-[11px] leading-relaxed text-muted-foreground">
-                              {issue.message}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {auditReport.exemptedIssues.length > 0 && (
-                      <div className="flex flex-col gap-1.5">
-                        <div className="font-medium text-muted-foreground">
-                          {t("canvas.auditExemptedHeading", {
-                            count: auditReport.exemptedIssues.length,
-                          })}
-                        </div>
-                        {auditReport.exemptedIssues.map((issue) => (
-                          <div
-                            key={issue.id}
-                            className="flex items-center justify-between gap-2 rounded-lg border bg-muted/40 px-2.5 py-2 font-mono text-[10.5px] text-muted-foreground"
-                          >
-                            <span className="truncate">
-                              {issue.file}:{issue.line}
-                            </span>
-                            <span className="shrink-0">{issue.targetRule}</span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {auditReport && auditReport.blockingIssues.length > 0 && (
-                <div className="border-t p-2.5">
-                  <Button
-                    size="xs"
-                    className="w-full"
-                    onClick={() => {
-                      const summary = auditReport.blockingIssues
-                        .map((i) => `- ${i.file}:${i.line} [${i.targetRule}] ${i.message}`)
-                        .join("\n");
-                      setAuditPopoverOpen(false);
-                      setSidebarOpen(true);
-                      void sendAcpPrompt(t("canvas.auditFixPrompt", { summary }));
-                    }}
-                  >
-                    <SendIcon data-icon="inline-start" /> {t("canvas.auditFixWithAgent")}
-                  </Button>
-                </div>
-              )}
-            </PopoverContent>
-          </Popover>
-
-          <span className="h-4 w-px bg-border" />
-
           {/* Zoom Dropdown */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -1736,17 +1597,6 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-
-          <button
-            type="button"
-            data-canvas-refresh-all
-            disabled={!activeServer || pageFrames.length === 0}
-            onClick={reloadAllFramesStaggered}
-            title={t("canvas.refreshAllTooltip")}
-            className="flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
-          >
-            <RefreshCwIcon className="size-3.5" />
-          </button>
 
           <span className="h-4 w-px bg-border" />
 
@@ -1909,6 +1759,11 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
             const rect = effectiveFrameRect(frameId, frame);
             const visible = isFrameVisible(rect);
             const isSelected = selectedFrameId === frameId;
+            const choiceMeta = choiceGroupByFrameId.get(frameId);
+            const isChosenOption = Boolean(
+              choiceMeta && selectedChoices[choiceMeta.groupId] === frameId,
+            );
+            const isRecommendedOption = Boolean(choiceMeta && choiceMeta.recommend === frameId);
             const frameSelectedSelectors = selectedElements
               .filter((el) => el.frameId === frameId)
               .map((el) => el.selector);
@@ -1929,7 +1784,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                   if (!isHandActive) setSelectedFrameId(frameId);
                 }}
               >
-                {/* Frame Floating Label & Read-Only Controls */}
+                {/* Frame Floating Label & Choice Radio / Controls */}
                 <div
                   data-frame-interactive
                   className="absolute right-0 -top-11 left-0 flex h-9 items-center justify-between gap-2"
@@ -1940,14 +1795,49 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                       isHandActive ? "pointer-events-none" : "cursor-default",
                     )}
                   >
+                    {choiceMeta && (
+                      <button
+                        type="button"
+                        data-choice-radio={frameId}
+                        disabled={isChoiceLocked}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={() => {
+                          if (isChoiceLocked) return;
+                          setSelectedChoices((prev) => ({
+                            ...prev,
+                            [choiceMeta.groupId]:
+                              prev[choiceMeta.groupId] === frameId ? null : frameId,
+                          }));
+                        }}
+                        aria-label={`选择方案 ${frame.title}`}
+                        aria-pressed={isChosenOption}
+                        className={cn(
+                          "pointer-events-auto flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full border-2 transition-colors disabled:pointer-events-none disabled:opacity-45",
+                          isChosenOption
+                            ? "border-[#c65d3b] bg-[#c65d3b] text-white"
+                            : "border-[#c65d3b]/70 bg-card hover:border-[#c65d3b]",
+                        )}
+                      >
+                        {isChosenOption && <CheckIcon className="size-3.5 stroke-[2.5]" />}
+                      </button>
+                    )}
                     <span
                       className={cn(
                         "truncate text-[16px] font-medium",
-                        isSelected ? "text-foreground" : "text-muted-foreground",
+                        isChosenOption
+                          ? "text-[#c65d3b]"
+                          : isSelected
+                            ? "text-foreground"
+                            : "text-muted-foreground",
                       )}
                     >
                       {frame.title}
                     </span>
+                    {isRecommendedOption && (
+                      <span className="rounded-full bg-[#c65d3b]/15 px-2.5 py-0.5 text-[12px] font-semibold text-[#c65d3b]">
+                        Recommended
+                      </span>
+                    )}
                     {frame.stateTag && (
                       <span className="rounded bg-muted px-2 py-0.5 font-mono text-[13px] text-muted-foreground">
                         {frame.stateTag}
@@ -1997,11 +1887,13 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                 <div
                   className={cn(
                     "relative h-full w-full overflow-hidden rounded-[6px] bg-card shadow-sm transition-shadow",
-                    frameSelectedSelectors.length > 0
-                      ? "ring-2 ring-selection/60 shadow-md"
-                      : isSelected
-                        ? "ring-1 ring-foreground/25 shadow-md"
-                        : "ring-1 ring-border",
+                    isChosenOption
+                      ? "ring-[3px] ring-[#c65d3b] shadow-lg"
+                      : frameSelectedSelectors.length > 0
+                        ? "ring-2 ring-selection/60 shadow-md"
+                        : isSelected
+                          ? "ring-1 ring-foreground/25 shadow-md"
+                          : "ring-1 ring-border",
                   )}
                 >
                   {activeServer && visible ? (
@@ -2345,52 +2237,44 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
           </div>
         )}
 
-        {/* Bottom-Center Variation Switcher Dock (only shown during A/B variant comparison) */}
-        {activeServer && activeVariationSet && (
+        {/* Bottom-Center Ryugi-Style In-Canvas Choice Submit Bar */}
+        {choiceGroups.length > 0 && !presentTargetId && !isChoiceLocked && (
           <div
             data-canvas-chrome
+            data-choice-submit-bar
             className="pointer-events-none absolute inset-x-0 bottom-5 z-20 flex justify-center px-4"
           >
-            <div className="pointer-events-auto flex h-11 max-w-full items-center gap-2.5 rounded-xl bg-dock px-3.5 text-[13px] text-dock-foreground shadow-xl">
-              <span className="max-w-44 truncate font-medium">
-                {activeVariationSet.anchorLabel}
+            <div className="pointer-events-auto flex h-11 max-w-full items-center gap-3 rounded-xl bg-[#18181b] px-4 text-[13px] text-white shadow-xl">
+              <span className="font-medium">
+                方案比选 · 已选 {chosenGroupCount} / {choiceGroups.length}
               </span>
+              {choiceGroups.some(([, g]) => Boolean(g.recommend)) &&
+                chosenGroupCount < choiceGroups.length && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next: Record<string, string | null> = { ...selectedChoices };
+                      for (const [gid, g] of choiceGroups) {
+                        if (!next[gid] && g.recommend) next[gid] = g.recommend;
+                      }
+                      setSelectedChoices(next);
+                    }}
+                    className="h-7 rounded-md bg-white/10 px-2.5 text-xs text-white/90 transition-colors hover:bg-white/20"
+                  >
+                    采用推荐
+                  </button>
+                )}
               <span className="h-4 w-px bg-white/15" />
-              <div className="flex items-center gap-1">
-                {activeVariationSet.variants.map((opt) => {
-                  const active = activeVariationSet.activeVariantId === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => void activateVariation(activeVariationSet.id, opt.id)}
-                      className={cn(
-                        "h-7 rounded-md px-2.5 text-xs transition-colors",
-                        active
-                          ? "bg-white/20 font-medium text-white"
-                          : "text-white/70 hover:bg-white/10 hover:text-white",
-                      )}
-                    >
-                      {opt.name}
-                    </button>
-                  );
-                })}
-              </div>
-              <span className="h-4 w-px bg-white/15" />
-              <Button
-                size="xs"
-                disabled={busy}
-                onClick={() => void keepVariation(activeVariationSet.id)}
-              >
-                <CheckIcon data-icon="inline-start" /> {t("canvas.keep")}
-              </Button>
               <button
                 type="button"
-                disabled={busy}
-                onClick={() => void discardVariation(activeVariationSet.id)}
-                className="h-7 rounded-md px-2 text-xs text-white/70 transition-colors hover:bg-white/10 hover:text-white"
+                disabled={
+                  chosenGroupCount === 0 && !choiceGroups.some(([, g]) => Boolean(g.recommend))
+                }
+                onClick={handleSubmitCanvasChoices}
+                className="inline-flex h-7 items-center gap-1.5 rounded-md bg-[#c65d3b] px-3 text-xs font-medium text-white transition-colors hover:bg-[#b55232] disabled:pointer-events-none disabled:opacity-45"
               >
-                {t("canvas.discard")}
+                <SendIcon className="size-3" />
+                <span>确认选择并发送给 AI</span>
               </button>
             </div>
           </div>

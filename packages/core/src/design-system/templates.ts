@@ -5,8 +5,11 @@ import type {
   DesignSystemManifest,
   DtcgTokenGroup,
   Exemplar,
+  ExperimentNote,
   Foundation,
+  GlossaryTerm,
   Pattern,
+  PerceptualPatterns,
   ProductComponent,
 } from "../schemas/design-system.js";
 
@@ -32,20 +35,68 @@ export function createStarterManifest(input: InitStarterInput): DesignSystemMani
 export function createStarterFoundation(): Foundation {
   return {
     principles: [
-      "Clarity over decoration: surface hierarchy through spacing and typography before adding borders or shadows.",
-      "Predictable B-end semantics: identical visual affordances must preserve consistent interaction contracts across all pages.",
+      {
+        id: "clarity-first",
+        title: "清晰优先于装饰",
+        statement: "优先通过字阶、留白与对齐建立视觉层次，避免多余的边框、阴影与装饰渐变。",
+        priority: 1,
+        example: "卡片与数据区优先用留白和微弱底色区分，而非层层嵌套描边。",
+      },
+      {
+        id: "predictable-semantics",
+        title: "一致的交互语义",
+        statement: "相同视觉形态在不同页面必须传达一致的交互预期：按钮触发动作，链接负责导航。",
+        priority: 2,
+      },
     ],
     productGoals: [
-      "Maintain cross-page visual and structural continuity from page 1 to page 30+.",
-      "Keep design contracts and pure-UI component semantics aligned with production engineering.",
+      "在持续迭代中保持清晰的视觉秩序与跨页连贯性。",
+      "让设计语言、纯 UI 组件与工程实现保持单一事实来源。",
     ],
-    toneOfVoice: "Concise, factual, action-oriented UI copy without filler.",
+    toneOfVoice: "克制、直接、面向行动，不堆砌空泛形容词。",
+    surfaceMode: "operate",
+    strictness: "balanced",
+    dials: {
+      variance: 3,
+      motion: 2,
+      density: 3,
+    },
     layoutFramework: {
       shell: "sidebar-top-header",
       gridColumns: 12,
       density: "comfortable",
       headerPattern: "page-title-breadcrumb-primary-actions",
     },
+  };
+}
+
+export function createStarterPerceptualPatterns(): PerceptualPatterns {
+  return {
+    signaturePatterns: [
+      "以克制的中性纸面底色为主，仅在核心主操作使用高辨识度强调色",
+      "清晰的排版字阶对比与 4/8pt 间距韵律",
+    ],
+    antiPatterns: [
+      "禁止使用无意义的蓝紫渐变、发光阴影和卡片套卡片",
+      "禁止使用 Lorem ipsum 或 John Doe / Sarah Chen 等假占位文案",
+    ],
+    colorRatio: [
+      { role: "中性底面与留白", proportion: "80%", guidance: "画布背景与卡片表面保持呼吸感" },
+      { role: "文字与结构线", proportion: "15%", guidance: "高对比主文与柔和次级说明" },
+      { role: "品牌强调色", proportion: "5%", guidance: "严格保留给主行动召唤与选中态" },
+    ],
+    densityTiers: {
+      spacious: "用于页面首屏与关键聚焦区块，高字阶对比配宽裕留白",
+      regular: "用于常规内容区与表单，标准间距与清晰分组",
+      compact: "用于表格、侧栏与辅助元信息，紧凑行高与弱化边框",
+    },
+    interactionStates: [
+      { state: "Hover", rule: "轻微降低不透明度或提亮表层，不做夸张位移动画" },
+      { state: "Focus", rule: "清晰的 2px 强调色焦点环，保证键盘可达性" },
+      { state: "Selected", rule: "使用强调色描边或浅色底面明确标识当前选中项" },
+    ],
+    motionFeel: "干脆克制（150–220ms ease-out），服务于空间反馈，不做夸张弹跳。",
+    signatureMoments: [],
   };
 }
 
@@ -248,16 +299,20 @@ export async function writeStarterDesignSystem(
 ): Promise<void> {
   const manifest = createStarterManifest(input);
   const foundation = createStarterFoundation();
+  const perceptual = createStarterPerceptualPatterns();
   const principlesMd = createStarterPrinciplesMarkdown(input.name);
   const tokens = createStarterTokens();
   const starterButton = createStarterButtonComponent();
   const emptyPatterns: { patterns: Pattern[] } = { patterns: [] };
   const emptyExemplars: { exemplars: Exemplar[] } = { exemplars: [] };
   const emptyDdrs: { ddrs: Ddr[] } = { ddrs: [] };
+  const emptyGlossary: { terms: GlossaryTerm[] } = { terms: [] };
+  const emptyExperiments: { experiments: ExperimentNote[] } = { experiments: [] };
 
   await Promise.all([
     writeJsonAtomic(path.join(sandboxDir, "murasaki.ds.json"), manifest),
     writeJsonAtomic(path.join(sandboxDir, "foundation", "foundation.json"), foundation),
+    writeJsonAtomic(path.join(sandboxDir, "foundation", "perceptual.json"), perceptual),
     writeFileAtomic(path.join(sandboxDir, "foundation", "principles.md"), principlesMd),
     writeJsonAtomic(path.join(sandboxDir, "tokens", "tokens.dtcg.json"), tokens),
     writeJsonAtomic(path.join(sandboxDir, "components", "button.component.json"), starterButton),
@@ -265,5 +320,7 @@ export async function writeStarterDesignSystem(
     writeJsonAtomic(path.join(sandboxDir, "patterns", "index.json"), emptyPatterns),
     writeJsonAtomic(path.join(sandboxDir, "exemplars", "index.json"), emptyExemplars),
     writeJsonAtomic(path.join(sandboxDir, "ddr", "index.json"), emptyDdrs),
+    writeJsonAtomic(path.join(sandboxDir, "shared-language", "glossary.json"), emptyGlossary),
+    writeJsonAtomic(path.join(sandboxDir, "shared-language", "experiments.json"), emptyExperiments),
   ]);
 }

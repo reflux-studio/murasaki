@@ -1,23 +1,22 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
-  AuditService,
+  type AssetKind,
   CommentService,
   DesignCommentStatusSchema,
   DesignSystemService,
-  type DraftAssetKind,
-  DraftAssetKindSchema,
-  DraftService,
-  GovernanceProposalKindSchema,
-  GovernanceProposalScopeSchema,
-  GovernanceService,
   LivePreviewDiagnostics,
   MurasakiError,
+  PageCheckService,
   PreviewRuntimeManager,
   ProjectService,
   resolveMurasakiHome,
+  TimelineService,
 } from "@murasaki/core";
 import { z } from "zod";
+
+const AssetKindSchema = z.enum(["project", "design-system"]);
+const MilestoneTypeSchema = z.enum(["milestone", "page", "system", "polish", "refactor"]);
 
 export interface McpCommentsChangedEvent {
   projectId: string;
@@ -26,10 +25,9 @@ export interface McpCommentsChangedEvent {
 }
 
 export interface McpInlineApprovalRequest {
-  kind: "open_draft" | "finalize_draft" | "discard_draft";
-  assetKind: DraftAssetKind;
+  kind: "commit";
+  assetKind: AssetKind;
   assetId: string;
-  draftId?: string;
   title: string;
   summary: string;
   highImpact: boolean;
@@ -37,13 +35,13 @@ export interface McpInlineApprovalRequest {
   signal?: AbortSignal;
 }
 
-export interface McpDraftLifecycleEvent {
-  action: "opened" | "finalized" | "discarded";
-  assetKind: DraftAssetKind;
+export interface McpTimelineChangedEvent {
+  action: "committed" | "restored";
+  assetKind: AssetKind;
   assetId: string;
-  draftId: string;
+  sha: string;
   title?: string;
-  versionTag?: string;
+  releasedVersion?: string;
 }
 
 export interface McpAskUserQuestionOption {
@@ -60,9 +58,8 @@ export interface McpAskUserQuestionItem {
 }
 
 export interface McpAskUserQuestionInput {
-  assetKind: DraftAssetKind;
+  assetKind: AssetKind;
   assetId: string;
-  draftId?: string;
   title?: string;
   questions: McpAskUserQuestionItem[];
   sessionKey?: string;
@@ -83,7 +80,8 @@ export interface McpAskUserQuestionResult {
 
 export interface CreateMurasakiMcpServerOptions {
   homeDir?: string;
-  draftService?: DraftService;
+  timelineService?: TimelineService;
+  pageCheckService?: PageCheckService;
   previewManager?: PreviewRuntimeManager;
   commentService?: CommentService;
   diagnostics?: LivePreviewDiagnostics;
@@ -92,21 +90,7 @@ export interface CreateMurasakiMcpServerOptions {
     input: McpInlineApprovalRequest,
   ) => Promise<{ approved: boolean; reason?: string }>;
   requestUserQuestions?: (input: McpAskUserQuestionInput) => Promise<McpAskUserQuestionResult>;
-  onDraftLifecycleChanged?: (event: McpDraftLifecycleEvent) => void;
-  /** Shared server-side ledger of draft keys whose approved finalize returned a merge conflict. */
-  approvedConflictContinuations?: Map<string, number>;
-}
-
-const CONFLICT_GRANT_TTL_MS = 15 * 60 * 1000;
-
-function hasValidConflictGrant(grants: Map<string, number>, key: string): boolean {
-  const ts = grants.get(key);
-  if (ts === undefined) return false;
-  if (Date.now() - ts > CONFLICT_GRANT_TTL_MS) {
-    grants.delete(key);
-    return false;
-  }
-  return true;
+  onTimelineChanged?: (event: McpTimelineChangedEvent) => void;
 }
 
 function okResult(data: unknown) {
@@ -141,47 +125,41 @@ function errorResult(error: unknown) {
 }
 
 /**
- * Build an MCP server backed by Murasaki Core, exposing read-only asset inspection,
- * live preview diagnostics, design comment collaboration, baseline audit, and governance proposals.
- *
- * File reading/writing in the draft worktree is deliberately NOT exposed here — agents use
- * their native file tools directly inside the authorized draft worktree.
+ * Build an MCP server backed by Murasaki Core:
+ * - Asset inspection & linear timeline (`murasaki_inspect`, `murasaki_timeline`)
+ * - Live preview & deterministic page sensor (`preview_*`, `murasaki_check_page`)
+ * - Design comments (`comment_*`) & interactive questions (`murasaki_ask_user`)
+ * - Single structured milestone commit tool (`murasaki_commit`, always inline-approved)
  */
 export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions = {}): McpServer {
-  const conflictGrants = options.approvedConflictContinuations ?? new Map<string, number>();
   const homeDir = resolveMurasakiHome(options.homeDir);
   const dsService = new DesignSystemService({ homeDir });
   const projectService = new ProjectService({
     homeDir,
     designSystemService: dsService,
   });
-  const draftService =
-    options.draftService ??
-    new DraftService({
+  const timelineService =
+    options.timelineService ??
+    new TimelineService({
       homeDir,
       projectService,
       designSystemService: dsService,
     });
-  const auditService = new AuditService({
-    homeDir,
-    projectService,
-    draftService,
-  });
-  const governanceService = new GovernanceService({
-    homeDir,
-    designSystemService: dsService,
-    projectService,
-    draftService,
-  });
   const previewManager =
     options.previewManager ??
     new PreviewRuntimeManager({
       homeDir,
       designSystemService: dsService,
       projectService,
-      draftService,
     });
-  const commentService = options.commentService ?? new CommentService({ homeDir });
+  const pageCheckService =
+    options.pageCheckService ??
+    new PageCheckService({
+      homeDir,
+      projectService,
+      previewManager,
+    });
+  const commentService = options.commentService ?? new CommentService({ homeDir, projectService });
   const ownsDiagnostics = !options.diagnostics;
   const diagnostics =
     options.diagnostics ??
@@ -192,7 +170,7 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
 
   const server = new McpServer({
     name: "murasaki-mcp",
-    version: "0.1.0",
+    version: "0.2.0",
   });
 
   if (ownsDiagnostics) {
@@ -201,12 +179,12 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
     };
   }
 
-  // 1. Read-only governance & asset inspection (worktree source files use Agent native Read)
+  // 1. Read-only asset inspection
   server.registerTool(
     "murasaki_inspect",
     {
       description:
-        "Read-only inspection of DesignSystem assets (Foundation, Tokens, Components, Patterns, Exemplars, DDR), Projects, Drafts, Exception Ledger, and Governance Proposals. For source files in your working tree, use your native Read/Glob tools directly.",
+        "Read-only inspection of DesignSystems (Purpose & Principles, Perceptual Patterns, Tokens, Functional Components, Patterns, Exemplars, Shared Language) and Projects. For workspace source files, use native Read/Glob tools directly.",
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -214,19 +192,10 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
         openWorldHint: false,
       },
       inputSchema: {
-        kind: z.enum([
-          "design-systems",
-          "design-system",
-          "projects",
-          "project",
-          "drafts",
-          "exceptions",
-          "proposals",
-        ]),
+        kind: z.enum(["design-systems", "design-system", "projects", "project"]),
         designSystemId: z.string().optional(),
         version: z.string().optional(),
         projectId: z.string().optional(),
-        draftId: z.string().optional(),
       },
     },
     async (args) => {
@@ -238,16 +207,6 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
             if (!args.designSystemId) {
               throw new MurasakiError("INVALID_INPUT", "designSystemId is required.");
             }
-            if (args.draftId) {
-              const target = await draftService.resolveAssetTargetDir(
-                "design-system",
-                args.designSystemId,
-                args.draftId,
-              );
-              return okResult(
-                await dsService.inspect(args.designSystemId, { dirOverride: target.dir }),
-              );
-            }
             return okResult(
               await dsService.inspect(args.designSystemId, { version: args.version }),
             );
@@ -258,35 +217,7 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
             if (!args.projectId) {
               throw new MurasakiError("INVALID_INPUT", "projectId is required.");
             }
-            const target = await draftService.resolveTargetDir(args.projectId, args.draftId);
-            return okResult(await projectService.inspect(args.projectId, target.dir));
-          }
-          case "drafts": {
-            if (args.designSystemId) {
-              return okResult(await draftService.listDrafts("design-system", args.designSystemId));
-            }
-            if (!args.projectId) {
-              throw new MurasakiError("INVALID_INPUT", "projectId or designSystemId is required.");
-            }
-            return okResult(await draftService.list(args.projectId));
-          }
-          case "exceptions": {
-            if (!args.projectId) {
-              throw new MurasakiError("INVALID_INPUT", "projectId is required.");
-            }
-            return okResult(
-              await governanceService.listExceptions(args.projectId, { draftId: args.draftId }),
-            );
-          }
-          case "proposals": {
-            if (!args.projectId) {
-              throw new MurasakiError("INVALID_INPUT", "projectId is required.");
-            }
-            return okResult({
-              proposals: await governanceService.listProposals(args.projectId, {
-                draftId: args.draftId,
-              }),
-            });
+            return okResult(await projectService.inspect(args.projectId));
           }
         }
       } catch (error) {
@@ -295,12 +226,44 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
     },
   );
 
-  // 2. Live Preview Console & Runtime Error Diagnostics
+  // 2. Read-only linear timeline inspection
+  server.registerTool(
+    "murasaki_timeline",
+    {
+      description:
+        "Inspect the linear milestone timeline, uncommitted working changes, and recent auto-checkpoints for a Project or DesignSystem.",
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      inputSchema: {
+        assetKind: AssetKindSchema,
+        assetId: z.string().min(1),
+        limit: z.number().int().min(1).max(100).optional(),
+      },
+    },
+    async (args) => {
+      try {
+        const timeline = await timelineService.listTimeline({
+          assetKind: args.assetKind,
+          assetId: args.assetId,
+          limit: args.limit,
+        });
+        return okResult({ ok: true, timeline });
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+
+  // 3. Live preview console diagnostics
   server.registerTool(
     "preview_console",
     {
       description:
-        "Inspect live rendered preview runtime errors, console warnings/errors, uncaught page exceptions, and failed HTTP requests in Chromium for a project/draft route.",
+        "Inspect live rendered preview console errors, warnings, uncaught page exceptions, and failed network requests.",
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -309,27 +272,28 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
       },
       inputSchema: {
         projectId: z.string().min(1),
-        draftId: z.string().optional(),
         route: z.string().optional(),
-        waitMs: z.number().int().min(0).max(5000).optional(),
       },
     },
     async (args) => {
       try {
-        const result = await diagnostics.inspectConsole(args);
-        return okResult(result);
+        const result = await diagnostics.inspectConsole({
+          projectId: args.projectId,
+          route: args.route,
+        });
+        return okResult({ ok: result.ok, result });
       } catch (error) {
         return errorResult(error);
       }
     },
   );
 
-  // 3. Live Preview Screenshot Capture (< 3.5MB persisted in attachments)
+  // 4. Live preview screenshot capture
   server.registerTool(
     "preview_screenshot",
     {
       description:
-        "Capture a real Chromium screenshot of a project/draft route (or a +24px padded crop around a specific CSS selector) and return its local PNG/JPEG path under state/attachments.",
+        "Capture a real PNG screenshot of a live preview page or CSS element selector at a chosen viewport.",
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -338,35 +302,38 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
       },
       inputSchema: {
         projectId: z.string().min(1),
-        draftId: z.string().optional(),
         route: z.string().optional(),
         selector: z.string().optional(),
-        paddingPx: z.number().int().min(0).max(96).optional(),
+        paddingPx: z.number().int().min(0).max(120).optional(),
         fullPage: z.boolean().optional(),
-        viewport: z
-          .object({
-            width: z.number().int().min(320).max(2560),
-            height: z.number().int().min(320).max(2560),
-          })
-          .optional(),
+        width: z.number().int().min(320).max(2560).optional(),
+        height: z.number().int().min(320).max(2560).optional(),
       },
     },
     async (args) => {
       try {
-        const result = await diagnostics.captureScreenshot(args);
-        return okResult(result);
+        const result = await diagnostics.captureScreenshot({
+          projectId: args.projectId,
+          route: args.route,
+          selector: args.selector,
+          paddingPx: args.paddingPx,
+          fullPage: args.fullPage,
+          viewport:
+            args.width && args.height ? { width: args.width, height: args.height } : undefined,
+        });
+        return okResult({ ok: true, screenshot: result });
       } catch (error) {
         return errorResult(error);
       }
     },
   );
 
-  // 4. Live Preview DOM + Computed Style Inspector
+  // 5. Live preview DOM & style inspector
   server.registerTool(
     "preview_inspect",
     {
       description:
-        "Inspect the live rendered bounding box, denoised computed CSS styles, accessibility role/name, source hint, and sanitized DOM snippet (<= 2000 chars) of an element matching a CSS selector.",
+        "Inspect a DOM element in the live preview, returning bounding box, computed layout/typography/color styles, role, and DOM snippet.",
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -375,27 +342,30 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
       },
       inputSchema: {
         projectId: z.string().min(1),
-        draftId: z.string().optional(),
         route: z.string().optional(),
         selector: z.string().min(1),
       },
     },
     async (args) => {
       try {
-        const result = await diagnostics.inspectElement(args);
-        return okResult(result);
+        const inspection = await diagnostics.inspectElement({
+          projectId: args.projectId,
+          route: args.route,
+          selector: args.selector,
+        });
+        return okResult({ ok: true, inspection });
       } catch (error) {
         return errorResult(error);
       }
     },
   );
 
-  // 5. Live Preview Real UI Interaction
+  // 6. Live preview interaction verifier
   server.registerTool(
     "preview_interact",
     {
       description:
-        "Interact with the live rendered preview page in Chromium (click, fill, select, hover, wait) and capture resulting URL, title, and any runtime console/page errors.",
+        "Perform a live interaction (click, fill, select, hover, wait) in the preview browser and verify zero runtime errors.",
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -403,30 +373,36 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
       },
       inputSchema: {
         projectId: z.string().min(1),
-        draftId: z.string().optional(),
         route: z.string().optional(),
         action: z.enum(["click", "fill", "select", "hover", "wait"]),
         selector: z.string().optional(),
         value: z.string().optional(),
-        waitMs: z.number().int().min(0).max(5000).optional(),
+        waitMs: z.number().int().min(0).max(10_000).optional(),
       },
     },
     async (args) => {
       try {
-        const result = await diagnostics.interact(args);
-        return okResult(result);
+        const result = await diagnostics.interact({
+          projectId: args.projectId,
+          route: args.route,
+          action: args.action,
+          selector: args.selector,
+          value: args.value,
+          waitMs: args.waitMs,
+        });
+        return okResult({ ok: result.ok, result });
       } catch (error) {
         return errorResult(error);
       }
     },
   );
 
-  // 6. List Design Comments
+  // 7. Deterministic Page Health Sensor (replaces legacy murasaki_run_audit)
   server.registerTool(
-    "comment_list",
+    "murasaki_check_page",
     {
       description:
-        "List persisted design comment threads (element/point/region/general anchors, status, and multi-turn messages) for a project draft.",
+        "Run the deterministic page health sensor combining live multi-viewport rendering checks (console/page errors, broken images, horizontal overflow, WCAG text contrast) with static anti-slop and Design System delta scans. Reports objective facts (floor, reflex, delta) without hard blocking.",
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -435,136 +411,20 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
       },
       inputSchema: {
         projectId: z.string().min(1),
-        draftId: z.string().optional(),
-        includeClosed: z.boolean().optional(),
-        status: DesignCommentStatusSchema.optional(),
+        route: z.string().optional(),
+        frameId: z.string().optional(),
+        runTypecheck: z.boolean().optional(),
+        skipRuntime: z.boolean().optional(),
       },
     },
     async (args) => {
       try {
-        const draftId = args.draftId ?? "main";
-        const comments = await commentService.list(args.projectId, draftId, {
-          includeClosed: args.includeClosed,
-          status: args.status,
-        });
-        return okResult({ projectId: args.projectId, draftId, comments });
-      } catch (error) {
-        return errorResult(error);
-      }
-    },
-  );
-
-  // 7. Reply to Design Comment Thread (agent role enforced; sets waiting_review by default)
-  server.registerTool(
-    "comment_reply",
-    {
-      description:
-        "Append an agent reply message to a design comment thread (never modifies human messages) and transition its status to waiting_review by default.",
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        openWorldHint: false,
-      },
-      inputSchema: {
-        projectId: z.string().min(1),
-        draftId: z.string().optional(),
-        commentId: z.string().min(1),
-        body: z.string().min(1),
-        authorName: z.string().optional(),
-        nextStatus: z.enum(["open", "in_progress", "waiting_review"]).optional(),
-        attachments: z
-          .array(
-            z.object({
-              label: z.string().min(1),
-              path: z.string().optional(),
-              dataUrl: z.string().optional(),
-              mimeType: z.string().optional(),
-            }),
-          )
-          .optional(),
-      },
-    },
-    async (args) => {
-      try {
-        const draftId = args.draftId ?? "main";
-        const comment = await commentService.reply(args.projectId, draftId, args.commentId, {
-          authorRole: "agent",
-          authorName: args.authorName,
-          body: args.body,
-          nextStatus: args.nextStatus ?? "waiting_review",
-          attachments: args.attachments,
-        });
-        options.onCommentsChanged?.({
+        const report = await pageCheckService.checkPage({
           projectId: args.projectId,
-          draftId,
-          commentId: comment.id,
-        });
-        return okResult({ ok: true, comment });
-      } catch (error) {
-        return errorResult(error);
-      }
-    },
-  );
-
-  // 8. Close Design Comment Thread (strictly only on explicit user instruction)
-  server.registerTool(
-    "comment_close",
-    {
-      description:
-        "Close a comment thread ONLY when the user explicitly requests closing/archiving it (for example, 'close the previous round comments'). NEVER auto-close after fixing; use comment_reply with nextStatus='waiting_review' instead so the user can review first.",
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        openWorldHint: false,
-      },
-      inputSchema: {
-        projectId: z.string().min(1),
-        draftId: z.string().optional(),
-        commentId: z.string().min(1),
-      },
-    },
-    async (args) => {
-      try {
-        const draftId = args.draftId ?? "main";
-        const comment = await commentService.updateStatus(
-          args.projectId,
-          draftId,
-          args.commentId,
-          "closed",
-        );
-        options.onCommentsChanged?.({
-          projectId: args.projectId,
-          draftId,
-          commentId: comment.id,
-        });
-        return okResult({ ok: true, comment });
-      } catch (error) {
-        return errorResult(error);
-      }
-    },
-  );
-
-  // 9. Run Baseline Audit primitive
-  server.registerTool(
-    "murasaki_run_audit",
-    {
-      description:
-        "Run deterministic audit (syntax/typecheck, token drift, unregistered components) on a Project or Draft.",
-      annotations: {
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-      inputSchema: {
-        projectId: z.string().min(1),
-        draftId: z.string().optional(),
-      },
-    },
-    async (args) => {
-      try {
-        const report = await auditService.runAudit(args.projectId, {
-          draftId: args.draftId,
+          route: args.route,
+          frameId: args.frameId,
+          runTypecheck: args.runTypecheck,
+          skipRuntime: args.skipRuntime,
         });
         return okResult({ ok: true, report });
       } catch (error) {
@@ -573,12 +433,42 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
     },
   );
 
-  // 10. Propose Governance Change primitive (always Proposed, never auto-promotes)
+  // 8. Design Comments collaboration
   server.registerTool(
-    "murasaki_propose_governance",
+    "comment_list",
     {
       description:
-        "Submit a Proposed governance change (new DDR, Product Component, Pattern, or Exemplar) for human review. Never promotes or publishes directly.",
+        "List persisted design review comments for a Project, optionally filtered by status or route.",
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      inputSchema: {
+        projectId: z.string().min(1),
+        status: DesignCommentStatusSchema.optional(),
+        route: z.string().optional(),
+      },
+    },
+    async (args) => {
+      try {
+        const comments = await commentService.list(args.projectId, "main", {
+          status: args.status,
+          includeClosed: args.status === "closed",
+        });
+        return okResult({ ok: true, comments });
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    "comment_reply",
+    {
+      description:
+        "Append an agent reply to an existing design comment thread and optionally update its status (defaults to 'waiting_review').",
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -586,193 +476,103 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
       },
       inputSchema: {
         projectId: z.string().min(1),
-        draftId: z.string().optional(),
-        id: z.string().optional(),
-        kind: GovernanceProposalKindSchema,
-        scope: GovernanceProposalScopeSchema,
-        title: z.string().min(1),
-        supersedesId: z.string().optional(),
-        payload: z.record(z.string(), z.unknown()),
+        commentId: z.string().min(1),
+        body: z.string().min(1),
+        nextStatus: z.enum(["open", "in_progress", "waiting_review"]).optional(),
       },
     },
     async (args) => {
       try {
-        const proposal = await governanceService.propose(args.projectId, {
-          draftId: args.draftId,
-          id: args.id,
-          kind: args.kind,
-          scope: args.scope,
-          title: args.title,
-          supersedesId: args.supersedesId,
-          payload: args.payload,
+        const comment = await commentService.reply(args.projectId, "main", args.commentId, {
+          authorRole: "agent",
+          body: args.body,
+          nextStatus: args.nextStatus ?? "waiting_review",
         });
-        return okResult({ ok: true, proposal });
+        options.onCommentsChanged?.({
+          projectId: args.projectId,
+          draftId: "main",
+          commentId: comment.id,
+        });
+        return okResult({ ok: true, comment });
       } catch (error) {
         return errorResult(error);
       }
     },
   );
 
-  // 11. Pure deterministic Draft lifecycle primitives (with inline approval gate)
   server.registerTool(
-    "murasaki_open_draft",
+    "comment_close",
     {
       description:
-        "Open an isolated Draft workspace for a Project or DesignSystem. Pass a short, concise branch title (4-14 Chinese characters or 2-5 English words) strictly matching the user's conversation language (e.g. '迁移 shadcn 组件库' or 'Order drawer states'). Never use a full sentence as the title; put longer details in `description`. Returns the relative path under drafts/<id>/ where all edits must be written.",
+        "Close a design comment thread. Only call when explicitly instructed by the human user.",
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
         openWorldHint: false,
       },
       inputSchema: {
-        assetKind: DraftAssetKindSchema,
+        projectId: z.string().min(1),
+        commentId: z.string().min(1),
+        note: z.string().optional(),
+      },
+    },
+    async (args) => {
+      try {
+        const comment = await commentService.resolve(args.projectId, "main", args.commentId);
+        options.onCommentsChanged?.({
+          projectId: args.projectId,
+          draftId: "main",
+          commentId: comment.id,
+        });
+        return okResult({ ok: true, comment });
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+
+  // 9. Single structured milestone commit tool (ALWAYS requires inline human confirmation)
+  server.registerTool(
+    "murasaki_commit",
+    {
+      description:
+        "Record the current workspace changes as a structured milestone on the linear timeline. Always triggers an inline human confirmation card — only call after human UAT approval. Never run raw git commands.",
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        openWorldHint: false,
+      },
+      inputSchema: {
+        assetKind: AssetKindSchema,
         assetId: z.string().min(1),
+        type: MilestoneTypeSchema.describe(
+          "Milestone category: milestone | page | system | polish | refactor",
+        ),
         title: z
           .string()
           .min(1)
-          .describe(
-            "Short, concise branch title (4-14 Chinese chars or 2-5 English words) matching the user's conversation language — never a full sentence.",
-          ),
-        description: z.string().optional(),
-        sessionKey: z.string().optional(),
-      },
-    },
-    async (args) => {
-      try {
-        const draft = await draftService.openDraft({
-          kind: args.assetKind,
-          assetId: args.assetId,
-          title: args.title,
-          description: args.description,
-        });
-        options.onDraftLifecycleChanged?.({
-          action: "opened",
-          assetKind: args.assetKind,
-          assetId: args.assetId,
-          draftId: draft.id,
-          title: draft.title,
-        });
-        const relativePath = `drafts/${draft.id}`;
-        return okResult({
-          ok: true,
-          draft,
-          relativePath,
-          note: `Draft worktree is ready at ${relativePath}/. All file modifications must target paths under ${relativePath}/.`,
-        });
-      } catch (error) {
-        return errorResult(error);
-      }
-    },
-  );
-
-  server.registerTool(
-    "murasaki_finalize_draft",
-    {
-      description:
-        "Finalize an active Draft into the official version (1 Draft = 1 Commit = 1 Tag) and destroy its temporary worktree. Pure deterministic primitive requiring inline approval; if conflicts exist, official version stays clean and conflictedFiles are returned so you can resolve them in place and call again with continueAfterConflict: true. Never pass continueAfterConflict: true unless a prior approved finalize returned status: 'conflict'. If approval is cancelled or times out, stop and inform the user instead of retrying.",
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        openWorldHint: false,
-      },
-      inputSchema: {
-        assetKind: DraftAssetKindSchema,
-        assetId: z.string().min(1),
-        draftId: z.string().min(1),
-        summary: z.string().min(1),
-        bump: z.enum(["patch", "minor", "major"]).optional(),
-        continueAfterConflict: z.boolean().optional(),
+          .describe("Short human-readable milestone title in the user's language."),
+        summary: z.string().min(1).describe("Concise summary of what changed and why."),
+        pages: z.array(z.string().min(1)).optional(),
+        systemUpdates: z.array(z.string().min(1)).optional(),
+        releaseBump: z.enum(["patch", "minor", "major"]).optional(),
         sessionKey: z.string().optional(),
       },
     },
     async (args, extra) => {
       try {
-        const grantKey = `${args.assetKind}:${args.assetId}:${args.draftId}`;
-        const skipApproval = Boolean(
-          args.continueAfterConflict && hasValidConflictGrant(conflictGrants, grantKey),
-        );
-        if (options.requestInlineApproval && !skipApproval) {
-          const approval = await options.requestInlineApproval({
-            kind: "finalize_draft",
-            assetKind: args.assetKind,
-            assetId: args.assetId,
-            draftId: args.draftId,
-            title: "确认定稿并更新正式版",
-            summary: args.summary,
-            highImpact: true,
-            sessionKey: args.sessionKey,
-            signal: extra?.signal,
-          });
-          if (!approval.approved) {
-            return okResult({
-              ok: false,
-              cancelled: true,
-              reason: approval.reason ?? "User cancelled finalizing Draft.",
-            });
-          }
-        }
-
-        const result = await draftService.finalizeDraft({
-          kind: args.assetKind,
-          assetId: args.assetId,
-          draftId: args.draftId,
-          summary: args.summary,
-          bump: args.bump,
-          continueAfterConflict: args.continueAfterConflict,
-        });
-
-        if (result.status === "conflict") {
-          conflictGrants.set(grantKey, Date.now());
-          return okResult({
-            ok: false,
-            ...result,
-            note: "Merge conflicts detected while syncing the official version into this Draft worktree. Resolve the listed files cleanly and call murasaki_finalize_draft again with continueAfterConflict: true.",
-          });
-        }
-
-        conflictGrants.delete(grantKey);
-        options.onDraftLifecycleChanged?.({
-          action: "finalized",
-          assetKind: args.assetKind,
-          assetId: args.assetId,
-          draftId: result.draftId,
-          versionTag: result.versionTag,
-        });
-        return okResult({ ok: true, ...result });
-      } catch (error) {
-        return errorResult(error);
-      }
-    },
-  );
-
-  server.registerTool(
-    "murasaki_discard_draft",
-    {
-      description:
-        "Discard an active Draft and remove its temporary worktree without touching the official version. Requires explicit inline approval.",
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        openWorldHint: false,
-      },
-      inputSchema: {
-        assetKind: DraftAssetKindSchema,
-        assetId: z.string().min(1),
-        draftId: z.string().min(1),
-        sessionKey: z.string().optional(),
-      },
-    },
-    async (args, extra) => {
-      try {
-        const grantKey = `${args.assetKind}:${args.assetId}:${args.draftId}`;
         if (options.requestInlineApproval) {
+          const detailLines = [
+            args.summary,
+            ...(args.pages?.length ? [`涉及页面：${args.pages.join("、")}`] : []),
+            ...(args.systemUpdates?.length ? [`沉淀体系：${args.systemUpdates.join("、")}`] : []),
+          ].join("\n");
           const approval = await options.requestInlineApproval({
-            kind: "discard_draft",
+            kind: "commit",
             assetKind: args.assetKind,
             assetId: args.assetId,
-            draftId: args.draftId,
-            title: "确认放弃本次改稿",
-            summary: "丢弃当前未定稿的修改并回到正式版，正式版不会受到影响。",
+            title: `定稿里程碑：${args.title}`,
+            summary: detailLines,
             highImpact: true,
             sessionKey: args.sessionKey,
             signal: extra?.signal,
@@ -781,46 +581,52 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
             return okResult({
               ok: false,
               cancelled: true,
-              reason: approval.reason ?? "User cancelled discarding Draft.",
+              reason: approval.reason ?? "User cancelled milestone commit.",
             });
           }
         }
 
-        const draft = await draftService.discardDraft({
-          kind: args.assetKind,
-          assetId: args.assetId,
-          draftId: args.draftId,
-        });
-        conflictGrants.delete(grantKey);
-        options.onDraftLifecycleChanged?.({
-          action: "discarded",
+        const result = await timelineService.commitMilestone({
           assetKind: args.assetKind,
           assetId: args.assetId,
-          draftId: draft.id,
-          title: draft.title,
+          type: args.type,
+          title: args.title,
+          summary: args.summary,
+          pages: args.pages,
+          systemUpdates: args.systemUpdates,
+          releaseBump: args.releaseBump,
         });
-        return okResult({ ok: true, draft });
+
+        options.onTimelineChanged?.({
+          action: "committed",
+          assetKind: args.assetKind,
+          assetId: args.assetId,
+          sha: result.sha,
+          title: result.title,
+          releasedVersion: result.releasedVersion,
+        });
+
+        return okResult({ ok: true, milestone: result });
       } catch (error) {
         return errorResult(error);
       }
     },
   );
 
-  // 12. AskUserQuestion-style interactive clarification card inside Workbench chat
+  // 10. AskUserQuestion-style interactive clarification card inside Workbench chat
   server.registerTool(
     "murasaki_ask_user",
     {
       description:
-        "Ask the user 1-4 concise multiple-choice questions via an interactive card inside Workbench chat (supports single/multi-select, free-text 'Other', and optional `frameId` per option so the user can jump straight to a rendered canvas artifact). Whenever visual direction, style, or layout choices are ambiguous, render 2-3 real comparison frames on the Canvas FIRST, then call `murasaki_ask_user` referencing their `frameId`s. If skipped or timed out, stop and wait for the user to reply in chat.",
+        "Ask the user 1-4 concise multiple-choice questions via an interactive card inside Workbench chat (supports single/multi-select, free-text 'Other', and optional `frameId` per option). For visual direction choices, prefer rendering 2-3 frames inside a `choose: true` Canvas group so the user can pick directly on the Canvas.",
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
         openWorldHint: false,
       },
       inputSchema: {
-        assetKind: DraftAssetKindSchema,
+        assetKind: AssetKindSchema,
         assetId: z.string().min(1),
-        draftId: z.string().optional(),
         title: z.string().optional(),
         questions: z
           .array(
@@ -858,35 +664,29 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
         const normalizedQuestions: McpAskUserQuestionItem[] = args.questions.map((q, idx) => ({
           id: q.id?.trim() || `q${idx + 1}`,
           question: q.question.trim(),
-          ...(q.multiSelect !== undefined ? { multiSelect: q.multiSelect } : {}),
-          options: q.options.map((o) => ({
-            label: o.label.trim(),
-            ...(o.description?.trim() ? { description: o.description.trim() } : {}),
-            ...(o.frameId?.trim() ? { frameId: o.frameId.trim() } : {}),
+          multiSelect: q.multiSelect ?? false,
+          options: q.options.map((opt) => ({
+            label: opt.label.trim(),
+            ...(opt.description?.trim() ? { description: opt.description.trim() } : {}),
+            ...(opt.frameId?.trim() ? { frameId: opt.frameId.trim() } : {}),
           })),
         }));
-
-        const res = await options.requestUserQuestions({
+        const result = await options.requestUserQuestions({
           assetKind: args.assetKind,
           assetId: args.assetId,
-          draftId: args.draftId,
           title: args.title?.trim() || undefined,
           questions: normalizedQuestions,
           sessionKey: args.sessionKey,
           signal: extra?.signal,
         });
-        if (!res.answered) {
+        if (!result.answered) {
           return okResult({
             ok: false,
             cancelled: true,
-            reason: res.reason ?? "User skipped the question card.",
+            reason: result.reason ?? "User skipped or cancelled the clarification questions.",
           });
         }
-        return okResult({
-          ok: true,
-          answered: true,
-          answers: res.answers,
-        });
+        return okResult({ ok: true, answered: true, answers: result.answers });
       } catch (error) {
         return errorResult(error);
       }

@@ -134,6 +134,137 @@ function formatToolDisplayTitle(tool: AcpToolCallRecord): string {
   return tool.kind?.trim() || title || "tool";
 }
 
+function basenameOf(raw: string): string {
+  const cleaned = raw.trim().replace(/\/+$/, "");
+  const parts = cleaned.split("/");
+  return parts[parts.length - 1] || cleaned;
+}
+
+function describeToolHumanReadable(
+  tool: AcpToolCallRecord,
+  running: boolean,
+): { verb: string; detail: string } {
+  const rawTitle = formatToolDisplayTitle(tool);
+  const lower = rawTitle.toLowerCase();
+  const kind = (tool.kind ?? "").toLowerCase();
+  const rec =
+    tool.rawInput && typeof tool.rawInput === "object" && !Array.isArray(tool.rawInput)
+      ? (tool.rawInput as Record<string, unknown>)
+      : {};
+
+  const pickStr = (...keys: string[]): string => {
+    for (const k of keys) {
+      const v = rec[k];
+      if (typeof v === "string" && v.trim()) return v.trim();
+    }
+    return "";
+  };
+
+  // Friendly labels for Murasaki MCP tools
+  if (lower.includes("preview_screenshot")) {
+    return {
+      verb: running ? "正在截取" : "已截取",
+      detail: pickStr("route", "frameId") || "页面预览截图",
+    };
+  }
+  if (lower.includes("preview_inspect")) {
+    return {
+      verb: running ? "正在检查" : "已检查",
+      detail: pickStr("selector", "route") || "页面元素结构",
+    };
+  }
+  if (lower.includes("preview_console")) {
+    return { verb: running ? "正在查看" : "已查看", detail: "页面运行日志" };
+  }
+  if (lower.includes("murasaki_check_page")) {
+    return {
+      verb: running ? "正在体检" : "已体检",
+      detail: pickStr("route", "frameId") || "页面健康状态",
+    };
+  }
+  if (lower.includes("murasaki_inspect")) {
+    return {
+      verb: running ? "正在查看" : "已查看",
+      detail: pickStr("designSystemId", "projectId", "kind") || "工作区信息",
+    };
+  }
+  if (lower.includes("murasaki_commit")) {
+    return { verb: running ? "正在定稿" : "已定稿", detail: pickStr("title") || "当前里程碑" };
+  }
+  if (lower.includes("murasaki_timeline")) {
+    return { verb: running ? "正在读取" : "已读取", detail: "时间轴记录" };
+  }
+  if (lower.includes("comment_list")) {
+    return { verb: running ? "正在读取" : "已读取", detail: "画布评论" };
+  }
+  if (lower.includes("comment_reply")) {
+    return { verb: running ? "正在回复" : "已回复", detail: "画布评论" };
+  }
+  if (lower.includes("comment_close")) {
+    return { verb: running ? "正在关闭" : "已关闭", detail: "画布评论" };
+  }
+
+  // Subagent delegation as normal trace row
+  if (kind === "subagent" || lower.startsWith("subagent")) {
+    const role =
+      rawTitle.replace(/^Subagent\s*·\s*/i, "").trim() ||
+      pickStr("Role", "role", "description") ||
+      "子助手";
+    return { verb: running ? "正在委派" : "已委派", detail: role };
+  }
+
+  const filePath = pickStr("file_path", "path", "Path", "target_file", "TargetFile");
+  const fileLabel = filePath ? basenameOf(filePath) : "";
+  const cmdStr = pickStr("command", "CommandLine", "cmd");
+  const descStr = pickStr("description", "toolSummary", "pattern", "query", "Query");
+
+  if (kind === "edit" || /\b(edit|replace|patch|multiedit)\b/.test(lower)) {
+    return { verb: running ? "正在编辑" : "已编辑", detail: fileLabel || descStr || rawTitle };
+  }
+  if (kind === "write" || /\b(write|create)\b/.test(lower)) {
+    return { verb: running ? "正在写入" : "已写入", detail: fileLabel || descStr || rawTitle };
+  }
+  if (kind === "delete" || /\b(delete|remove)\b/.test(lower)) {
+    return { verb: running ? "正在删除" : "已删除", detail: fileLabel || descStr || rawTitle };
+  }
+  if (kind === "search" || /\b(grep|glob|search|find)\b/.test(lower)) {
+    return { verb: running ? "正在搜索" : "已搜索", detail: descStr || fileLabel || rawTitle };
+  }
+  if (kind === "read" || /\b(read|cat|view|list|ls)\b/.test(lower)) {
+    return { verb: running ? "正在读取" : "已读取", detail: fileLabel || descStr || rawTitle };
+  }
+  if (kind === "execute" || /\b(bash|sh|shell|exec|run_command|wait_agent)\b/.test(lower)) {
+    const summary =
+      descStr || (cmdStr ? (cmdStr.split("\n")[0]?.slice(0, 48) ?? "") : "") || rawTitle;
+    return { verb: running ? "正在执行" : "已执行", detail: summary };
+  }
+
+  return { verb: running ? "正在执行" : "已执行", detail: descStr || fileLabel || rawTitle };
+}
+
+interface ParsedCanvasChoiceCard {
+  items: Array<{ groupTitle: string; frameTitle: string; frameId: string; recommended?: boolean }>;
+}
+
+const CHOICE_CARD_PREFIX = "<!-- murasaki:choice-card ";
+const CHOICE_CARD_SUFFIX = " -->";
+
+function parseCanvasChoiceCard(text: string): ParsedCanvasChoiceCard | null {
+  if (!text.startsWith(CHOICE_CARD_PREFIX)) return null;
+  const endIdx = text.indexOf(CHOICE_CARD_SUFFIX);
+  if (endIdx < 0) return null;
+  try {
+    const jsonStr = text.slice(CHOICE_CARD_PREFIX.length, endIdx);
+    const parsed = JSON.parse(jsonStr) as ParsedCanvasChoiceCard;
+    if (Array.isArray(parsed.items) && parsed.items.length > 0) {
+      return parsed;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function resolveOrderedParts(msg: AcpChatMessage): AcpMessagePart[] {
   if (msg.parts && msg.parts.length > 0) {
     return msg.parts;
@@ -271,17 +402,18 @@ function WorkProcessTrace({
   let headerText: string;
   if (isActive) {
     if (runningTool) {
-      headerText = t("acp.workStatusRunningTool", {
-        title: formatToolDisplayTitle(runningTool),
-      });
+      const desc = describeToolHumanReadable(runningTool, true);
+      headerText = `${desc.verb} ${desc.detail}`;
     } else if (latestItem?.type === "thinking") {
       headerText = t("acp.workStatusRunningThinking");
     } else {
       const lastTool = tools[tools.length - 1];
-      headerText = t("acp.workStepsRunning", {
-        title: lastTool ? formatToolDisplayTitle(lastTool) : "",
-        count: tools.length,
-      });
+      if (lastTool) {
+        const desc = describeToolHumanReadable(lastTool, true);
+        headerText = `${desc.verb} ${desc.detail}`;
+      } else {
+        headerText = t("acp.workStatusRunningThinking");
+      }
     }
   } else if (tools.length === 0) {
     headerText = t("acp.thinkingTitle");
@@ -347,7 +479,8 @@ function WorkProcessTrace({
             const tool = item.toolCall;
             const running = isToolRunning(tool.status);
             const failed = isToolFailed(tool.status);
-            const displayTitle = formatToolDisplayTitle(tool);
+            const { verb, detail } = describeToolHumanReadable(tool, running);
+
             return (
               <TraceCollapsible key={tool.toolCallId}>
                 <TraceCollapsibleTrigger>
@@ -364,10 +497,10 @@ function WorkProcessTrace({
                         <CheckCircle2Icon className="size-3 text-live" />
                       )}
                     </TraceIcon>
-                    <TraceTitle className="font-mono text-[11px]">{displayTitle}</TraceTitle>
-                    <TraceDescription className="font-mono text-[10px]">
-                      {tool.status}
-                    </TraceDescription>
+                    <TraceTitle className="font-normal text-[11.5px]">
+                      <span className="font-medium text-foreground/85">{verb}</span>{" "}
+                      <span className="text-muted-foreground">{detail}</span>
+                    </TraceTitle>
                   </TraceLine>
                 </TraceCollapsibleTrigger>
                 <TraceCollapsibleContent>
@@ -377,7 +510,7 @@ function WorkProcessTrace({
                   >
                     {JSON.stringify(
                       {
-                        kind: tool.kind,
+                        tool: formatToolDisplayTitle(tool),
                         status: tool.status,
                         input: tool.rawInput,
                         ...(tool.rawOutput !== undefined ? { output: tool.rawOutput } : {}),
@@ -707,6 +840,53 @@ export function ChatTimeline({
           (msg.stopReason === "error" || msg.stopReason === "cancelled");
 
         if (msg.role === "user") {
+          const choiceCard = parseCanvasChoiceCard(msg.text);
+          if (choiceCard) {
+            return (
+              <MessageScrollerItem key={msg.id} scrollAnchor={isLastMessage}>
+                <div className="rounded-xl border border-[#c65d3b]/30 bg-card p-3 shadow-2xs">
+                  <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-foreground">
+                    <CheckCircle2Icon className="size-3.5 shrink-0 text-[#c65d3b]" />
+                    <span>已确认画布方案</span>
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    {choiceCard.items.map((item) => (
+                      <div
+                        key={`${item.groupTitle}::${item.frameId}`}
+                        className="flex items-center justify-between gap-2 rounded-lg bg-muted/45 px-2.5 py-1.5 text-xs"
+                      >
+                        <div className="flex min-w-0 flex-col">
+                          <span className="truncate text-[10.5px] text-muted-foreground">
+                            {item.groupTitle}
+                          </span>
+                          <span className="truncate font-medium text-foreground">
+                            {item.frameTitle}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {item.recommended && (
+                            <span className="rounded-full bg-[#c65d3b]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#c65d3b]">
+                              推荐
+                            </span>
+                          )}
+                          {onFocusFrame && (
+                            <button
+                              type="button"
+                              onClick={() => onFocusFrame(item.frameId)}
+                              className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] text-muted-foreground hover:bg-muted hover:text-foreground"
+                            >
+                              <ExternalLinkIcon className="size-2.5" />
+                              <span>查看</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </MessageScrollerItem>
+            );
+          }
           return (
             <MessageScrollerItem key={msg.id} scrollAnchor={isLastMessage}>
               <Message align="end">
@@ -773,20 +953,20 @@ export function ChatTimeline({
             <Message align="start">
               <MessageContent className="gap-2">
                 {!isMidTurnContinuation && (
-                  <MessageHeader className="justify-between gap-2 px-0">
+                  <MessageHeader className="items-center justify-between gap-2 px-0">
                     <div className="flex min-w-0 flex-1 items-center gap-1.5">
                       <ProviderIcon
                         adapterId={msg.adapterId}
                         protocol={msgAdapter?.protocol}
                         className="size-3.5 shrink-0"
                       />
-                      <span className="shrink-0 whitespace-nowrap text-foreground/85">
+                      <span className="shrink-0 text-xs leading-none font-medium whitespace-nowrap text-foreground/85">
                         {speakerLabel}
                       </span>
                       {formattedModel && (
                         <span
                           title={formattedModel}
-                          className="min-w-0 truncate rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[10.5px] font-normal text-muted-foreground"
+                          className="inline-flex h-5 min-w-0 items-center truncate rounded bg-muted/70 px-1.5 font-mono text-[10.5px] leading-none font-normal text-muted-foreground"
                         >
                           {formattedModel}
                         </span>
@@ -794,7 +974,7 @@ export function ChatTimeline({
                       {isFailedOrInterrupted && (
                         <span
                           className={cn(
-                            "shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium",
+                            "inline-flex h-5 shrink-0 items-center rounded px-1.5 text-[10px] leading-none font-medium",
                             msg.stopReason === "error"
                               ? "bg-destructive/10 text-destructive"
                               : "bg-amber-500/15 text-amber-700 dark:text-amber-300",

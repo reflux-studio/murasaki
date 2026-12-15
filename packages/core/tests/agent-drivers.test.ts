@@ -8,8 +8,8 @@ import {
   AcpSessionManager,
   AgentAdapterRegistry,
   buildContextualPrompt,
+  classifySubagentToolCall,
   DesignSystemService,
-  DraftService,
   ProjectService,
 } from "../src/index.js";
 
@@ -274,10 +274,6 @@ describe("Native 4-driver Agent Core, Probe Cache, Pooling & Cross-Harness Hando
     await dsService.release("drv-ds", { version: "0.1.0" });
     const projectService = new ProjectService({ homeDir, designSystemService: dsService });
     await projectService.init({ id: "drv-app", name: "Drivers App", designSystemId: "drv-ds" });
-    const draftService = new DraftService({ homeDir, projectService });
-    await draftService.create("drv-app", { id: "draft-1", title: "Draft 1" });
-    await draftService.create("drv-app", { id: "draft-2", title: "Draft 2" });
-    await draftService.create("drv-app", { id: "draft-3", title: "Draft 3" });
 
     const { mkdir } = await import("node:fs/promises");
     await mkdir(binDir, { recursive: true });
@@ -303,7 +299,12 @@ describe("Native 4-driver Agent Core, Probe Cache, Pooling & Cross-Harness Hando
       description: "Test ACP agent",
     });
 
-    const mgr1 = new AcpSessionManager({ homeDir, draftService, adapterRegistry: registry });
+    const mgr1 = new AcpSessionManager({
+      homeDir,
+      projectService,
+      adapterRegistry: registry,
+      defaultPermissionMode: "supervised",
+    });
     managersToCleanup.push(mgr1);
 
     // 1. Probe enabled adapters only (claude-code is disabled so auth/probe stays skipped)
@@ -426,7 +427,7 @@ describe("Native 4-driver Agent Core, Probe Cache, Pooling & Cross-Harness Hando
       args: [FAKE_ACP_AGENT],
       description: "Test ACP agent",
     });
-    const mgr2 = new AcpSessionManager({ homeDir, draftService, adapterRegistry: registry2 });
+    const mgr2 = new AcpSessionManager({ homeDir, projectService, adapterRegistry: registry2 });
     managersToCleanup.push(mgr2);
 
     const hydratedAdapters = mgr2.discoverAdapters();
@@ -510,8 +511,7 @@ describe("Native 4-driver Agent Core, Probe Cache, Pooling & Cross-Harness Hando
 
     // 8. Verify lazy thread creation & same-harness replay never emits false "Switched to" system divider
     await projectService.init({ id: "drv-app-2", name: "Drivers App 2", designSystemId: "drv-ds" });
-    await draftService.create("drv-app-2", { id: "draft-3", title: "Draft 3" });
-    const emptyThreadsBefore = await mgr2.listThreads("drv-app-2", "draft-3");
+    const emptyThreadsBefore = await mgr2.listThreads("drv-app-2", "main");
     expect(emptyThreadsBefore).toHaveLength(0);
     const persistedBeforeFirst = await mgr2.loadPersistedSession("drv-app-2", "draft-3");
     expect(persistedBeforeFirst).toBeNull();
@@ -562,7 +562,6 @@ describe("Native 4-driver Agent Core, Probe Cache, Pooling & Cross-Harness Hando
     await mgr2.disposeAll();
     const mgr3 = new AcpSessionManager({
       homeDir,
-      draftService,
       projectService,
       adapterRegistry: registry2,
     });
@@ -600,5 +599,42 @@ describe("Native 4-driver Agent Core, Probe Cache, Pooling & Cross-Harness Hando
     expect(built.blocks.some((b) => b.type === "resource_link" && b.name === "mockup.png")).toBe(
       true,
     );
+  });
+
+  it("classifies native subagent tool calls across Claude Code, Codex, Antigravity, DSH, and OpenCode", () => {
+    expect(
+      classifySubagentToolCall("Agent", {
+        subagent_type: "Design Director",
+        description: "Audit page",
+      }),
+    ).toEqual({
+      isSubagent: true,
+      roleTitle: "Subagent · Design Director",
+    });
+    expect(
+      classifySubagentToolCall("invoke_subagent", {
+        Role: "Visual Auditor",
+        Prompt: "Check hierarchy",
+      }),
+    ).toEqual({
+      isSubagent: true,
+      roleTitle: "Subagent · Visual Auditor",
+    });
+    expect(
+      classifySubagentToolCall("subagent", { role: "design-critic", prompt: "Inspect contrast" }),
+    ).toEqual({
+      isSubagent: true,
+      roleTitle: "Subagent · design-critic",
+    });
+    expect(
+      classifySubagentToolCall("subagent_fork", { description: "Review design system adherence" }),
+    ).toMatchObject({ isSubagent: true });
+    expect(classifySubagentToolCall("spawn_agent", { prompt: "Explore layout" })).toMatchObject({
+      isSubagent: true,
+    });
+    expect(classifySubagentToolCall("task", { description: "Run review" })).toMatchObject({
+      isSubagent: true,
+    });
+    expect(classifySubagentToolCall("read_file", { path: "a.ts" })).toEqual({ isSubagent: false });
   });
 });

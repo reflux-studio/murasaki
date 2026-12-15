@@ -2,7 +2,6 @@ import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { parse } from "@babel/parser";
-import { DraftService } from "../draft/service.js";
 import { readJsonFile, writeJsonAtomic } from "../infra/atomic-file.js";
 import { ProjectService } from "../project/service.js";
 import {
@@ -22,7 +21,6 @@ const IGNORED_DIRS = new Set(["node_modules", "dist", ".git", ".vite", ".murasak
 export interface CanvasServiceOptions {
   homeDir?: string;
   projectService?: ProjectService;
-  draftService?: DraftService;
 }
 
 export interface LoadedCanvasResult {
@@ -164,19 +162,15 @@ function synthesizeDefaultCanvas(discoveredModules: DiscoveredModule[]): CanvasD
 
 export class CanvasService {
   readonly projectService: ProjectService;
-  readonly draftService: DraftService;
 
   constructor(options: CanvasServiceOptions = {}) {
     this.projectService =
       options.projectService ?? new ProjectService({ homeDir: options.homeDir });
-    this.draftService =
-      options.draftService ??
-      new DraftService({ homeDir: options.homeDir, projectService: this.projectService });
   }
 
   private async resolveDir(input: { projectId: string; draftId?: string }): Promise<string> {
-    const resolved = await this.draftService.resolveTargetDir(input.projectId, input.draftId);
-    return resolved.dir;
+    const entry = await this.projectService.requireProjectEntry(input.projectId);
+    return entry.sandboxPath;
   }
 
   async listModules(input: { projectId: string; draftId?: string }): Promise<DiscoveredModule[]> {

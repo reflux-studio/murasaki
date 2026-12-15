@@ -122,7 +122,7 @@ describe("Seam 1: Murasaki CLI DesignSystem lifecycle (real fs + real git)", () 
       ok: boolean;
       designSystems: Array<{ id: string }>;
     };
-    expect(listPayload.designSystems.map((d) => d.id)).toEqual(["acme-ds", "beta-ds"]);
+    expect(listPayload.designSystems.map((d) => d.id)).toEqual(["beta-ds", "acme-ds"]);
   });
 
   it("validates and inspects all five DesignSystem layers and DDR ledger", async () => {
@@ -544,7 +544,7 @@ describe("Seam 1: Murasaki CLI DesignSystem lifecycle (real fs + real git)", () 
     expect(dsHelp.exitCode).toBe(0);
 
     const combined = `${rootHelp.stdout}\n${dsHelp.stdout}`;
-    for (const forbidden of ["commit", "tag", "branch", "worktree", "checkout"]) {
+    for (const forbidden of ["tag", "branch", "worktree", "checkout", "merge", "rebase"]) {
       expect(combined).not.toMatch(new RegExp(`^\\s+${forbidden}\\b`, "m"));
     }
   });

@@ -8,13 +8,13 @@ import {
   type AcpSessionEvent,
   AcpSessionManager,
   AgentAdapterRegistry,
-  AuditService,
   CommentService,
   DesignSystemService,
-  DraftService,
+  evaluateToolPermissionGuard,
   GovernanceError,
-  GovernanceService,
+  PageCheckService,
   ProjectService,
+  TimelineService,
 } from "../src/index.js";
 
 const FAKE_ACP_AGENT = path.resolve(import.meta.dirname, "fixtures/fake-acp-agent.mjs");
@@ -44,28 +44,25 @@ afterEach(async () => {
   }
 });
 
-describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context Injection, Cancel & Full Loop (Ticket 13)", () => {
-  it("discovers adapters, isolates ACP sessions 1:1 per Draft, forwards element/comment/screenshot/skill/MCP context, handles Allow/Reject permissions & cancelTurn, enforces FS sandbox boundaries, and completes Baseline Audit + Promote", async () => {
+describe("Seam 2: ACP Stdio Client, Linear Workspace, Permissions, Context Injection, Cancel & Timeline", () => {
+  it("discovers adapters, forwards element/comment/screenshot/skill/MCP context, handles Allow/Reject permissions & cancelTurn, enforces FS sandbox boundaries, and runs PageCheck + Timeline commit", async () => {
     const homeDir = await createTempHome();
     const dsService = new DesignSystemService({ homeDir });
     await dsService.init({ id: "acp-ds", name: "ACP Design System" });
     await dsService.release("acp-ds", { version: "0.1.0" });
 
     const projectService = new ProjectService({ homeDir, designSystemService: dsService });
-    await projectService.init({
+    const proj = await projectService.init({
       id: "acp-app",
       name: "ACP App",
       designSystemId: "acp-ds",
     });
 
-    const draftService = new DraftService({ homeDir, projectService });
-    const draftA = await draftService.create("acp-app", { id: "draft-a", title: "Draft A" });
-    const draftB = await draftService.create("acp-app", { id: "draft-b", title: "Draft B" });
-
-    const commentService = new CommentService({ homeDir, draftService });
-    const openComment = await commentService.create("acp-app", "draft-a", {
+    const commentService = new CommentService({ homeDir, projectService });
+    const openComment = await commentService.create("acp-app", "main", {
       route: "/",
       anchor: {
+        kind: "element",
         selector: '[data-murasaki-component="button"]',
         componentName: "Button",
         productComponentId: "button",
@@ -94,8 +91,9 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
 
     const acpManager = new AcpSessionManager({
       homeDir,
-      draftService,
+      projectService,
       adapterRegistry: registry,
+      defaultPermissionMode: "supervised",
       defaultMcpServer: {
         name: "murasaki",
         command: process.execPath,
@@ -108,56 +106,32 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
     const observedEvents: AcpSessionEvent[] = [];
     acpManager.onEvent((ev) => observedEvents.push(ev));
 
-    // 1. Project-scoped threads share permanent workspace root cwd; dynamic switchThreadDraft stays in-thread & parallel threads isolate sessions
     const workspaceRoot = projectService.homeStore.getProjectWorkspaceDir("acp-app");
     const sessionAInit = await acpManager.ensureSession({
       projectId: "acp-app",
-      draftId: "draft-a",
       adapterId: "fake-acp",
     });
     expect(sessionAInit.cwd).toBe(workspaceRoot);
-    expect(sessionAInit.boundDraftId).toBe("draft-a");
 
-    // Switching bound draft on the active thread preserves the live session & emits a draft_switched marker
-    const switchedToB = await acpManager.switchThreadDraft({
-      projectId: "acp-app",
-      draftId: "draft-b",
-    });
-    expect(switchedToB.snapshot?.sessionId).toBe(sessionAInit.sessionId);
-    expect(switchedToB.snapshot?.boundDraftId).toBe("draft-b");
-    expect(switchedToB.snapshot?.messages.some((m) => m.markerKind === "draft_switched")).toBe(
-      true,
-    );
-    await acpManager.switchThreadDraft({
-      projectId: "acp-app",
-      draftId: "draft-a",
-    });
-
-    // Materialize thread A with first prompt so parallel thread B gets its own isolated threadId + session
     await acpManager.sendPrompt("Initialize thread A", {
       projectId: "acp-app",
-      draftId: "draft-a",
     });
     const sessionA = acpManager.getSessionSnapshot("acp-app");
     if (!sessionA) throw new Error("Expected active sessionA snapshot");
 
-    // Parallel thread on draft-b gets its own isolated ACP session on the same workspaceRoot cwd
+    // Parallel thread gets its own isolated ACP session on the same workspaceRoot cwd
     await acpManager.createThread({
       projectId: "acp-app",
-      draftId: "draft-b",
       adapterId: "fake-acp",
     });
     const sessionB = await acpManager.ensureSession({
       projectId: "acp-app",
-      draftId: "draft-b",
       adapterId: "fake-acp",
     });
 
     expect(sessionA.sessionId).not.toBe(sessionB.sessionId);
     expect(sessionB.cwd).toBe(workspaceRoot);
-    expect(sessionB.boundDraftId).toBe("draft-b");
 
-    // Switch back to thread A before running context/permission/FS checks on draft-a
     await acpManager.switchThread({
       projectId: "acp-app",
       threadId: sessionA.threadId,
@@ -169,10 +143,8 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
       "medium",
     );
 
-    // 1b. Live model & reasoning effort switching via session/set_config_option
     const updatedSnap = await acpManager.setConfigOption({
       projectId: "acp-app",
-      draftId: "draft-a",
       configId: "model",
       value: "fake-astra",
     });
@@ -181,7 +153,6 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
     );
     const updatedThought = await acpManager.setConfigOption({
       projectId: "acp-app",
-      draftId: "draft-a",
       configId: "reasoning_effort",
       value: "high",
     });
@@ -189,10 +160,9 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
       updatedThought.configOptions.find((o) => o.id === "reasoning_effort")?.currentValue,
     ).toBe("high");
 
-    // 2. Context forwarding: multi-selected elements + comments + screenshot + skill + MCP server
+    // Context forwarding: multi-selected elements + comments + screenshot + skill + MCP server
     const contextPayload = {
       projectId: "acp-app",
-      draftId: "draft-a",
       route: "/",
       selectedElements: [
         {
@@ -217,7 +187,7 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
       ],
       comments: [openComment],
       screenshots: [{ viewport: "desktop", width: 1440, height: 900, filePath: screenshotPath }],
-      skillHints: [{ id: "design-page", summary: "Query DS first" }],
+      skillHints: [{ id: "design-craft", summary: "Craft UI pages from DS" }],
     };
 
     const resContext = await acpManager.sendPrompt(
@@ -231,13 +201,12 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
     expect(resContext.message?.text).toContain("src/pages/HomePage.tsx:14");
     expect(resContext.message?.text).toContain("src/pages/HomePage.tsx:8");
     expect(resContext.message?.text).toContain("Align CTA button with DesignSystem spacing");
-    expect(resContext.message?.text).toContain("design-page");
+    expect(resContext.message?.text).toContain("design-craft");
     expect(observedEvents.some((e) => e.type === "chunk" && e.draftKey === "acp-app")).toBe(true);
 
-    // 3. Interactive Permission ALLOW flow
+    // Interactive Permission ALLOW flow
     const allowPromptPromise = acpManager.sendPrompt("TRIGGER_PERMISSION allow me", {
       projectId: "acp-app",
-      draftId: "draft-a",
     });
     const permEventAllow = await new Promise<
       Extract<AcpSessionEvent, { type: "permission_requested" }>
@@ -249,17 +218,16 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
         }
       });
     });
-    await acpManager.resolvePermission("acp-app", "draft-a", permEventAllow.permission.requestId, {
+    await acpManager.resolvePermission("acp-app", "main", permEventAllow.permission.requestId, {
       optionId: "allow",
     });
     const allowRes = await allowPromptPromise;
     expect(allowRes.stopReason).toBe("end_turn");
     expect(allowRes.message?.text).toContain("[permission:allowed]");
 
-    // 4. Interactive Permission REJECT flow
+    // Interactive Permission REJECT flow
     const rejectPromptPromise = acpManager.sendPrompt("TRIGGER_PERMISSION reject me", {
       projectId: "acp-app",
-      draftId: "draft-a",
     });
     const permEventReject = await new Promise<
       Extract<AcpSessionEvent, { type: "permission_requested" }>
@@ -271,17 +239,16 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
         }
       });
     });
-    await acpManager.resolvePermission("acp-app", "draft-a", permEventReject.permission.requestId, {
+    await acpManager.resolvePermission("acp-app", "main", permEventReject.permission.requestId, {
       optionId: "reject",
     });
     const rejectRes = await rejectPromptPromise;
     expect(rejectRes.stopReason).toBe("end_turn");
     expect(rejectRes.message?.text).toContain("[permission:rejected]");
 
-    // 5. Turn cancellation via session/cancel
+    // Turn cancellation via session/cancel
     const cancelTurnPromise = acpManager.sendPrompt("SLOW_CANCEL interruptible task", {
       projectId: "acp-app",
-      draftId: "draft-a",
     });
     await new Promise<void>((resolve) => {
       const unsub = acpManager.onEvent((ev) => {
@@ -291,68 +258,90 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
         }
       });
     });
-    await acpManager.cancelTurn("acp-app", "draft-a");
+    await acpManager.cancelTurn("acp-app", "main");
     const cancelRes = await cancelTurnPromise;
     expect(cancelRes.stopReason).toBe("cancelled");
 
-    // 6. Sandboxed FS write inside Draft worktree + CoT thought streaming + escape blocking + Baseline Audit + Promote
+    // Sandboxed FS write inside main/ + CoT thought streaming + escape blocking + PageCheck + Timeline commit
     const writeRes = await acpManager.sendPrompt(
-      "TRIGGER_THOUGHT WRITE_DRAFT_FILE:drafts/draft-a/src/pages/Req11Page.tsx and WRITE_ESCAPE_FILE",
+      "TRIGGER_THOUGHT WRITE_DRAFT_FILE:main/src/pages/Req11Page.tsx and WRITE_ESCAPE_FILE",
       {
         projectId: "acp-app",
-        draftId: "draft-a",
         permissionMode: "auto",
       },
     );
     expect(writeRes.message?.thoughtText).toContain("Evaluating layout hierarchy...");
-    expect(writeRes.message?.text).toContain("[fs:wrote:drafts/draft-a/src/pages/Req11Page.tsx]");
+    expect(writeRes.message?.text).toContain("[fs:wrote:main/src/pages/Req11Page.tsx]");
     expect(writeRes.message?.text).toContain("[fs:escape:BLOCKED]");
-    expect(existsSync(path.join(draftA.worktreePath, "src", "pages", "Req11Page.tsx"))).toBe(true);
+    expect(existsSync(path.join(proj.sandboxPath, "src", "pages", "Req11Page.tsx"))).toBe(true);
     expect(existsSync(path.resolve(workspaceRoot, "../../outside-escape.txt"))).toBe(false);
 
-    // Draft B must remain untouched
-    expect(existsSync(path.join(draftB.worktreePath, "src", "pages", "Req11Page.tsx"))).toBe(false);
-
-    const auditService = new AuditService({ homeDir, projectService, draftService });
-    const auditReport = await auditService.runAudit("acp-app", {
-      draftId: "draft-a",
+    const pageCheckService = new PageCheckService({ homeDir, projectService });
+    const checkReport = await pageCheckService.checkPage({
+      projectId: "acp-app",
+      skipRuntime: true,
       runTypecheck: false,
     });
-    expect(auditReport.passed).toBe(true);
-    expect(auditReport.dsDelta.addedPages).toContain("src/pages/Req11Page.tsx");
+    expect(checkReport.floor.syntaxErrors).toEqual([]);
+    expect(checkReport.delta.changedPages).toContain("src/pages/Req11Page.tsx");
 
-    const governanceService = new GovernanceService({
+    const timelineService = new TimelineService({
       homeDir,
-      designSystemService: dsService,
       projectService,
-      draftService,
+      designSystemService: dsService,
     });
-    const prop = await governanceService.propose("acp-app", {
-      draftId: "draft-a",
-      kind: "ddr",
-      scope: "design-system",
-      title: "Req 11 page layout conformance",
-      payload: {
-        id: "ddr-011-req11",
-        rationale: "Validated via ACP workflow and Baseline Audit.",
-        decision: "Use Button primary action inside Req11Page main container.",
-      },
+    const committed = await timelineService.commitMilestone({
+      assetKind: "project",
+      assetId: "acp-app",
+      type: "page",
+      title: "Add Req11Page",
+      summary: "Implemented Req11Page with primary Button CTA.",
     });
-    const promoted = await governanceService.promote("acp-app", {
-      proposalId: prop.id,
-      draftId: "draft-a",
-      releaseBump: "minor",
-    });
-    expect(promoted.designSystemRelease?.version).toBe("0.2.0");
+    expect(committed.type).toBe("page");
+    expect(committed.title).toBe("Add Req11Page");
 
-    // Clean disposal removes all sessions cleanly
     await acpManager.disposeAll();
     expect(acpManager.getSessionSnapshot("acp-app")).toBeNull();
     const createdPage = await readFile(
-      path.join(draftA.worktreePath, "src", "pages", "Req11Page.tsx"),
+      path.join(proj.sandboxPath, "src", "pages", "Req11Page.tsx"),
       "utf8",
     );
     expect(createdPage).toContain("Generated Req 11 Action");
+  });
+
+  it("enforces mandatory inline confirmation for murasaki_commit across ask, supervised, and auto modes", () => {
+    const basePolicy = {
+      allowedWriteRoots: ["/tmp/murasaki/projects/demo/main"],
+      murasakiHomeDir: "/tmp/murasaki",
+    };
+    const askDecision = evaluateToolPermissionGuard(
+      { title: "murasaki_commit" },
+      { ...basePolicy, permissionMode: "ask" },
+    );
+    expect(askDecision.action).toBe("deny");
+
+    const supervisedDecision = evaluateToolPermissionGuard(
+      { title: "murasaki_commit" },
+      { ...basePolicy, permissionMode: "supervised" },
+    );
+    expect(supervisedDecision).toMatchObject({ action: "prompt", highImpact: true });
+
+    const autoDecision = evaluateToolPermissionGuard(
+      { title: "murasaki_commit" },
+      { ...basePolicy, permissionMode: "auto" },
+    );
+    expect(autoDecision).toMatchObject({ action: "prompt", highImpact: true });
+
+    // Regular workspace writes are auto-allowed in auto mode
+    const autoWrite = evaluateToolPermissionGuard(
+      {
+        title: "write_file",
+        kind: "edit",
+        rawInput: { path: "/tmp/murasaki/projects/demo/main/src/App.tsx" },
+      },
+      { ...basePolicy, permissionMode: "auto" },
+    );
+    expect(autoWrite.action).toBe("allow");
   });
 
   it("resolves ACP bridge fallback via npx instead of spawning interactive CLIs and surfaces stderr on connect failures", async () => {
@@ -371,14 +360,12 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
 
     const registry = new AgentAdapterRegistry({ extraBinDirs: [fakeBinDir] });
 
-    // Built-in codex & claude-code resolve natively (never via npx bridge packages)
     const builtinCodex = registry.discoverAdapters().find((a) => a.id === "codex");
     expect(builtinCodex?.protocol).toBe("codex-app-server");
     if (builtinCodex?.resolvedCommand) {
       expect(path.basename(builtinCodex.resolvedCommand)).toBe("codex");
     }
 
-    // Custom npxFallback + canonical registry distribution resolve cleanly
     registry.registerAdapter({
       id: "bridge-test",
       name: "Bridge Test Adapter",
@@ -420,14 +407,11 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
     expect(distAdapter?.resolvedArgs).toEqual(["-y", "@agentclientprotocol/codex-acp"]);
     expect(distAdapter?.localAuthDetected).toBe(true);
 
-    // Setup Project + Draft to test ensureSession error diagnostics
     const dsService = new DesignSystemService({ homeDir });
     await dsService.init({ id: "diag-ds", name: "Diag DS" });
     await dsService.release("diag-ds", { version: "0.1.0" });
     const projectService = new ProjectService({ homeDir, designSystemService: dsService });
     await projectService.init({ id: "diag-app", name: "Diag App", designSystemId: "diag-ds" });
-    const draftService = new DraftService({ homeDir, projectService });
-    await draftService.create("diag-app", { id: "diag-draft", title: "Diag Draft" });
 
     registry.registerAdapter({
       id: "unavailable-test",
@@ -450,13 +434,16 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
       description: "Exits prematurely with stderr",
     });
 
-    const acpManager = new AcpSessionManager({ homeDir, draftService, adapterRegistry: registry });
+    const acpManager = new AcpSessionManager({
+      homeDir,
+      projectService,
+      adapterRegistry: registry,
+    });
     acpManagersToCleanup.push(acpManager);
 
     await expect(
       acpManager.ensureSession({
         projectId: "diag-app",
-        draftId: "diag-draft",
         adapterId: "unavailable-test",
       }),
     ).rejects.toMatchObject({ code: "ACP_ADAPTER_UNAVAILABLE" });
@@ -464,7 +451,6 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
     await expect(
       acpManager.ensureSession({
         projectId: "diag-app",
-        draftId: "diag-draft",
         adapterId: "failing-test",
       }),
     ).rejects.toSatisfy(
@@ -474,7 +460,6 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
         err.message.includes("ACP stderr diagnostic boom"),
     );
 
-    // Dead-session recovery: unexpected child SIGKILL cleans session so ensureSession reconnects cleanly
     const pidFile = path.join(homeDir, "killable-acp.pid");
     const killableWrapper = path.join(fakeBinDir, "killable-acp.mjs");
     await writeFile(
@@ -491,7 +476,6 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
 
     const firstSnap = await acpManager.ensureSession({
       projectId: "diag-app",
-      draftId: "diag-draft",
       adapterId: "killable-fake",
     });
     const spawnedPid = Number(await readFile(pidFile, "utf8"));
@@ -502,125 +486,9 @@ describe("Seam 2: ACP Stdio Client, 1:1 Draft Isolation, Permissions, Context In
 
     const reconnectedSnap = await acpManager.ensureSession({
       projectId: "diag-app",
-      draftId: "diag-draft",
       adapterId: "killable-fake",
     });
     expect(reconnectedSnap.sessionId).not.toBe(firstSnap.sessionId);
-  });
-
-  it("splits active assistant messages chronologically around mid-turn draft_opened markers and records ordered parts", async () => {
-    const homeDir = await createTempHome();
-    const dsService = new DesignSystemService({ homeDir });
-    await dsService.init({ id: "split-ds", name: "Split DS" });
-    await dsService.release("split-ds", { version: "0.1.0" });
-
-    const projectService = new ProjectService({ homeDir, designSystemService: dsService });
-    await projectService.init({
-      id: "split-app",
-      name: "Split App",
-      designSystemId: "split-ds",
-    });
-    const draftService = new DraftService({ homeDir, projectService });
-    const createdDraft = await draftService.openDraft({
-      kind: "project",
-      assetId: "split-app",
-      title: "补充登录态",
-    });
-
-    const signalFile = path.join(homeDir, "mid-turn-ready");
-    const ackFile = path.join(homeDir, "mid-turn-ack");
-    const splitAgentScript = path.join(homeDir, "split-acp-agent.mjs");
-    const acpSdkHref = import.meta.resolve("@agentclientprotocol/sdk");
-    await writeFile(
-      splitAgentScript,
-      `
-import { existsSync, writeFileSync } from "node:fs";
-import { Readable, Writable } from "node:stream";
-import * as acp from ${JSON.stringify(acpSdkHref)};
-
-acp.agent({ name: "split-agent" })
-  .onRequest(acp.methods.agent.initialize, async () => ({
-    protocolVersion: acp.PROTOCOL_VERSION,
-    agentCapabilities: { loadSession: false },
-  }))
-  .onRequest(acp.methods.agent.session.new, async () => ({
-    sessionId: "split-sess-1",
-    configOptions: [],
-  }))
-  .onRequest(acp.methods.agent.session.prompt, async (ctx) => {
-    await ctx.client.notify(acp.methods.client.session.update, {
-      sessionId: ctx.params.sessionId,
-      update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Planning draft..." } },
-    });
-    await ctx.client.notify(acp.methods.client.session.update, {
-      sessionId: ctx.params.sessionId,
-      update: { sessionUpdate: "tool_call", toolCallId: "tc-pre", title: "Inspect", kind: "read", status: "completed" },
-    });
-    await ctx.client.notify(acp.methods.client.session.update, {
-      sessionId: ctx.params.sessionId,
-      update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Opening draft now." } },
-    });
-    writeFileSync(${JSON.stringify(signalFile)}, "ready");
-    while (!existsSync(${JSON.stringify(ackFile)})) {
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    await ctx.client.notify(acp.methods.client.session.update, {
-      sessionId: ctx.params.sessionId,
-      update: { sessionUpdate: "tool_call", toolCallId: "tc-post", title: "WritePage", kind: "edit", status: "completed" },
-    });
-    await ctx.client.notify(acp.methods.client.session.update, {
-      sessionId: ctx.params.sessionId,
-      update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Draft updated." } },
-    });
-    return { stopReason: "end_turn" };
-  })
-  .connect(acp.ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)));
-`,
-    );
-
-    const registry = new AgentAdapterRegistry();
-    registry.registerAdapter({
-      id: "split-fake",
-      name: "Split Fake ACP",
-      command: process.execPath,
-      args: [splitAgentScript],
-      description: "Mid-turn marker split test agent",
-    });
-
-    const acpManager = new AcpSessionManager({ homeDir, draftService, adapterRegistry: registry });
-    acpManagersToCleanup.push(acpManager);
-
-    const turnPromise = acpManager.sendPrompt("Please add login states", {
-      projectId: "split-app",
-      adapterId: "split-fake",
-    });
-
-    for (let i = 0; i < 100 && !existsSync(signalFile); i += 1) {
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    expect(existsSync(signalFile)).toBe(true);
-
-    await acpManager.handleDraftLifecycle({
-      action: "opened",
-      assetKind: "project",
-      assetId: "split-app",
-      draftId: createdDraft.id,
-      title: createdDraft.title,
-    });
-    await writeFile(ackFile, "go");
-
-    const turnRes = await turnPromise;
-    expect(turnRes.stopReason).toBe("end_turn");
-
-    const snap = acpManager.getSessionSnapshot("split-app");
-    expect(snap).not.toBeNull();
-    const msgs = snap?.messages ?? [];
-    expect(msgs.map((m) => m.role)).toEqual(["user", "assistant", "system", "assistant"]);
-    expect(msgs[1]?.parts?.map((p) => p.type)).toEqual(["thinking", "tool", "text"]);
-    expect(msgs[2]?.markerKind).toBe("draft_opened");
-    expect(msgs[2]?.markerMeta?.title).toBe("补充登录态");
-    expect(msgs[3]?.parts?.map((p) => p.type)).toEqual(["tool", "text"]);
-    expect(msgs[3]?.text).toContain("Draft updated.");
   });
 
   it("deduplicates inline approvals, aborts cleanly on AbortSignal, and resolves user questions", async () => {
@@ -630,12 +498,6 @@ acp.agent({ name: "split-agent" })
     await dsService.release("ask-ds", { version: "0.1.0" });
     const projectService = new ProjectService({ homeDir, designSystemService: dsService });
     await projectService.init({ id: "ask-app", name: "Ask App", designSystemId: "ask-ds" });
-    const draftService = new DraftService({ homeDir, projectService });
-    const draft = await draftService.openDraft({
-      kind: "project",
-      assetId: "ask-app",
-      title: "交互确认",
-    });
 
     const registry = new AgentAdapterRegistry();
     registry.registerAdapter({
@@ -646,42 +508,38 @@ acp.agent({ name: "split-agent" })
       description: "Inline question & approval test",
     });
 
-    const mgr = new AcpSessionManager({ homeDir, draftService, adapterRegistry: registry });
+    const mgr = new AcpSessionManager({ homeDir, projectService, adapterRegistry: registry });
     acpManagersToCleanup.push(mgr);
 
     await mgr.ensureSession({
       projectId: "ask-app",
-      draftId: draft.id,
       adapterId: "fake-acp",
     });
 
     const ac1 = new AbortController();
     const p1 = mgr.requestInlineApproval("ask-app", {
       title: "确认定稿",
-      kind: "finalize_draft",
+      kind: "commit_milestone",
       highImpact: true,
-      rawInput: { assetId: "ask-app", draftId: draft.id },
+      rawInput: { assetId: "ask-app" },
       signal: ac1.signal,
     });
     const ac2 = new AbortController();
     const p2 = mgr.requestInlineApproval("ask-app", {
       title: "确认定稿",
-      kind: "finalize_draft",
+      kind: "commit_milestone",
       highImpact: true,
-      rawInput: { assetId: "ask-app", draftId: draft.id },
+      rawInput: { assetId: "ask-app" },
       signal: ac2.signal,
     });
 
-    // Superseding p1 cancels it automatically, leaving only 1 pending permission card
     expect(await p1).toMatchObject({ approved: false });
     expect(mgr.getSessionSnapshot("ask-app")?.pendingPermissions).toHaveLength(1);
 
-    // Aborting ac2 removes the card cleanly without hanging
     ac2.abort();
     expect(await p2).toMatchObject({ approved: false });
     expect(mgr.getSessionSnapshot("ask-app")?.pendingPermissions).toHaveLength(0);
 
-    // User question prompt resolves cleanly via resolveUserQuestion
     const qAc = new AbortController();
     const qPromise = mgr.requestUserQuestions("ask-app", {
       title: "Choose visual direction",
@@ -700,7 +558,7 @@ acp.agent({ name: "split-agent" })
     const pendingQ = mgr.getSessionSnapshot("ask-app")?.pendingQuestions[0];
     expect(pendingQ).toBeTruthy();
     if (!pendingQ) throw new Error("Expected pending question");
-    await mgr.resolveUserQuestion("ask-app", draft.id, pendingQ.requestId, {
+    await mgr.resolveUserQuestion("ask-app", "main", pendingQ.requestId, {
       answers: [{ questionId: "dir", selectedLabels: ["Editorial"] }],
     });
     expect(await qPromise).toEqual({

@@ -47,23 +47,26 @@ afterEach(async () => {
   }
 });
 
-describe("Ticket 08: Curated Skills, Token/Workspace Export & 10-Page B-End 1-to-N Loop", () => {
-  it("bundles all curated Skills with valid frontmatter and domain vocabulary", async () => {
+describe("Linear Studio Skills, Token/Workspace Export & 10-Page B-End 1-to-N Loop", () => {
+  it("bundles all 10 curated design engineering Skills with valid frontmatter", async () => {
     const skills = listBundledSkills();
     expect(skills.map((s) => s.id)).toEqual([
-      "ds-extract",
-      "ds-author",
-      "design-page",
-      "design-deck",
+      "using-murasaki",
+      "design-discover",
+      "design-architect",
+      "design-craft",
       "design-audit",
-      "design-promote",
+      "design-revise",
+      "design-distill",
+      "design-extract",
+      "design-deck",
       "design-handoff",
     ]);
 
     for (const skill of skills) {
       const content = await readBundledSkill(skill.id);
       expect(content).toContain(`name: ${skill.id}`);
-      expect(content).toContain("## Workflow");
+      expect(content.length).toBeGreaterThan(150);
     }
   });
 
@@ -132,35 +135,22 @@ describe("Ticket 08: Curated Skills, Token/Workspace Export & 10-Page B-End 1-to
     expect(handoff.acceptedDdrs.map((d) => d.id)).toEqual(["ddr-0001", "ddr-0002"]);
   });
 
-  it("completes the 10-page benchmark 1-to-N loop: Req #11 extends Drawer -> audit -> Promote DDR/Pattern -> Req #12 inherits them via MCP", async () => {
+  it("completes the 10-page linear 1-to-N loop: extend DS -> upgrade Project -> author Page 11 -> PageCheck -> Commit milestone", async () => {
     const homeDir = await createTempDir("murasaki-bench-loop-");
     const seeded = await resetBenchmark(homeDir);
     expect(seeded.pageCount).toBe(10);
     expect(seeded.auditPassed).toBe(true);
 
-    // Connect an MCP client mirroring a local Coding Agent (Claude Code)
-    const server = createMurasakiMcpServer({ homeDir });
+    const server = createMurasakiMcpServer({
+      homeDir,
+      requestInlineApproval: async () => ({ approved: true }),
+    });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    const mcpClient = new Client({ name: "claude-code-sim", version: "0.1.0" });
+    const mcpClient = new Client({ name: "claude-code-sim", version: "0.2.0" });
     await Promise.all([server.connect(serverTransport), mcpClient.connect(clientTransport)]);
 
     try {
-      // 1. Requirement #11 starts in an isolated Draft
-      expect(
-        (
-          await runCliCommand(homeDir, [
-            "draft",
-            "create",
-            "b2b-admin-app",
-            "req-11",
-            "--title",
-            "Customer Edit Drawer Flow",
-            "--json",
-          ])
-        ).exitCode,
-      ).toBe(0);
-
-      // Agent inspects DesignSystem via MCP and discovers Drawer is missing
+      // 1. Inspect DS v0.1.0 via MCP and confirm Drawer is absent
       const inspectV1 = await mcpClient.callTool({
         name: "murasaki_inspect",
         arguments: { kind: "design-system", designSystemId: "b2b-admin-ds", version: "0.1.0" },
@@ -170,17 +160,12 @@ describe("Ticket 08: Curated Skills, Token/Workspace Export & 10-Page B-End 1-to
       ) as { snapshot: { components: Array<{ id: string }> } };
       expect(v1Snapshot.snapshot.components.map((c) => c.id)).toEqual(["button"]);
 
-      // 2. Agent invokes ds-author flow: propose Drawer Product Component + entity-edit-drawer Pattern
-      const propDrawerRes = await mcpClient.callTool({
-        name: "murasaki_propose_governance",
-        arguments: {
-          projectId: "b2b-admin-app",
-          draftId: "req-11",
-          id: "prop-req11-drawer",
-          kind: "component",
-          scope: "design-system",
-          title: "Add ProductDrawer for multi-field editing",
-          payload: {
+      // 2. Extend DS with Drawer component + entity-edit-drawer pattern + ddr-0003 and release v0.2.0
+      const dsRoot = path.join(homeDir, "design-systems", "b2b-admin-ds", "main");
+      await writeFile(
+        path.join(dsRoot, "components", "drawer.component.json"),
+        JSON.stringify(
+          {
             id: "drawer",
             name: "Drawer",
             description: "Slide-over right drawer with sticky footer.",
@@ -191,94 +176,62 @@ describe("Ticket 08: Curated Skills, Token/Workspace Export & 10-Page B-End 1-to
               instead: [{ scenario: "Destructive confirm", use: "destructive-confirm-modal" }],
             },
           },
-        },
-      });
-      expect(propDrawerRes.isError).not.toBe(true);
-
-      const propPatternRes = await mcpClient.callTool({
-        name: "murasaki_propose_governance",
-        arguments: {
-          projectId: "b2b-admin-app",
-          draftId: "req-11",
-          id: "prop-req11-pattern",
-          kind: "pattern",
-          scope: "design-system",
-          title: "Add entity-edit-drawer Pattern",
-          payload: {
-            id: "entity-edit-drawer",
-            name: "Entity Edit Drawer",
-            description: "640px slide-over drawer with sticky footer actions.",
-            slots: [
-              { name: "header", required: true, description: "Title and close trigger" },
-              { name: "form", required: true, description: "Structured >5 field form" },
-              { name: "footer", required: true, description: "Cancel left, primary submit right" },
-            ],
-            triggers: ["Edit button on CRUD list row"],
-            components: ["drawer", "button"],
-          },
-        },
-      });
-      expect(propPatternRes.isError).not.toBe(true);
-
-      // Human reviewer confirms Promote -> DesignSystem releases v0.2.0 & v0.3.0, Project upgrades
-      expect(
-        (
-          await runCliCommand(homeDir, [
-            "governance",
-            "promote",
-            "b2b-admin-app",
-            "prop-req11-drawer",
-            "--draft",
-            "req-11",
-            "--bump",
-            "minor",
-            "--json",
-          ])
-        ).exitCode,
-      ).toBe(0);
-
-      expect(
-        (
-          await runCliCommand(homeDir, [
-            "governance",
-            "promote",
-            "b2b-admin-app",
-            "prop-req11-pattern",
-            "--draft",
-            "req-11",
-            "--bump",
-            "minor",
-            "--json",
-          ])
-        ).exitCode,
-      ).toBe(0);
-
-      // Close req-11 temporarily or upgrade Project to 0.3.0 and continue in fresh req-11-page Draft
-      expect(
-        (await runCliCommand(homeDir, ["draft", "discard", "b2b-admin-app", "req-11", "--json"]))
-          .exitCode,
-      ).toBe(0);
-      expect(
-        (await runCliCommand(homeDir, ["project", "upgrade", "b2b-admin-app", "0.3.0", "--json"]))
-          .exitCode,
-      ).toBe(0);
-      const create11Res = await runCliCommand(homeDir, [
-        "draft",
-        "create",
-        "b2b-admin-app",
-        "req-11-impl",
-        "--title",
-        "Implement Requirement 11 with Drawer",
-        "--json",
-      ]);
-      expect(create11Res.exitCode).toBe(0);
-      const create11Payload = JSON.parse(create11Res.stdout) as {
-        draft: { worktreePath: string };
+          null,
+          2,
+        ),
+      );
+      const patternsPath = path.join(dsRoot, "patterns", "index.json");
+      const patternsJson = JSON.parse(await readFile(patternsPath, "utf8")) as {
+        patterns: unknown[];
       };
-      const draft11 = create11Payload.draft;
+      patternsJson.patterns.push({
+        id: "entity-edit-drawer",
+        name: "Entity Edit Drawer",
+        description: "640px slide-over drawer with sticky footer actions.",
+        slots: [
+          { name: "header", required: true, description: "Title and close trigger" },
+          { name: "form", required: true, description: "Structured >5 field form" },
+          { name: "footer", required: true, description: "Cancel left, primary submit right" },
+        ],
+        triggers: ["Edit button on CRUD list row"],
+        components: ["drawer", "button"],
+      });
+      await writeFile(patternsPath, JSON.stringify(patternsJson, null, 2));
 
-      // Agent authors Drawer component + Page 11 natively inside active Draft worktree
-      const drawerPath = path.join(draft11.worktreePath, "src/components/Drawer.tsx");
+      const ddrPath = path.join(dsRoot, "ddr", "index.json");
+      const ddrJson = JSON.parse(await readFile(ddrPath, "utf8")) as { ddrs: unknown[] };
+      ddrJson.ddrs.push({
+        id: "ddr-0003",
+        title: "Use 640px Drawer for >5 field edits",
+        status: "Accepted",
+        rationale: "Validated in Requirement 11 customer directory editing flow.",
+        decision: "Forms with >5 fields use 640px Drawer via entity-edit-drawer pattern.",
+        createdAt: new Date().toISOString(),
+      });
+      await writeFile(ddrPath, JSON.stringify(ddrJson, null, 2));
+
+      expect(
+        (
+          await runCliCommand(homeDir, [
+            "ds",
+            "release",
+            "b2b-admin-ds",
+            "--bump",
+            "minor",
+            "--notes",
+            "Add Drawer, entity-edit-drawer & ddr-0003",
+            "--json",
+          ])
+        ).exitCode,
+      ).toBe(0);
+
+      expect(
+        (await runCliCommand(homeDir, ["project", "upgrade", "b2b-admin-app", "0.2.0", "--json"]))
+          .exitCode,
+      ).toBe(0);
+
+      // 3. Author Drawer + Page 11 directly in the linear project workspace
+      const drawerPath = path.join(seeded.projectSandboxPath, "src/components/Drawer.tsx");
       await mkdir(path.dirname(drawerPath), { recursive: true });
       await writeFile(
         drawerPath,
@@ -291,8 +244,10 @@ describe("Ticket 08: Curated Skills, Token/Workspace Export & 10-Page B-End 1-to
         "utf8",
       );
 
-      const page11Path = path.join(draft11.worktreePath, "src/pages/CustomerDirectoryPage.tsx");
-      await mkdir(path.dirname(page11Path), { recursive: true });
+      const page11Path = path.join(
+        seeded.projectSandboxPath,
+        "src/pages/CustomerDirectoryPage.tsx",
+      );
       await writeFile(
         page11Path,
         [
@@ -310,91 +265,55 @@ describe("Ticket 08: Curated Skills, Token/Workspace Export & 10-Page B-End 1-to
         "utf8",
       );
 
-      // Baseline Audit passes and DS Delta captures both Button & Drawer + entity-edit-drawer
-      const auditRes = await mcpClient.callTool({
-        name: "murasaki_run_audit",
-        arguments: { projectId: "b2b-admin-app", draftId: "req-11-impl" },
+      // 4. PageCheck sensor detects reused Button + Drawer + entity-edit-drawer with 0 floor errors
+      const checkRes = await mcpClient.callTool({
+        name: "murasaki_check_page",
+        arguments: { projectId: "b2b-admin-app", skipRuntime: true },
       });
-      const auditJson = JSON.parse(
-        (auditRes.content as Array<{ text: string }>)[0]?.text ?? "{}",
+      const checkJson = JSON.parse(
+        (checkRes.content as Array<{ text: string }>)[0]?.text ?? "{}",
       ) as {
         report: {
-          passed: boolean;
-          dsDelta: {
-            addedPages: string[];
+          floor: { syntaxErrors: unknown[] };
+          delta: {
+            changedPages: string[];
             reusedComponents: string[];
             reusedPatterns: string[];
           };
         };
       };
-      expect(auditJson.report.passed).toBe(true);
-      expect(auditJson.report.dsDelta.addedPages).toEqual(["src/pages/CustomerDirectoryPage.tsx"]);
-      expect(auditJson.report.dsDelta.reusedComponents).toEqual(["button", "drawer"]);
-      expect(auditJson.report.dsDelta.reusedPatterns).toContain("entity-edit-drawer");
+      expect(checkJson.report.floor.syntaxErrors).toEqual([]);
+      expect(checkJson.report.delta.changedPages).toContain("src/pages/CustomerDirectoryPage.tsx");
+      expect(checkJson.report.delta.reusedComponents).toEqual(
+        expect.arrayContaining(["button", "drawer"]),
+      );
+      expect(checkJson.report.delta.reusedPatterns).toContain("entity-edit-drawer");
 
-      // Propose new DDR during Req #11 review, Promote upstream to v0.4.0, merge Req #11, upgrade Project
-      await mcpClient.callTool({
-        name: "murasaki_propose_governance",
+      // 5. Commit structured milestone via murasaki_commit
+      const commitRes = await mcpClient.callTool({
+        name: "murasaki_commit",
         arguments: {
-          projectId: "b2b-admin-app",
-          draftId: "req-11-impl",
-          id: "prop-ddr-0003",
-          kind: "ddr",
-          scope: "design-system",
-          title: "Use 640px Drawer for >5 field edits",
-          payload: {
-            id: "ddr-0003",
-            rationale: "Validated in Requirement 11 customer directory editing flow.",
-            decision: "Forms with >5 fields use 640px Drawer via entity-edit-drawer pattern.",
-          },
+          assetKind: "project",
+          assetId: "b2b-admin-app",
+          type: "page",
+          title: "Implement CustomerDirectoryPage with Drawer",
+          summary: "Added customer directory list with 640px slide-over edit drawer.",
+          systemUpdates: ["drawer", "entity-edit-drawer", "ddr-0003"],
         },
       });
+      const commitJson = JSON.parse(
+        (commitRes.content as Array<{ text: string }>)[0]?.text ?? "{}",
+      ) as { ok: boolean; milestone: { type: string; title: string } };
+      expect(commitJson.ok).toBe(true);
+      expect(commitJson.milestone.type).toBe("page");
 
-      expect(
-        (
-          await runCliCommand(homeDir, [
-            "governance",
-            "promote",
-            "b2b-admin-app",
-            "prop-ddr-0003",
-            "--draft",
-            "req-11-impl",
-            "--bump",
-            "minor",
-            "--json",
-          ])
-        ).exitCode,
-      ).toBe(0);
-      expect(
-        (await runCliCommand(homeDir, ["draft", "merge", "b2b-admin-app", "req-11-impl", "--json"]))
-          .exitCode,
-      ).toBe(0);
-      expect(
-        (await runCliCommand(homeDir, ["project", "upgrade", "b2b-admin-app", "0.4.0", "--json"]))
-          .exitCode,
-      ).toBe(0);
-
-      // 3. Requirement #12 opens and inspects via MCP -> inherits Drawer, entity-edit-drawer, and ddr-0003!
-      expect(
-        (
-          await runCliCommand(homeDir, [
-            "draft",
-            "create",
-            "b2b-admin-app",
-            "req-12",
-            "--title",
-            "Supplier Edit Page",
-            "--json",
-          ])
-        ).exitCode,
-      ).toBe(0);
-
-      const proj12 = await mcpClient.callTool({
+      // 6. Inspect project via MCP -> inherits Drawer, entity-edit-drawer, ddr-0003, and 11 pages
+      const projInspect = await mcpClient.callTool({
         name: "murasaki_inspect",
-        arguments: { kind: "project", projectId: "b2b-admin-app", draftId: "req-12" },
+        arguments: { kind: "project", projectId: "b2b-admin-app" },
       });
-      const proj12Json = JSON.parse(
-        (proj12.content as Array<{ text: string }>)[0]?.text ?? "{}",
+      const projJson = JSON.parse(
+        (projInspect.content as Array<{ text: string }>)[0]?.text ?? "{}",
       ) as {
         pages: string[];
         designSystemSnapshot: {
@@ -404,18 +323,17 @@ describe("Ticket 08: Curated Skills, Token/Workspace Export & 10-Page B-End 1-to
           ddrs: Array<{ id: string; status: string }>;
         };
       };
-
-      expect(proj12Json.pages).toContain("src/pages/CustomerDirectoryPage.tsx");
-      expect(proj12Json.pages).toHaveLength(11);
-      expect(proj12Json.designSystemSnapshot.manifest.currentVersion).toBe("0.4.0");
-      expect(proj12Json.designSystemSnapshot.components.map((c) => c.id)).toEqual([
+      expect(projJson.pages).toContain("src/pages/CustomerDirectoryPage.tsx");
+      expect(projJson.pages).toHaveLength(11);
+      expect(projJson.designSystemSnapshot.manifest.currentVersion).toBe("0.2.0");
+      expect(projJson.designSystemSnapshot.components.map((c) => c.id)).toEqual([
         "button",
         "drawer",
       ]);
-      expect(proj12Json.designSystemSnapshot.patterns.map((p) => p.id)).toContain(
+      expect(projJson.designSystemSnapshot.patterns.map((p) => p.id)).toContain(
         "entity-edit-drawer",
       );
-      expect(proj12Json.designSystemSnapshot.ddrs.find((d) => d.id === "ddr-0003")?.status).toBe(
+      expect(projJson.designSystemSnapshot.ddrs.find((d) => d.id === "ddr-0003")?.status).toBe(
         "Accepted",
       );
     } finally {

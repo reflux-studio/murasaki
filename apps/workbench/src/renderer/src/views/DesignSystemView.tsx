@@ -1,5 +1,4 @@
 import {
-  AlertTriangleIcon,
   ArrowRightIcon,
   ArrowUpCircleIcon,
   BookOpenIcon,
@@ -8,7 +7,6 @@ import {
   CopyIcon,
   Loader2Icon,
   Maximize2Icon,
-  RefreshCwIcon,
   SearchIcon,
   XIcon,
 } from "lucide-react";
@@ -147,12 +145,10 @@ export function DesignSystemView() {
     workspaceMode,
     selectedProjectId,
     activeDraftId,
-    drafts,
     projects,
     designSystems,
     dsInspection,
     projectResolvedDs,
-    exceptionsResult,
     busy,
     exportTokens,
     exportProjectTokens,
@@ -172,12 +168,9 @@ export function DesignSystemView() {
     () => projects.find((p) => p.id === selectedProjectId) ?? null,
     [projects, selectedProjectId],
   );
-  const dsDraftId = !isProjectMode ? activeDraftId : null;
-  const activeDsDraft = dsDraftId ? (drafts.find((d) => d.id === dsDraftId) ?? null) : null;
-
   // Resolve the active preview server URL (either the project sandbox or standalone DS sandbox)
   const dsId = !isProjectMode ? (dsInspection?.id ?? null) : null;
-  const dsServerKey = dsId ? (dsDraftId ? `ds::${dsId}::${dsDraftId}` : `ds::${dsId}`) : null;
+  const dsServerKey = dsId ? `ds::${dsId}` : null;
   const dsServer = useMemo(
     () => (dsServerKey ? (servers.find((s) => s.alive && s.key === dsServerKey) ?? null) : null),
     [servers, dsServerKey],
@@ -199,9 +192,9 @@ export function DesignSystemView() {
 
   useEffect(() => {
     if (!isProjectMode && dsId && !dsServer) {
-      void ensureDesignSystemServerRunning(dsId, dsDraftId ?? undefined);
+      void ensureDesignSystemServerRunning(dsId);
     }
-  }, [isProjectMode, dsId, dsDraftId, dsServer, ensureDesignSystemServerRunning]);
+  }, [isProjectMode, dsId, dsServer, ensureDesignSystemServerRunning]);
 
   useEffect(() => {
     if (isProjectMode && selectedProjectId && !projectServer) {
@@ -589,15 +582,6 @@ export function DesignSystemView() {
 
   const governanceNav: Array<{ id: DsSection; label: string; count?: number }> = [
     { id: "ddr", label: t("ds.navDdr"), count: allDdrs.length },
-    ...(isProjectMode
-      ? [
-          {
-            id: "exceptions" as const,
-            label: t("ds.navExceptions"),
-            count: exceptionsResult?.exceptions.length ?? 0,
-          },
-        ]
-      : []),
   ];
 
   const tierTitle = (tier: "semantic" | "component" | "primitive") =>
@@ -713,19 +697,15 @@ export function DesignSystemView() {
                 {!isProjectMode && dsInspection && (
                   <span
                     title={
-                      dsDraftId && activeDsDraft
-                        ? activeDsDraft.title
-                        : dsInspection.source === "working"
-                          ? t("common.workingTree")
-                          : (dsInspection.tag ?? `v${dsInspection.version}`)
+                      dsInspection.source === "working"
+                        ? t("common.workingTree")
+                        : (dsInspection.tag ?? `v${dsInspection.version}`)
                     }
                     className="max-w-[240px] truncate rounded-md bg-muted px-2 py-0.5 font-mono text-xs text-muted-foreground"
                   >
-                    {dsDraftId && activeDsDraft
-                      ? activeDsDraft.title
-                      : dsInspection.source === "working"
-                        ? t("common.workingTree")
-                        : (dsInspection.tag ?? `v${dsInspection.version}`)}
+                    {dsInspection.source === "working"
+                      ? t("common.workingTree")
+                      : (dsInspection.tag ?? `v${dsInspection.version}`)}
                   </span>
                 )}
               </div>
@@ -1292,16 +1272,109 @@ export function DesignSystemView() {
                       {snapshot.foundation.toneOfVoice}
                     </p>
                     {snapshot.foundation.principles.length > 0 && (
-                      <ul className="mt-3 flex flex-col gap-1.5 border-t pt-3 text-xs text-muted-foreground">
-                        {snapshot.foundation.principles.map((p) => (
-                          <li key={p} className="flex gap-2">
-                            <span className="mt-1.5 size-1 shrink-0 rounded-full bg-foreground/40" />
-                            <span>{p}</span>
-                          </li>
-                        ))}
+                      <ul className="mt-3 flex flex-col gap-2 border-t pt-3 text-xs text-muted-foreground">
+                        {snapshot.foundation.principles.map((p, idx) =>
+                          typeof p === "string" ? (
+                            <li key={p} className="flex gap-2">
+                              <span className="mt-1.5 size-1 shrink-0 rounded-full bg-foreground/40" />
+                              <span>{p}</span>
+                            </li>
+                          ) : (
+                            <li key={p.id || idx} className="flex flex-col gap-0.5">
+                              <div className="flex items-center gap-1.5 font-medium text-foreground">
+                                <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                                  P{p.priority}
+                                </Badge>
+                                <span>{p.title}</span>
+                              </div>
+                              <p className="pl-1 text-muted-foreground">{p.statement}</p>
+                              {p.example && (
+                                <p className="pl-1 text-[11px] text-muted-foreground/80">
+                                  例：{p.example}
+                                </p>
+                              )}
+                            </li>
+                          ),
+                        )}
                       </ul>
                     )}
+                    {(snapshot.foundation.surfaceMode ||
+                      snapshot.foundation.strictness ||
+                      snapshot.foundation.dials) && (
+                      <div className="mt-3 flex flex-wrap gap-1.5 border-t pt-3 text-[11px]">
+                        {snapshot.foundation.surfaceMode && (
+                          <Badge variant="secondary">
+                            表面模式：{snapshot.foundation.surfaceMode}
+                          </Badge>
+                        )}
+                        {snapshot.foundation.strictness && (
+                          <Badge variant="secondary">
+                            严格度：{snapshot.foundation.strictness}
+                          </Badge>
+                        )}
+                        {snapshot.foundation.dials && (
+                          <Badge variant="outline">
+                            旋钮：变化 {snapshot.foundation.dials.variance}/5 · 动效{" "}
+                            {snapshot.foundation.dials.motion}/5 · 密度{" "}
+                            {snapshot.foundation.dials.density}/5
+                          </Badge>
+                        )}
+                      </div>
+                    )}
                   </div>
+
+                  {snapshot.perceptual && (
+                    <div className="rounded-xl border p-4 space-y-3">
+                      <div className="text-xs font-medium text-foreground">
+                        感知性模式（Perceptual Patterns）
+                      </div>
+                      {snapshot.perceptual.signaturePatterns.length > 0 && (
+                        <div>
+                          <div className="mb-1 text-[11px] font-medium text-muted-foreground">
+                            标志性模式
+                          </div>
+                          <ul className="space-y-1 text-xs text-muted-foreground">
+                            {snapshot.perceptual.signaturePatterns.map((item) => (
+                              <li key={item}>· {item}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {snapshot.perceptual.antiPatterns.length > 0 && (
+                        <div>
+                          <div className="mb-1 text-[11px] font-medium text-destructive">
+                            反面清单（Anti-Slop）
+                          </div>
+                          <ul className="space-y-1 text-xs text-muted-foreground">
+                            {snapshot.perceptual.antiPatterns.map((item) => (
+                              <li key={item}>× {item}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {snapshot.perceptual.colorRatio.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          {snapshot.perceptual.colorRatio.map((cr) => (
+                            <div
+                              key={cr.role}
+                              className="rounded-md border bg-muted/30 px-2.5 py-1.5 text-[11px]"
+                            >
+                              <span className="font-medium text-foreground">
+                                {cr.role} {cr.proportion}
+                              </span>
+                              <span className="ml-1.5 text-muted-foreground">{cr.guidance}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {snapshot.perceptual.motionFeel && (
+                        <p className="text-xs text-muted-foreground">
+                          <span className="font-medium text-foreground">动效感受：</span>
+                          {snapshot.perceptual.motionFeel}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1528,36 +1601,20 @@ export function DesignSystemView() {
               {/* SECTION: Exceptions */}
               {activeSection === "exceptions" && (
                 <div className="flex flex-col gap-4">
-                  {exceptionsResult && exceptionsResult.upgradeRecommendations.length > 0 && (
-                    <div className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-xs text-amber-700 dark:text-amber-300">
-                      <AlertTriangleIcon className="size-4 shrink-0" />
-                      <span>
-                        {t("ds.exceptionUpgradeAlert", {
-                          count: exceptionsResult.upgradeRecommendations.length,
-                          unit:
-                            exceptionsResult.upgradeRecommendations.length === 1
-                              ? t("ds.patternSingular")
-                              : t("ds.patternPlural"),
-                        })}
-                      </span>
-                    </div>
-                  )}
-
                   <div className="flex flex-col divide-y rounded-xl border">
-                    {!exceptionsResult || exceptionsResult.exceptions.length === 0 ? (
+                    {!snapshot.experiments || snapshot.experiments.length === 0 ? (
                       <div className="p-8 text-center text-xs text-muted-foreground">
-                        {t("ds.noExceptions")}
+                        暂无小规模试验记录。首次在单页探索的新样式会暂存于此，跨页复用 2–3
+                        次后可正式沉淀进设计体系。
                       </div>
                     ) : (
-                      exceptionsResult.exceptions.map((ex) => (
+                      snapshot.experiments.map((ex) => (
                         <div key={ex.id} className="flex flex-col gap-1 p-4 text-xs">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="font-mono font-medium text-foreground">
-                              {ex.targetRule}
-                            </span>
-                            <span className="font-mono text-[11px] text-muted-foreground">
-                              {ex.page} · {ex.element}
-                            </span>
+                            <span className="font-medium text-foreground">{ex.title}</span>
+                            <Badge variant="outline" className="text-[10px]">
+                              {ex.page} · 复用 {ex.reuseCount} 次
+                            </Badge>
                           </div>
                           <p className="text-muted-foreground">{ex.reason}</p>
                         </div>
@@ -1620,15 +1677,6 @@ export function DesignSystemView() {
                       </ToggleGroupItem>
                     </ToggleGroup>
                   )}
-                  <Button
-                    size="icon-xs"
-                    variant="outline"
-                    onClick={() => sandboxRefs.current.get("fullscreen")?.reload()}
-                    title={t("ds.reloadPreview")}
-                    aria-label={t("ds.reloadPreview")}
-                  >
-                    <RefreshCwIcon />
-                  </Button>
                 </div>
               </div>
               <div

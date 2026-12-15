@@ -3,8 +3,8 @@ import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import {
-  AuditService,
   DesignSystemService,
+  PageCheckService,
   ProjectService,
   writeJsonAtomic,
 } from "../../packages/core/dist/index.js";
@@ -237,10 +237,16 @@ export async function resetBenchmark(homeDir) {
     { cwd: project.sandboxPath },
   );
 
-  const auditService = new AuditService({ homeDir: resolvedHome, projectService });
-  const audit = await auditService.runAudit("b2b-admin-app", { runTypecheck: false });
-  if (!audit.passed) {
-    throw new Error(`Benchmark baseline failed Baseline Audit: ${JSON.stringify(audit.blockingIssues)}`);
+  const pageCheckService = new PageCheckService({ homeDir: resolvedHome, projectService });
+  const report = await pageCheckService.checkPage({
+    projectId: "b2b-admin-app",
+    skipRuntime: true,
+    runTypecheck: false,
+  });
+  const passed =
+    report.floor.syntaxErrors.length === 0 && report.floor.typecheckErrors.length === 0;
+  if (!passed) {
+    throw new Error(`Benchmark baseline failed PageCheck: ${JSON.stringify(report.floor)}`);
   }
 
   return {
@@ -249,7 +255,7 @@ export async function resetBenchmark(homeDir) {
     projectId: project.id,
     projectSandboxPath: project.sandboxPath,
     pageCount: BENCHMARK_PAGES.length,
-    auditPassed: audit.passed,
+    auditPassed: passed,
   };
 }
 

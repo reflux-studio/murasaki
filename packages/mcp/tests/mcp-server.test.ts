@@ -1,17 +1,16 @@
-import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { CommentService, DesignSystemService, DraftService, ProjectService } from "@murasaki/core";
+import { CommentService, DesignSystemService, ProjectService } from "@murasaki/core";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createMurasakiMcpServer,
   type McpAskUserQuestionInput,
-  type McpDraftLifecycleEvent,
   type McpInlineApprovalRequest,
+  type McpTimelineChangedEvent,
   startMurasakiLoopbackMcpServer,
 } from "../src/index.js";
 
@@ -32,7 +31,7 @@ afterEach(async () => {
   }
 });
 
-describe("Unified Murasaki MCP Server (Governance + Live Preview + Comments)", () => {
+describe("Unified Murasaki MCP Server (Linear Studio: Commit + PageCheck + Preview + Comments)", () => {
   async function setupConnectedMcp() {
     const homeDir = await createTempHome();
     const dsService = new DesignSystemService({ homeDir });
@@ -46,22 +45,15 @@ describe("Unified Murasaki MCP Server (Governance + Live Preview + Comments)", (
       designSystemId: "acme-ds",
     });
 
-    const draftService = new DraftService({ homeDir, projectService });
-    const draft = await draftService.create("admin-app", {
-      id: "req-11",
-      title: "Requirement 11",
-    });
-
     const server = createMurasakiMcpServer({ homeDir });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    const client = new Client({ name: "murasaki-test-client", version: "0.1.0" });
+    const client = new Client({ name: "murasaki-test-client", version: "0.2.0" });
 
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
 
     return {
       homeDir,
       proj,
-      draft,
       client,
       close: async () => {
         await client.close();
@@ -70,7 +62,7 @@ describe("Unified Murasaki MCP Server (Governance + Live Preview + Comments)", (
     };
   }
 
-  it("exposes live preview, comments, inspect, audit, governance, and pure Draft lifecycle tools", async () => {
+  it("exposes live preview, comments, inspect, page check, timeline, commit, and ask_user tools without draft or raw git tools", async () => {
     const ctx = await setupConnectedMcp();
     try {
       const { tools } = await ctx.client.listTools();
@@ -80,24 +72,22 @@ describe("Unified Murasaki MCP Server (Governance + Live Preview + Comments)", (
         "comment_list",
         "comment_reply",
         "murasaki_ask_user",
-        "murasaki_discard_draft",
-        "murasaki_finalize_draft",
+        "murasaki_check_page",
+        "murasaki_commit",
         "murasaki_inspect",
-        "murasaki_open_draft",
-        "murasaki_propose_governance",
-        "murasaki_run_audit",
+        "murasaki_timeline",
         "preview_console",
         "preview_inspect",
         "preview_interact",
         "preview_screenshot",
       ]);
-      expect(names).not.toContain("murasaki_edit_draft");
-      expect(names).not.toContain("murasaki_propose_change");
-      expect(names.some((n) => /merge|release|git/i.test(n))).toBe(false);
+      expect(names.some((n) => /draft|merge|git|governance|audit/i.test(n))).toBe(false);
 
       const byName = new Map(tools.map((t) => [t.name, t]));
       expect(byName.get("murasaki_ask_user")?.annotations?.readOnlyHint).toBe(true);
       expect(byName.get("murasaki_inspect")?.annotations?.readOnlyHint).toBe(true);
+      expect(byName.get("murasaki_check_page")?.annotations?.readOnlyHint).toBe(true);
+      expect(byName.get("murasaki_timeline")?.annotations?.readOnlyHint).toBe(true);
       expect(byName.get("comment_list")?.annotations?.readOnlyHint).toBe(true);
       expect(byName.get("preview_inspect")?.annotations?.readOnlyHint).toBe(true);
       expect(byName.get("preview_screenshot")?.annotations?.readOnlyHint).toBe(true);
@@ -107,10 +97,9 @@ describe("Unified Murasaki MCP Server (Governance + Live Preview + Comments)", (
     }
   });
 
-  it("inspects DS assets, audits native worktree edits, and submits Proposed governance records", async () => {
+  it("inspects DS assets and runs murasaki_check_page on linear workspace edits", async () => {
     const ctx = await setupConnectedMcp();
     try {
-      // 1. Inspect DesignSystem
       const dsRes = await ctx.client.callTool({
         name: "murasaki_inspect",
         arguments: { kind: "design-system", designSystemId: "acme-ds", version: "0.1.0" },
@@ -119,19 +108,7 @@ describe("Unified Murasaki MCP Server (Governance + Live Preview + Comments)", (
       const dsText = (dsRes.content as Array<{ text: string }>)[0]?.text ?? "";
       expect(JSON.parse(dsText).version).toBe("0.1.0");
 
-      // 2. Worktree file reading uses Agent native Read; "file" kind is rejected
-      const fileInspectRes = await ctx.client.callTool({
-        name: "murasaki_inspect",
-        arguments: {
-          kind: "file" as never,
-          projectId: "admin-app",
-          draftId: "req-11",
-        },
-      });
-      expect(fileInspectRes.isError).toBe(true);
-
-      // 3. Agent edits file natively inside active Draft worktree, then audits via MCP
-      const pagePath = path.join(ctx.draft.worktreePath, "src/pages/McpCreatedPage.tsx");
+      const pagePath = path.join(ctx.proj.sandboxPath, "src/pages/McpCreatedPage.tsx");
       await mkdir(path.dirname(pagePath), { recursive: true });
       await writeFile(
         pagePath,
@@ -143,53 +120,22 @@ describe("Unified Murasaki MCP Server (Governance + Live Preview + Comments)", (
         ].join("\n"),
         "utf8",
       );
-      expect(existsSync(path.join(ctx.proj.sandboxPath, "src/pages/McpCreatedPage.tsx"))).toBe(
-        false,
-      );
 
-      // 4. Run Audit on active Draft
-      const auditRes = await ctx.client.callTool({
-        name: "murasaki_run_audit",
-        arguments: { projectId: "admin-app", draftId: "req-11" },
+      const checkRes = await ctx.client.callTool({
+        name: "murasaki_check_page",
+        arguments: { projectId: "admin-app", skipRuntime: true },
       });
-      expect(auditRes.isError).not.toBe(true);
-      const auditJson = JSON.parse(
-        (auditRes.content as Array<{ text: string }>)[0]?.text ?? "{}",
+      expect(checkRes.isError).not.toBe(true);
+      const checkJson = JSON.parse(
+        (checkRes.content as Array<{ text: string }>)[0]?.text ?? "{}",
       ) as {
-        report: { passed: boolean; dsDelta: { addedPages: string[] } };
+        report: {
+          floor: { syntaxErrors: unknown[] };
+          delta: { changedPages: string[] };
+        };
       };
-      expect(auditJson.report.passed).toBe(true);
-      expect(auditJson.report.dsDelta.addedPages).toContain("src/pages/McpCreatedPage.tsx");
-
-      // 5. Submit Proposed governance change (must remain Proposed, not Accepted)
-      const propRes = await ctx.client.callTool({
-        name: "murasaki_propose_governance",
-        arguments: {
-          projectId: "admin-app",
-          draftId: "req-11",
-          kind: "ddr",
-          scope: "project",
-          title: "Primary save action uses primary Button",
-          payload: {
-            id: "ddr-mcp-1",
-            rationale: "Consistent form submission affordance",
-            decision: "Use Button variant=primary for Save actions",
-          },
-        },
-      });
-      expect(propRes.isError).not.toBe(true);
-      const propJson = JSON.parse(
-        (propRes.content as Array<{ text: string }>)[0]?.text ?? "{}",
-      ) as {
-        proposal: { status: string };
-      };
-      expect(propJson.proposal.status).toBe("Proposed");
-
-      const ddrRaw = await readFile(
-        path.join(ctx.draft.worktreePath, ".murasaki", "ddr.json"),
-        "utf8",
-      );
-      expect(JSON.parse(ddrRaw).ddrs).toEqual([]);
+      expect(checkJson.report.floor.syntaxErrors).toEqual([]);
+      expect(checkJson.report.delta.changedPages).toContain("src/pages/McpCreatedPage.tsx");
     } finally {
       await ctx.close();
     }
@@ -208,14 +154,8 @@ describe("Unified Murasaki MCP Server (Governance + Live Preview + Comments)", (
       designSystemId: "acme-ds",
     });
 
-    const draftService = new DraftService({ homeDir, projectService });
-    await draftService.create("admin-app", {
-      id: "req-11",
-      title: "Requirement 11",
-    });
-
-    const commentService = new CommentService({ homeDir, draftService });
-    const created = await commentService.create("admin-app", "req-11", {
+    const commentService = new CommentService({ homeDir, projectService });
+    const created = await commentService.create("admin-app", "main", {
       anchor: { kind: "point", frameId: "home", xPercent: 50, yPercent: 25 },
       body: "Tighten card spacing here",
     });
@@ -228,7 +168,6 @@ describe("Unified Murasaki MCP Server (Governance + Live Preview + Comments)", (
     });
 
     try {
-      // Unauthenticated & bad token requests MUST fail with 401
       const unauth = await fetch(loopback.url, { method: "POST", body: "{}" });
       expect(unauth.status).toBe(401);
 
@@ -239,7 +178,6 @@ describe("Unified Murasaki MCP Server (Governance + Live Preview + Comments)", (
       });
       expect(wrongToken.status).toBe(401);
 
-      // Connect MCP client with valid Bearer token
       const transport = new StreamableHTTPClientTransport(new URL(loopback.url), {
         requestInit: {
           headers: {
@@ -247,13 +185,13 @@ describe("Unified Murasaki MCP Server (Governance + Live Preview + Comments)", (
           },
         },
       });
-      const client = new Client({ name: "loopback-test-client", version: "0.1.0" });
+      const client = new Client({ name: "loopback-test-client", version: "0.2.0" });
       await client.connect(transport);
 
       try {
         const listRes = await client.callTool({
           name: "comment_list",
-          arguments: { projectId: "admin-app", draftId: "req-11", includeClosed: false },
+          arguments: { projectId: "admin-app", includeClosed: false },
         });
         expect(listRes.isError).not.toBe(true);
         const listJson = JSON.parse(
@@ -265,7 +203,6 @@ describe("Unified Murasaki MCP Server (Governance + Live Preview + Comments)", (
           name: "comment_reply",
           arguments: {
             projectId: "admin-app",
-            draftId: "req-11",
             commentId: created.id,
             body: "Reduced card padding to --primitive-space-4.",
             authorName: "Codex",
@@ -289,7 +226,6 @@ describe("Unified Murasaki MCP Server (Governance + Live Preview + Comments)", (
           name: "comment_close",
           arguments: {
             projectId: "admin-app",
-            draftId: "req-11",
             commentId: created.id,
           },
         });
@@ -307,153 +243,34 @@ describe("Unified Murasaki MCP Server (Governance + Live Preview + Comments)", (
     }
   });
 
-  it("opens, inspects, finalizes, and discards single-asset Drafts via inline approval hooks", async () => {
+  it("requires inline human approval on murasaki_commit, writes structured timeline milestones, and serves murasaki_ask_user", async () => {
     const homeDir = await createTempHome();
     const dsService = new DesignSystemService({ homeDir });
     await dsService.init({ id: "acme-ds", name: "Acme DS" });
     await dsService.release("acme-ds", { version: "0.1.0" });
 
     const projectService = new ProjectService({ homeDir, designSystemService: dsService });
-    await projectService.init({
+    const proj = await projectService.init({
       id: "crm-web",
       name: "CRM Web",
       designSystemId: "acme-ds",
     });
 
     const approvals: McpInlineApprovalRequest[] = [];
-    const lifecycleEvents: McpDraftLifecycleEvent[] = [];
+    const timelineEvents: McpTimelineChangedEvent[] = [];
+    const askedPayloads: McpAskUserQuestionInput[] = [];
     let allowNext = false;
 
     const server = createMurasakiMcpServer({
       homeDir,
       requestInlineApproval: async (req) => {
         approvals.push(req);
-        return allowNext ? { approved: true } : { approved: false, reason: "Denied in test" };
+        return allowNext
+          ? { approved: true }
+          : { approved: false, reason: "User wants another pass" };
       },
-      onDraftLifecycleChanged: (ev) => {
-        lifecycleEvents.push(ev);
-      },
-    });
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    const client = new Client({ name: "draft-mcp-client", version: "0.1.0" });
-    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-
-    try {
-      // Opening a draft is lightweight & does NOT prompt for approval even when allowNext is false
-      const openRes = await client.callTool({
-        name: "murasaki_open_draft",
-        arguments: {
-          assetKind: "project",
-          assetId: "crm-web",
-          title: "Polish status pills",
-        },
-      });
-      const openJson = JSON.parse(
-        (openRes.content as Array<{ text: string }>)[0]?.text ?? "{}",
-      ) as {
-        ok: boolean;
-        draft: { id: string; worktreePath: string };
-      };
-      expect(openJson.ok).toBe(true);
-      expect(openJson.draft.id).toMatch(/^d-polish-status-pills/);
-      expect(approvals).toHaveLength(0);
-      expect(lifecycleEvents.at(-1)?.action).toBe("opened");
-
-      // Inspect drafts
-      const draftsRes = await client.callTool({
-        name: "murasaki_inspect",
-        arguments: { kind: "drafts", projectId: "crm-web" },
-      });
-      const draftsJson = JSON.parse(
-        (draftsRes.content as Array<{ text: string }>)[0]?.text ?? "{}",
-      ) as { drafts: Array<{ id: string }> };
-      expect(draftsJson.drafts.map((d) => d.id)).toContain(openJson.draft.id);
-
-      // Native edit in worktree -> denied finalize blocks cleanly with highImpact approval
-      await writeFile(
-        path.join(openJson.draft.worktreePath, "src", "pages", "StatusPage.tsx"),
-        "export function StatusPage() { return null; }\n",
-      );
-      const deniedFinalizeRes = await client.callTool({
-        name: "murasaki_finalize_draft",
-        arguments: {
-          assetKind: "project",
-          assetId: "crm-web",
-          draftId: openJson.draft.id,
-          summary: "Cancelled finalize",
-        },
-      });
-      const deniedFinalizeJson = JSON.parse(
-        (deniedFinalizeRes.content as Array<{ text: string }>)[0]?.text ?? "{}",
-      ) as { ok: boolean; cancelled?: boolean };
-      expect(deniedFinalizeJson.ok).toBe(false);
-      expect(deniedFinalizeJson.cancelled).toBe(true);
-      expect(approvals.at(-1)?.highImpact).toBe(true);
-      expect(lifecycleEvents.some((e) => e.action === "finalized")).toBe(false);
-
-      // Approved finalize merges & creates 1 tag
-      allowNext = true;
-      const finalizeRes = await client.callTool({
-        name: "murasaki_finalize_draft",
-        arguments: {
-          assetKind: "project",
-          assetId: "crm-web",
-          draftId: openJson.draft.id,
-          summary: "Polish status pills",
-        },
-      });
-      const finalizeJson = JSON.parse(
-        (finalizeRes.content as Array<{ text: string }>)[0]?.text ?? "{}",
-      ) as { ok: boolean; status: string; versionTag: string };
-      expect(finalizeJson.ok).toBe(true);
-      expect(finalizeJson.status).toBe("finalized");
-      expect(finalizeJson.versionTag).toBe("v0.1.0");
-      expect(approvals.at(-1)?.highImpact).toBe(true);
-      expect(lifecycleEvents.at(-1)?.action).toBe("finalized");
-
-      // Open another draft & discard it
-      const open2 = await client.callTool({
-        name: "murasaki_open_draft",
-        arguments: { assetKind: "design-system", assetId: "acme-ds", title: "Temp DS tweak" },
-      });
-      const open2Json = JSON.parse((open2.content as Array<{ text: string }>)[0]?.text ?? "{}") as {
-        draft: { id: string };
-      };
-      const discardRes = await client.callTool({
-        name: "murasaki_discard_draft",
-        arguments: {
-          assetKind: "design-system",
-          assetId: "acme-ds",
-          draftId: open2Json.draft.id,
-        },
-      });
-      const discardJson = JSON.parse(
-        (discardRes.content as Array<{ text: string }>)[0]?.text ?? "{}",
-      ) as { ok: boolean; draft: { status: string } };
-      expect(discardJson.ok).toBe(true);
-      expect(discardJson.draft.status).toBe("discarded");
-      expect(lifecycleEvents.at(-1)?.action).toBe("discarded");
-    } finally {
-      await client.close();
-      await server.close();
-    }
-  });
-
-  it("blocks forged continueAfterConflict approval bypasses and serves murasaki_ask_user cleanly", async () => {
-    const homeDir = await createTempHome();
-    const dsService = new DesignSystemService({ homeDir });
-    await dsService.init({ id: "acme-ds", name: "Acme DS" });
-    await dsService.release("acme-ds", { version: "0.1.0" });
-    const projectService = new ProjectService({ homeDir, designSystemService: dsService });
-    await projectService.init({ id: "sec-app", name: "Security App", designSystemId: "acme-ds" });
-
-    let approvalCalls = 0;
-    const askedPayloads: McpAskUserQuestionInput[] = [];
-    const server = createMurasakiMcpServer({
-      homeDir,
-      requestInlineApproval: async () => {
-        approvalCalls += 1;
-        return { approved: false, reason: "Approval explicitly required" };
+      onTimelineChanged: (ev) => {
+        timelineEvents.push(ev);
       },
       requestUserQuestions: async (input) => {
         askedPayloads.push(input);
@@ -464,45 +281,76 @@ describe("Unified Murasaki MCP Server (Governance + Live Preview + Comments)", (
       },
     });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    const client = new Client({ name: "murasaki-security-test", version: "0.1.0" });
+    const client = new Client({ name: "commit-mcp-client", version: "0.2.0" });
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
 
     try {
-      const openRes = await client.callTool({
-        name: "murasaki_open_draft",
-        arguments: { assetKind: "project", assetId: "sec-app", title: "Safety check" },
-      });
-      const openJson = JSON.parse(
-        (openRes.content as Array<{ text: string }>)[0]?.text ?? "{}",
-      ) as {
-        draft: { id: string };
-      };
+      await writeFile(
+        path.join(proj.sandboxPath, "src", "pages", "StatusPage.tsx"),
+        "export function StatusPage() { return <main>Status</main>; }\n",
+      );
 
-      // Forging continueAfterConflict: true MUST still invoke requestInlineApproval
-      const finalizeRes = await client.callTool({
-        name: "murasaki_finalize_draft",
+      // Denied commit MUST not commit and MUST mark highImpact: true
+      const deniedRes = await client.callTool({
+        name: "murasaki_commit",
         arguments: {
           assetKind: "project",
-          assetId: "sec-app",
-          draftId: openJson.draft.id,
-          summary: "Bypass attempt",
-          continueAfterConflict: true,
+          assetId: "crm-web",
+          type: "page",
+          title: "Add StatusPage",
+          summary: "Added live status overview page.",
         },
       });
-      const finalizeJson = JSON.parse(
-        (finalizeRes.content as Array<{ text: string }>)[0]?.text ?? "{}",
+      const deniedJson = JSON.parse(
+        (deniedRes.content as Array<{ text: string }>)[0]?.text ?? "{}",
       ) as { ok: boolean; cancelled?: boolean };
-      expect(approvalCalls).toBe(1);
-      expect(finalizeJson.ok).toBe(false);
-      expect(finalizeJson.cancelled).toBe(true);
+      expect(deniedJson.ok).toBe(false);
+      expect(deniedJson.cancelled).toBe(true);
+      expect(approvals.at(-1)?.highImpact).toBe(true);
+      expect(timelineEvents).toHaveLength(0);
+
+      // Approved commit creates milestone and fires onTimelineChanged
+      allowNext = true;
+      const commitRes = await client.callTool({
+        name: "murasaki_commit",
+        arguments: {
+          assetKind: "project",
+          assetId: "crm-web",
+          type: "page",
+          title: "Add StatusPage",
+          summary: "Added live status overview page.",
+        },
+      });
+      const commitJson = JSON.parse(
+        (commitRes.content as Array<{ text: string }>)[0]?.text ?? "{}",
+      ) as { ok: boolean; milestone: { type: string; title: string; shortSha: string } };
+      expect(commitJson.ok).toBe(true);
+      expect(commitJson.milestone.type).toBe("page");
+      expect(commitJson.milestone.title).toBe("Add StatusPage");
+      expect(timelineEvents).toHaveLength(1);
+      expect(timelineEvents[0]?.action).toBe("committed");
+
+      // Inspect timeline via murasaki_timeline
+      const tlRes = await client.callTool({
+        name: "murasaki_timeline",
+        arguments: { assetKind: "project", assetId: "crm-web" },
+      });
+      const tlJson = JSON.parse((tlRes.content as Array<{ text: string }>)[0]?.text ?? "{}") as {
+        timeline: {
+          hasUncommittedChanges: boolean;
+          milestones: Array<{ type: string; title: string }>;
+        };
+      };
+      expect(tlJson.timeline.hasUncommittedChanges).toBe(false);
+      expect(tlJson.timeline.milestones[0]?.type).toBe("page");
+      expect(tlJson.timeline.milestones[0]?.title).toBe("Add StatusPage");
 
       // Interactive question tool returns structured answers and forwards frameId
       const askRes = await client.callTool({
         name: "murasaki_ask_user",
         arguments: {
           assetKind: "project",
-          assetId: "sec-app",
-          draftId: openJson.draft.id,
+          assetId: "crm-web",
           title: "Choose direction",
           questions: [
             {

@@ -5,6 +5,7 @@ import {
   BoxIcon,
   CheckIcon,
   ChevronsUpDownIcon,
+  HistoryIcon,
   PanelLeftIcon,
   SettingsIcon,
   Trash2Icon,
@@ -15,6 +16,7 @@ import { toast } from "sonner";
 import { AcpSidebar } from "@/components/AcpSidebar";
 import { MurasakiLogo } from "@/components/BrandIcons";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { TimelineDrawer } from "@/components/TimelineDrawer";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -45,7 +47,6 @@ import {
 } from "@/store/workbench-store";
 import { CanvasPreviewView } from "@/views/CanvasPreviewView";
 import { DesignSystemView } from "@/views/DesignSystemView";
-import { ReviewDiffView } from "@/views/ReviewDiffView";
 import { SettingsView } from "@/views/SettingsView";
 import { StudioHomeView } from "@/views/StudioHomeView";
 
@@ -68,12 +69,20 @@ export function App() {
     projectResolvedDs,
     activeDraftId,
     assetVersions,
+    timeline,
+    timelineOpen,
+    timelineBusy,
+    acpSessions,
     settings,
     systemInfo,
     clearMessages,
     setActiveTab,
     setSidebarOpen,
     setSettingsOpen,
+    setTimelineOpen,
+    refreshTimeline,
+    restoreTimelineSnapshot,
+    forkTimelineSnapshot,
     bootstrapAll,
     refreshDesignSystem,
     openProjectWorkspace,
@@ -83,7 +92,7 @@ export function App() {
     trashProject,
     unbindProjectDesignSystem,
     rebindProjectDesignSystem,
-    handleDraftLifecycleEvent,
+    handleTimelineChangedEvent,
     handleAcpEvent,
   } = useWorkbenchStore();
 
@@ -154,18 +163,18 @@ export function App() {
             void useWorkbenchStore.getState().refreshComments(ev.projectId, ev.draftId);
           })
         : () => undefined;
-    const unsubDraftChanged =
-      typeof window.murasaki.draft?.onChanged === "function"
-        ? window.murasaki.draft.onChanged((ev) => {
-            void handleDraftLifecycleEvent(ev);
+    const unsubTimelineChanged =
+      typeof window.murasaki.timeline?.onChanged === "function"
+        ? window.murasaki.timeline.onChanged((ev) => {
+            void handleTimelineChangedEvent(ev);
           })
         : () => undefined;
     return () => {
       unsubAcp();
       unsubComments();
-      unsubDraftChanged();
+      unsubTimelineChanged();
     };
-  }, [bootstrapAll, handleAcpEvent, handleDraftLifecycleEvent]);
+  }, [bootstrapAll, handleAcpEvent, handleTimelineChangedEvent]);
 
   useEffect(() => {
     applyThemePreference(settings.theme);
@@ -213,7 +222,6 @@ export function App() {
         if (st.workspaceMode === "project") {
           if (e.key === "1") setActiveTab("canvas");
           else if (e.key === "2") setActiveTab("design-system");
-          else if (e.key === "3") setActiveTab("review");
         }
       }
     };
@@ -484,7 +492,6 @@ export function App() {
                   [
                     { id: "canvas", label: t("nav.canvas") },
                     { id: "design-system", label: t("nav.designSystem") },
-                    { id: "review", label: t("nav.review") },
                   ] as Array<{ id: WorkbenchTab; label: string; badgeCount?: number }>
                 ).map((tab) => {
                   const active = activeTab === tab.id;
@@ -513,8 +520,32 @@ export function App() {
             </div>
           )}
 
-          {/* Right: Quiet Utilities (Settings) */}
+          {/* Right: Quiet Utilities (Timeline + Settings) */}
           <div className="app-no-drag flex shrink-0 items-center gap-1.5">
+            {!isHome && !settingsOpen && (
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !timelineOpen;
+                  setTimelineOpen(next);
+                  if (next) void refreshTimeline();
+                }}
+                aria-label="时间轴"
+                title="线性时间轴与历史快照"
+                className={cn(
+                  "relative flex h-7 items-center gap-1.5 rounded-md px-2 text-xs transition-colors",
+                  timelineOpen
+                    ? "bg-accent text-foreground"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                )}
+              >
+                <HistoryIcon className="size-3.5" />
+                <span>时间轴</span>
+                {timeline?.hasUncommittedChanges && (
+                  <span className="size-1.5 rounded-full bg-amber-500" />
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setSettingsOpen(!settingsOpen)}
@@ -731,8 +762,20 @@ export function App() {
                 >
                   {activeTab === "canvas" && <CanvasPreviewView />}
                   {activeTab === "design-system" && <DesignSystemView />}
-                  {activeTab === "review" && <ReviewDiffView />}
                 </ErrorBoundary>
+                <TimelineDrawer
+                  open={timelineOpen}
+                  onOpenChange={setTimelineOpen}
+                  timeline={timeline}
+                  loading={timelineBusy}
+                  isTurnBusy={Object.values(acpSessions).some((s) => s.isRunning)}
+                  onRestore={async (entry) => {
+                    await restoreTimelineSnapshot(entry.ref);
+                  }}
+                  onFork={async (entry) => {
+                    await forkTimelineSnapshot(entry.ref);
+                  }}
+                />
               </main>
             </>
           )}

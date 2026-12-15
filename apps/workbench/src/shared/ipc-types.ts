@@ -21,7 +21,7 @@ import type {
   AgentPermissionMode,
   AgentProtocol,
   AgentProviderOverride,
-  AuditReport,
+  AssetKind,
   CanvasDocument,
   CanvasEdge,
   CanvasFrame,
@@ -30,14 +30,13 @@ import type {
   CanvasNote,
   CanvasPage,
   CaptureRouteResult,
+  CheckPageInput,
   CommentAnchor,
   CommentMessage,
-  CompleteReviewAndMergeInput,
-  CompleteReviewAndMergeResult,
+  CommitMilestoneInput,
+  CommitMilestoneResult,
   ComponentDemo,
   CreateCommentInput,
-  CreateDraftInput,
-  CreateVariationSetInput,
   Ddr,
   DesignComment,
   DesignCommentStatus,
@@ -49,23 +48,18 @@ import type {
   DesignSystemSummary,
   DiscoveredAgentAdapter,
   DiscoveredModule,
-  DomDiffResult,
   DomNodeSnapshot,
-  DraftAssetKind,
-  DraftRecord,
-  ExceptionRecord,
   ExportProjectResult,
-  FinalizeDraftInput,
-  FinalizeDraftResult,
+  ForkSnapshotResult,
   Foundation,
-  GovernanceProposal,
   InitDesignSystemInput,
   InitProjectInput,
   InspectDesignSystemResult,
-  ListExceptionsResult,
   LoadedCanvasResult,
   ManagedServerRecord,
-  OpenDraftInput,
+  MilestoneType,
+  PageCheckReport,
+  PerceptualPatterns,
   PresentationFlow,
   PresentationFlowStep,
   PresentationFlowsDocument,
@@ -77,13 +71,9 @@ import type {
   ProjectTemplateMeta,
   ProjectUpgradePreview,
   ProjectUpgradeResult,
-  PromoteGovernanceInput,
-  PromoteGovernanceResult,
-  ProposeGovernanceInput,
   ProviderEffortChoice,
   ProviderModelChoice,
   ProviderProbeSnapshot,
-  RecordExceptionInput,
   ReleaseDesignSystemInput,
   ReleaseDesignSystemResult,
   ReleaseRecord,
@@ -96,20 +86,19 @@ import type {
   ResolvedPatternItem,
   ResolvedTokenSourceInfo,
   ResolvedWorkspaceDesignSystem,
-  ReviewRefOption,
-  ReviewSessionInfo,
+  RestoreSnapshotResult,
   SaveComponentAndSyncInput,
   SaveComponentAndSyncResult,
   SelectedElementAnchor,
-  StartReviewSessionInput,
+  TimelineEntry,
+  TimelineSnapshot,
   TokenExportFormat,
   TrashFilter,
   UpdateCommentInput,
   UpstreamDesignSystemStatus,
   ValidationResult,
-  VariationSetRecord,
 } from "@murasaki/core";
-import type { McpDraftLifecycleEvent } from "@murasaki/mcp";
+import type { McpTimelineChangedEvent } from "@murasaki/mcp";
 import type { MurasakiSkillEntry, MurasakiSkillId } from "@murasaki/skills";
 
 export type {
@@ -135,7 +124,7 @@ export type {
   AgentPermissionMode,
   AgentProtocol,
   AgentProviderOverride,
-  AuditReport,
+  AssetKind,
   CanvasDocument,
   CanvasEdge,
   CanvasFrame,
@@ -144,14 +133,13 @@ export type {
   CanvasNote,
   CanvasPage,
   CaptureRouteResult,
+  CheckPageInput,
   CommentAnchor,
   CommentMessage,
-  CompleteReviewAndMergeInput,
-  CompleteReviewAndMergeResult,
+  CommitMilestoneInput,
+  CommitMilestoneResult,
   ComponentDemo,
   CreateCommentInput,
-  CreateDraftInput,
-  CreateVariationSetInput,
   Ddr,
   DesignComment,
   DesignCommentStatus,
@@ -163,25 +151,20 @@ export type {
   DesignSystemSummary,
   DiscoveredAgentAdapter,
   DiscoveredModule,
-  DomDiffResult,
   DomNodeSnapshot,
-  DraftAssetKind,
-  DraftRecord,
-  ExceptionRecord,
   ExportProjectResult,
-  FinalizeDraftInput,
-  FinalizeDraftResult,
+  ForkSnapshotResult,
   Foundation,
-  GovernanceProposal,
   InitDesignSystemInput,
   InitProjectInput,
   InspectDesignSystemResult,
-  ListExceptionsResult,
   LoadedCanvasResult,
   ManagedServerRecord,
+  MilestoneType,
   MurasakiSkillEntry,
   MurasakiSkillId,
-  OpenDraftInput,
+  PageCheckReport,
+  PerceptualPatterns,
   PresentationFlow,
   PresentationFlowStep,
   PresentationFlowsDocument,
@@ -193,13 +176,9 @@ export type {
   ProjectTemplateMeta,
   ProjectUpgradePreview,
   ProjectUpgradeResult,
-  PromoteGovernanceInput,
-  PromoteGovernanceResult,
-  ProposeGovernanceInput,
   ProviderEffortChoice,
   ProviderModelChoice,
   ProviderProbeSnapshot,
-  RecordExceptionInput,
   ReleaseDesignSystemInput,
   ReleaseDesignSystemResult,
   ReleaseRecord,
@@ -212,23 +191,23 @@ export type {
   ResolvedPatternItem,
   ResolvedTokenSourceInfo,
   ResolvedWorkspaceDesignSystem,
-  ReviewRefOption,
-  ReviewSessionInfo,
+  RestoreSnapshotResult,
   SaveComponentAndSyncInput,
   SaveComponentAndSyncResult,
   SelectedElementAnchor,
-  StartReviewSessionInput,
+  TimelineEntry,
+  TimelineSnapshot,
   TokenExportFormat,
   TrashFilter,
   UpdateCommentInput,
   UpstreamDesignSystemStatus,
   ValidationResult,
-  VariationSetRecord,
 };
 
-export type DraftLifecycleEvent = McpDraftLifecycleEvent;
+export type TimelineChangedEvent = McpTimelineChangedEvent;
 
 export interface UtilityDeriveMetaResult {
+  kind?: "project" | "design-system";
   title: string;
   slug: string;
   usedUtilityModel: boolean;
@@ -279,6 +258,7 @@ export interface MurasakiDesktopApi {
     list: () => Promise<DesignSystemSummary[]>;
     listTrashed: () => Promise<DesignSystemSummary[]>;
     init: (input: InitDesignSystemInput) => Promise<DesignSystemSummary>;
+    rename: (id: string, name: string) => Promise<DesignSystemSummary>;
     duplicate: (id: string, name?: string) => Promise<DesignSystemSummary>;
     trash: (id: string) => Promise<DesignSystemSummary>;
     restore: (id: string) => Promise<DesignSystemSummary>;
@@ -309,6 +289,7 @@ export interface MurasakiDesktopApi {
     list: () => Promise<ProjectSummary[]>;
     listTrashed: () => Promise<ProjectSummary[]>;
     init: (input: InitProjectInput) => Promise<ProjectSummary>;
+    rename: (id: string, name: string) => Promise<ProjectSummary>;
     duplicate: (id: string, name?: string) => Promise<ProjectSummary>;
     trash: (id: string) => Promise<ProjectSummary>;
     restore: (id: string) => Promise<ProjectSummary>;
@@ -358,34 +339,22 @@ export interface MurasakiDesktopApi {
       dataUrl: string;
     }) => Promise<ChatAttachmentDraft>;
   };
-  draft: {
-    list: (
-      projectId: string,
-      options?: { includeClosed?: boolean },
-    ) => Promise<{ projectId: string; activeDraftId: string | null; drafts: DraftRecord[] }>;
-    create: (projectId: string, input: CreateDraftInput) => Promise<DraftRecord>;
-    switchDraft: (projectId: string, draftId: string) => Promise<DraftRecord>;
-    discard: (projectId: string, draftId: string) => Promise<DraftRecord>;
-    open: (input: OpenDraftInput) => Promise<DraftRecord>;
-    listAsset: (
-      kind: DraftAssetKind,
+  timeline: {
+    list: (assetKind: AssetKind, assetId: string, limit?: number) => Promise<TimelineSnapshot>;
+    commit: (input: CommitMilestoneInput) => Promise<CommitMilestoneResult>;
+    captureCheckpoint: (
+      assetKind: AssetKind,
       assetId: string,
-      options?: { includeClosed?: boolean },
-    ) => Promise<{
-      kind: DraftAssetKind;
-      assetId: string;
-      activeDraftId: string | null;
-      drafts: DraftRecord[];
-    }>;
-    switchAsset: (
-      kind: DraftAssetKind,
+      label: string,
+    ) => Promise<TimelineEntry>;
+    restore: (assetKind: AssetKind, assetId: string, ref: string) => Promise<RestoreSnapshotResult>;
+    fork: (
+      assetKind: AssetKind,
       assetId: string,
-      draftId: string | null,
-    ) => Promise<DraftRecord | null>;
-    finalize: (input: FinalizeDraftInput) => Promise<FinalizeDraftResult>;
-    discardAsset: (kind: DraftAssetKind, assetId: string, draftId: string) => Promise<DraftRecord>;
-    listVersions: (kind: DraftAssetKind, assetId: string) => Promise<ReleaseRecord[]>;
-    onChanged: (listener: (event: DraftLifecycleEvent) => void) => () => void;
+      ref: string,
+      name?: string,
+    ) => Promise<ForkSnapshotResult>;
+    onChanged: (listener: (event: TimelineChangedEvent) => void) => () => void;
   };
   runtime: {
     start: (projectId: string, draftId?: string) => Promise<ManagedServerRecord>;
@@ -465,54 +434,8 @@ export interface MurasakiDesktopApi {
     ) => Promise<{ removed: boolean }>;
     onChanged: (listener: (event: CommentsChangedEvent) => void) => () => void;
   };
-  variations: {
-    list: (projectId: string, draftId: string) => Promise<VariationSetRecord[]>;
-    createSet: (
-      projectId: string,
-      draftId: string,
-      input: CreateVariationSetInput,
-    ) => Promise<VariationSetRecord>;
-    activate: (
-      projectId: string,
-      draftId: string,
-      setId: string,
-      variantId: string,
-    ) => Promise<VariationSetRecord>;
-    keep: (
-      projectId: string,
-      draftId: string,
-      setId: string,
-      variantId?: string,
-    ) => Promise<{ keptVariantId: string; targetFile: string }>;
-    discard: (
-      projectId: string,
-      draftId: string,
-      setId: string,
-    ) => Promise<{ restoredTargetFile: string }>;
-  };
-  audit: {
-    runAudit: (
-      projectId: string,
-      options?: { draftId?: string; runTypecheck?: boolean },
-    ) => Promise<AuditReport>;
-    recordException: (projectId: string, input: RecordExceptionInput) => Promise<ExceptionRecord>;
-    listExceptions: (projectId: string, draftId?: string) => Promise<ListExceptionsResult>;
-    propose: (projectId: string, input: ProposeGovernanceInput) => Promise<GovernanceProposal>;
-    promote: (projectId: string, input: PromoteGovernanceInput) => Promise<PromoteGovernanceResult>;
-  };
-  review: {
-    listRefs: (projectId: string) => Promise<ReviewRefOption[]>;
-    startSession: (input: StartReviewSessionInput) => Promise<ReviewSessionInfo>;
-    stopSession: (input: {
-      projectId: string;
-      draftId?: string | null;
-      stopDraftServer?: boolean;
-    }) => Promise<{ stoppedV1: boolean; stoppedV2: boolean; cleanedWorktree: boolean }>;
-    computeDomDiff: (
-      v1Nodes: DomNodeSnapshot[],
-      v2Nodes: DomNodeSnapshot[],
-    ) => Promise<DomDiffResult>;
-    completeAndMerge: (input: CompleteReviewAndMergeInput) => Promise<CompleteReviewAndMergeResult>;
+  pageCheck: {
+    run: (input: CheckPageInput) => Promise<PageCheckReport>;
   };
   acp: {
     discoverAdapters: () => Promise<DiscoveredAgentAdapter[]>;
@@ -643,9 +566,10 @@ export interface MurasakiDesktopApi {
   };
   utility: {
     deriveMeta: (input: {
-      kind: "project" | "design-system" | "draft";
+      kind: "auto" | "project" | "design-system" | "draft";
       assetId?: string;
       prompt: string;
+      hasSelectedDesignSystem?: boolean;
     }) => Promise<UtilityDeriveMetaResult>;
   };
   system: {

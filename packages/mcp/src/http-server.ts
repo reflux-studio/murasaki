@@ -64,8 +64,6 @@ export async function startMurasakiLoopbackMcpServer(
 ): Promise<MurasakiLoopbackMcpServer> {
   const bearerToken = options.bearerToken ?? randomBytes(32).toString("hex");
   const { port: requestedPort = 0, bearerToken: _ignoredToken, ...serverOptions } = options;
-  const approvedConflictContinuations =
-    serverOptions.approvedConflictContinuations ?? new Map<string, number>();
 
   const httpServer = createServer(async (req, res) => {
     const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -117,7 +115,6 @@ export async function startMurasakiLoopbackMcpServer(
     });
     const mcpServer = createMurasakiMcpServer({
       ...serverOptions,
-      approvedConflictContinuations,
       ...(requestApproval
         ? {
             requestInlineApproval: (input) =>

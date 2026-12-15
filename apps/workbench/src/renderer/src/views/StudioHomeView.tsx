@@ -2,16 +2,23 @@ import {
   ArrowUpIcon,
   BookOpenIcon,
   BoxIcon,
+  CheckIcon,
+  CheckSquareIcon,
   ClockIcon,
   CopyIcon,
+  FileIcon,
   ImageIcon,
   LayoutGridIcon,
+  Loader2Icon,
   MoreHorizontalIcon,
+  PaperclipIcon,
+  PencilIcon,
   PresentationIcon,
   RotateCcwIcon,
   SearchIcon,
   SparklesIcon,
   Trash2Icon,
+  XIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AgentHarnessPicker } from "@/components/AgentHarnessPicker";
@@ -19,6 +26,7 @@ import {
   DesignSystemPicker,
   type DesignSystemSelectionItem,
 } from "@/components/DesignSystemPicker";
+import { ReferenceDirPicker } from "@/components/ReferenceDirPicker";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -29,7 +37,23 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import {
+  Attachment,
+  AttachmentAction,
+  AttachmentActions,
+  AttachmentContent,
+  AttachmentGroup,
+  AttachmentMedia,
+  AttachmentTitle,
+} from "@/components/ui/attachment";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -42,6 +66,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/store/workbench-store";
+import type { ChatAttachmentDraft } from "../../../shared/ipc-types";
 
 type HomeScope = "all" | "projects" | "design-systems";
 
@@ -89,15 +114,19 @@ export function StudioHomeView() {
     createFromHomePrompt,
     initProject,
     ensureProjectPreview,
+    renameProject,
+    renameDesignSystem,
     duplicateProject,
     duplicateDesignSystem,
     trashProject,
+    trashAssetsBatch,
     restoreProject,
     deleteProjectPermanently,
     trashDesignSystem,
     restoreDesignSystem,
     deleteDesignSystemPermanently,
     emptyTrash,
+    systemInfo,
     busy,
   } = useWorkbenchStore();
 
@@ -105,7 +134,15 @@ export function StudioHomeView() {
   const [query, setQuery] = useState("");
   const [promptKind, setPromptKind] = useState<"project" | "design-system">("project");
   const [promptText, setPromptText] = useState("");
+  const [creatingFromPrompt, setCreatingFromPrompt] = useState(false);
   const [promptDesignSystems, setPromptDesignSystems] = useState<DesignSystemSelectionItem[]>([]);
+  const [homeReferenceDirs, setHomeReferenceDirs] = useState<string[]>([]);
+  const [homeAttachments, setHomeAttachments] = useState<ChatAttachmentDraft[]>([]);
+  const [selectedAssetKeys, setSelectedAssetKeys] = useState<Set<string>>(() => new Set());
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [confirmBatchTrash, setConfirmBatchTrash] = useState(false);
+  const [renameTarget, setRenameTarget] = useState<ConfirmAssetTarget | null>(null);
+  const [renameValue, setRenameValue] = useState("");
   const [confirmTrash, setConfirmTrash] = useState<ConfirmAssetTarget | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<ConfirmAssetTarget | null>(null);
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
@@ -138,23 +175,71 @@ export function StudioHomeView() {
     };
   }, [isTrashView, projects, ensureProjectPreview]);
 
-  const filteredProjects = useMemo(() => {
-    if (scope === "design-systems") return [];
+  const filteredGalleryItems = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return projects;
-    return projects.filter(
-      (project) => project.name.toLowerCase().includes(q) || project.id.toLowerCase().includes(q),
-    );
-  }, [projects, scope, query]);
+    const projectItems =
+      scope === "design-systems"
+        ? []
+        : projects
+            .filter(
+              (project) =>
+                !q ||
+                project.name.toLowerCase().includes(q) ||
+                project.id.toLowerCase().includes(q),
+            )
+            .map((project) => ({
+              kind: "project" as const,
+              key: `project:${project.id}`,
+              updatedAt: project.updatedAt || project.createdAt,
+              project,
+            }));
+    const dsItems =
+      scope === "projects"
+        ? []
+        : designSystems
+            .filter(
+              (ds) => !q || ds.name.toLowerCase().includes(q) || ds.id.toLowerCase().includes(q),
+            )
+            .map((ds) => ({
+              kind: "design-system" as const,
+              key: `design-system:${ds.id}`,
+              updatedAt: ds.updatedAt || ds.createdAt,
+              ds,
+            }));
+    return [...projectItems, ...dsItems].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }, [projects, designSystems, scope, query]);
 
-  const filteredDesignSystems = useMemo(() => {
-    if (scope === "projects") return [];
-    const q = query.trim().toLowerCase();
-    if (!q) return designSystems;
-    return designSystems.filter(
-      (ds) => ds.name.toLowerCase().includes(q) || ds.id.toLowerCase().includes(q),
-    );
-  }, [designSystems, scope, query]);
+  const isMultiSelectActive = selectionMode || selectedAssetKeys.size > 0;
+
+  const toggleAssetSelected = (key: string) => {
+    setSelectedAssetKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) {
+        next.delete(key);
+      } else {
+        next.add(key);
+      }
+      return next;
+    });
+  };
+
+  const handleConfirmBatchTrash = async () => {
+    const targets: Array<{ kind: "project" | "design-system"; id: string }> = [];
+    for (const key of selectedAssetKeys) {
+      const sep = key.indexOf(":");
+      if (sep <= 0) continue;
+      const kind = key.slice(0, sep) as "project" | "design-system";
+      const id = key.slice(sep + 1);
+      if (id) targets.push({ kind, id });
+    }
+    setConfirmBatchTrash(false);
+    if (targets.length === 0) return;
+    const ok = await trashAssetsBatch(targets);
+    if (ok) {
+      setSelectedAssetKeys(new Set());
+      setSelectionMode(false);
+    }
+  };
 
   const trashedItems = useMemo(() => {
     const items = [
@@ -215,18 +300,39 @@ export function StudioHomeView() {
 
   const isEmpty = projects.length === 0 && designSystems.length === 0;
 
+  const handleConfirmRename = async () => {
+    if (!renameTarget || !renameValue.trim()) return;
+    const target = renameTarget;
+    const nextName = renameValue.trim();
+    setRenameTarget(null);
+    if (target.kind === "project") {
+      await renameProject(target.id, nextName);
+    } else {
+      await renameDesignSystem(target.id, nextName);
+    }
+  };
+
   const handlePromptCreate = async () => {
     const text = promptText.trim();
-    if (!text || busy) return;
-    const ok = await createFromHomePrompt({
-      kind: promptKind,
-      prompt: text,
-      ...(promptKind === "project" && promptDesignSystems.length > 0
-        ? { designSystems: promptDesignSystems }
-        : {}),
-    });
-    if (ok) {
-      setPromptText("");
+    if (!text || busy || creatingFromPrompt) return;
+    setCreatingFromPrompt(true);
+    try {
+      const ok = await createFromHomePrompt({
+        kind: promptKind,
+        prompt: text,
+        ...(promptKind === "project" && promptDesignSystems.length > 0
+          ? { designSystems: promptDesignSystems }
+          : {}),
+        ...(homeReferenceDirs.length > 0 ? { referenceDirs: homeReferenceDirs } : {}),
+        ...(homeAttachments.length > 0 ? { attachments: homeAttachments } : {}),
+      });
+      if (ok) {
+        setPromptText("");
+        setHomeReferenceDirs([]);
+        setHomeAttachments([]);
+      }
+    } finally {
+      setCreatingFromPrompt(false);
     }
   };
 
@@ -287,6 +393,21 @@ export function StudioHomeView() {
                       </button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="w-44">
+                      <DropdownMenuItem
+                        onSelect={() => {
+                          setRenameValue(project.name);
+                          requestAnimationFrame(() =>
+                            setRenameTarget({
+                              kind: "project",
+                              id: project.id,
+                              name: project.name,
+                            }),
+                          );
+                        }}
+                      >
+                        <PencilIcon className="size-3.5" />
+                        <span>{t("home.rename")}</span>
+                      </DropdownMenuItem>
                       <DropdownMenuItem onClick={() => void duplicateProject(project.id)}>
                         <CopyIcon className="size-3.5" />
                         <span>{t("home.duplicate")}</span>
@@ -345,6 +466,21 @@ export function StudioHomeView() {
                       </button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="w-44">
+                      <DropdownMenuItem
+                        onSelect={() => {
+                          setRenameValue(ds.name);
+                          requestAnimationFrame(() =>
+                            setRenameTarget({
+                              kind: "design-system",
+                              id: ds.id,
+                              name: ds.name,
+                            }),
+                          );
+                        }}
+                      >
+                        <PencilIcon className="size-3.5" />
+                        <span>{t("home.rename")}</span>
+                      </DropdownMenuItem>
                       <DropdownMenuItem onClick={() => void duplicateDesignSystem(ds.id)}>
                         <CopyIcon className="size-3.5" />
                         <span>{t("home.duplicate")}</span>
@@ -433,45 +569,107 @@ export function StudioHomeView() {
           </div>
 
           {!isTrashView && (
-            <section className="rounded-2xl border bg-card p-4 shadow-2xs">
+            <section
+              style={{ viewTransitionName: "murasaki-composer" }}
+              className={cn(
+                "rounded-2xl border bg-card p-4 shadow-2xs transition-all focus-within:border-foreground/25 focus-within:ring-2 focus-within:ring-foreground/5",
+                creatingFromPrompt && "border-foreground/20 ring-2 ring-foreground/5",
+              )}
+            >
               <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-medium text-foreground">
-                  <SparklesIcon className="size-3.5 text-primary" />
-                  <span>{t("home.heroTitle")}</span>
+                  {creatingFromPrompt ? (
+                    <Loader2Icon className="size-3.5 animate-spin text-primary" />
+                  ) : (
+                    <SparklesIcon className="size-3.5 text-primary" />
+                  )}
+                  <span>{creatingFromPrompt ? "正在准备工作区…" : t("home.heroTitle")}</span>
                 </div>
-                <div className="inline-flex h-7 items-center gap-0.5 rounded-lg bg-muted p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setPromptKind("project")}
-                    className={cn(
-                      "inline-flex h-6 items-center gap-1 rounded-md px-2.5 text-xs transition-colors",
-                      promptKind === "project"
-                        ? "bg-card font-medium text-foreground shadow-2xs"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    <BoxIcon className="size-3" />
-                    <span>{t("home.promptModeProject")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPromptKind("design-system")}
-                    className={cn(
-                      "inline-flex h-6 items-center gap-1 rounded-md px-2.5 text-xs transition-colors",
-                      promptKind === "design-system"
-                        ? "bg-card font-medium text-foreground shadow-2xs"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    <BookOpenIcon className="size-3" />
-                    <span>{t("home.promptModeDs")}</span>
-                  </button>
+
+                <div className="flex items-center gap-2">
+                  <ReferenceDirPicker
+                    referenceDirs={homeReferenceDirs}
+                    homeDir={systemInfo?.homeDir}
+                    disabled={busy || creatingFromPrompt}
+                    onAddDir={(dir) =>
+                      setHomeReferenceDirs((prev) => (prev.includes(dir) ? prev : [...prev, dir]))
+                    }
+                    onRemoveDir={(dir) =>
+                      setHomeReferenceDirs((prev) => prev.filter((d) => d !== dir))
+                    }
+                  />
+                  <div className="inline-flex items-center rounded-lg bg-muted p-0.5 text-xs">
+                    <button
+                      type="button"
+                      disabled={creatingFromPrompt}
+                      onClick={() => setPromptKind("project")}
+                      className={cn(
+                        "inline-flex h-6 items-center gap-1.5 rounded-md px-2.5 transition-all",
+                        promptKind === "project"
+                          ? "bg-card font-medium text-foreground shadow-2xs"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      <BoxIcon className="size-3" />
+                      <span>{t("home.promptModeProject")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={creatingFromPrompt}
+                      onClick={() => setPromptKind("design-system")}
+                      className={cn(
+                        "inline-flex h-6 items-center gap-1.5 rounded-md px-2.5 transition-all",
+                        promptKind === "design-system"
+                          ? "bg-card font-medium text-foreground shadow-2xs"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      <BookOpenIcon className="size-3" />
+                      <span>{t("home.promptModeDs")}</span>
+                    </button>
+                  </div>
                 </div>
               </div>
+
+              {homeAttachments.length > 0 && (
+                <AttachmentGroup className="mb-2 gap-1.5">
+                  {homeAttachments.map((att) => (
+                    <Attachment key={att.id} size="xs" title={att.name} className="min-w-0">
+                      <AttachmentMedia variant={att.previewDataUrl ? "image" : "icon"}>
+                        {att.previewDataUrl ? (
+                          <img
+                            src={att.previewDataUrl}
+                            alt={att.name}
+                            className="size-full object-cover"
+                          />
+                        ) : (
+                          <FileIcon />
+                        )}
+                      </AttachmentMedia>
+                      <AttachmentContent>
+                        <AttachmentTitle className="max-w-36 text-[10.5px]">
+                          {att.name}
+                        </AttachmentTitle>
+                      </AttachmentContent>
+                      <AttachmentActions>
+                        <AttachmentAction
+                          onClick={() =>
+                            setHomeAttachments((prev) => prev.filter((item) => item.id !== att.id))
+                          }
+                          title={t("acp.removeAttachmentTooltip")}
+                        >
+                          <XIcon className="size-3" />
+                        </AttachmentAction>
+                      </AttachmentActions>
+                    </Attachment>
+                  ))}
+                </AttachmentGroup>
+              )}
 
               <Textarea
                 rows={3}
                 value={promptText}
+                disabled={creatingFromPrompt}
                 onChange={(e) => setPromptText(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
@@ -481,15 +679,31 @@ export function StudioHomeView() {
                   }
                 }}
                 placeholder={
-                  promptKind === "project"
-                    ? t("home.promptPlaceholderProject")
-                    : t("home.promptPlaceholderDs")
+                  promptKind === "design-system"
+                    ? t("home.promptPlaceholderDs")
+                    : t("home.promptPlaceholderProject")
                 }
                 className="min-h-20 resize-none border-0 bg-muted/35 p-3 text-[13.5px] shadow-none focus-visible:ring-1"
               />
 
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={creatingFromPrompt}
+                    onClick={() => {
+                      void window.murasaki.dialog.pickFiles("__home__").then((items) => {
+                        if (items.length > 0) {
+                          setHomeAttachments((prev) => [...prev, ...items]);
+                        }
+                      });
+                    }}
+                    title={t("acp.attachFilesAction")}
+                    aria-label={t("acp.attachFilesAction")}
+                    className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg border border-transparent bg-muted/55 text-muted-foreground transition-colors hover:border-border hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+                  >
+                    <PaperclipIcon className="size-3.5" />
+                  </button>
                   {promptKind === "project" && (
                     <DesignSystemPicker
                       multiple
@@ -505,11 +719,21 @@ export function StudioHomeView() {
                 </div>
                 <Button
                   size="sm"
-                  disabled={busy || !promptText.trim()}
+                  disabled={busy || creatingFromPrompt || !promptText.trim()}
                   onClick={() => void handlePromptCreate()}
+                  className="min-w-[96px]"
                 >
-                  <ArrowUpIcon data-icon="inline-start" />
-                  {t("home.promptSubmit")}
+                  {creatingFromPrompt ? (
+                    <>
+                      <Loader2Icon data-icon="inline-start" className="animate-spin" />
+                      <span>创建中…</span>
+                    </>
+                  ) : (
+                    <>
+                      <ArrowUpIcon data-icon="inline-start" />
+                      {t("home.promptSubmit")}
+                    </>
+                  )}
                 </Button>
               </div>
             </section>
@@ -730,112 +954,182 @@ export function StudioHomeView() {
                     ))}
                   </div>
 
-                  <div className="relative w-60">
-                    <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                    <Input
-                      value={query}
-                      onChange={(e) => setQuery(e.target.value)}
-                      placeholder={t("home.filterPlaceholder")}
-                      className="h-8 bg-card pl-8 text-xs"
-                    />
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant={isMultiSelectActive ? "secondary" : "ghost"}
+                      onClick={() => {
+                        if (isMultiSelectActive) {
+                          setSelectionMode(false);
+                          setSelectedAssetKeys(new Set());
+                        } else {
+                          setSelectionMode(true);
+                        }
+                      }}
+                      className="h-8 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                    >
+                      <CheckSquareIcon className="size-3.5" />
+                      <span>{isMultiSelectActive ? "完成选择" : "多选"}</span>
+                    </Button>
+                    <div className="relative w-56">
+                      <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                      <Input
+                        value={query}
+                        onChange={(e) => setQuery(e.target.value)}
+                        placeholder={t("home.filterPlaceholder")}
+                        className="h-8 bg-card pl-8 text-xs"
+                      />
+                    </div>
                   </div>
                 </div>
               )}
 
-              {/* Gallery Grid */}
+              {/* Gallery Grid (Sorted by updatedAt DESC) */}
               {!isEmpty && (
-                <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
-                  {/* Project Cards */}
-                  {filteredProjects.map((project) => (
-                    <div key={project.id} className="group relative flex flex-col">
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
+                <div className="grid grid-cols-1 gap-5 pb-14 sm:grid-cols-2 lg:grid-cols-3">
+                  {filteredGalleryItems.map((entry) => {
+                    const isSelected = selectedAssetKeys.has(entry.key);
+                    if (entry.kind === "project") {
+                      const project = entry.project;
+                      return (
+                        <div key={entry.key} className="group relative flex flex-col">
                           <button
                             type="button"
-                            aria-label={t("home.itemActionsAria", { name: project.name })}
-                            className="absolute top-2.5 right-2.5 z-10 flex size-7 items-center justify-center rounded-md border bg-card/90 text-muted-foreground opacity-0 shadow-2xs backdrop-blur-xs transition-opacity hover:bg-card hover:text-foreground group-hover:opacity-100 data-[state=open]:opacity-100"
+                            aria-label={isSelected ? "取消选中" : "选中此项"}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleAssetSelected(entry.key);
+                            }}
+                            className={cn(
+                              "absolute top-2.5 left-2.5 z-10 flex size-6 items-center justify-center rounded-md border transition-all",
+                              isSelected
+                                ? "border-primary bg-primary text-primary-foreground opacity-100 shadow-xs"
+                                : isMultiSelectActive
+                                  ? "border-border/90 bg-card/90 text-transparent opacity-100 backdrop-blur-xs hover:border-foreground/40"
+                                  : "border-border/90 bg-card/90 text-transparent opacity-0 backdrop-blur-xs hover:border-foreground/40 group-hover:opacity-100",
+                            )}
                           >
-                            <MoreHorizontalIcon className="size-3.5" />
+                            <CheckIcon className="size-3.5 stroke-[2.5]" />
                           </button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" className="w-44">
-                          <DropdownMenuItem onClick={() => void duplicateProject(project.id)}>
-                            <CopyIcon className="size-3.5" />
-                            <span>{t("home.duplicate")}</span>
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onSelect={() =>
-                              requestAnimationFrame(() =>
-                                setConfirmTrash({
-                                  kind: "project",
-                                  id: project.id,
-                                  name: project.name,
-                                }),
-                              )
-                            }
-                            className="text-destructive focus:text-destructive"
-                          >
-                            <Trash2Icon className="size-3.5" />
-                            <span>{t("home.moveToTrash")}</span>
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
 
-                      <button
-                        type="button"
-                        onClick={() => void openProjectWorkspace(project.id)}
-                        className="flex flex-1 flex-col text-left"
-                      >
-                        <div className="aspect-[16/10] w-full overflow-hidden rounded-xl border bg-muted/25 shadow-2xs transition-all group-hover:border-foreground/20 group-hover:shadow-sm">
-                          {project.previewDataUrl ? (
-                            <img
-                              src={project.previewDataUrl}
-                              alt={project.name}
-                              className="h-full w-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.015]"
-                            />
-                          ) : (
-                            <div className="canvas-dot-grid flex h-full w-full items-center justify-center px-6 py-4">
-                              <div className="flex items-center gap-2.5">
-                                <div className="flex h-24 w-32 flex-col gap-1.5 rounded-md border bg-card p-2 shadow-2xs transition-transform duration-200 group-hover:-translate-y-0.5">
-                                  <div className="flex items-center justify-between">
-                                    <span className="h-1.5 w-12 rounded-full bg-foreground/20" />
-                                    <span className="h-2.5 w-6 rounded-xs bg-primary/80" />
+                          {!isMultiSelectActive && (
+                            <DropdownMenu>
+                              <DropdownMenuTrigger asChild>
+                                <button
+                                  type="button"
+                                  aria-label={t("home.itemActionsAria", { name: project.name })}
+                                  className="absolute top-2.5 right-2.5 z-10 flex size-7 items-center justify-center rounded-md border bg-card/90 text-muted-foreground opacity-0 shadow-2xs backdrop-blur-xs transition-opacity hover:bg-card hover:text-foreground group-hover:opacity-100 data-[state=open]:opacity-100"
+                                >
+                                  <MoreHorizontalIcon className="size-3.5" />
+                                </button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end" className="w-44">
+                                <DropdownMenuItem
+                                  onSelect={() => {
+                                    setRenameValue(project.name);
+                                    requestAnimationFrame(() =>
+                                      setRenameTarget({
+                                        kind: "project",
+                                        id: project.id,
+                                        name: project.name,
+                                      }),
+                                    );
+                                  }}
+                                >
+                                  <PencilIcon className="size-3.5" />
+                                  <span>{t("home.rename")}</span>
+                                </DropdownMenuItem>
+                                <DropdownMenuItem onClick={() => void duplicateProject(project.id)}>
+                                  <CopyIcon className="size-3.5" />
+                                  <span>{t("home.duplicate")}</span>
+                                </DropdownMenuItem>
+                                <DropdownMenuItem
+                                  onSelect={() =>
+                                    requestAnimationFrame(() =>
+                                      setConfirmTrash({
+                                        kind: "project",
+                                        id: project.id,
+                                        name: project.name,
+                                      }),
+                                    )
+                                  }
+                                  className="text-destructive focus:text-destructive"
+                                >
+                                  <Trash2Icon className="size-3.5" />
+                                  <span>{t("home.moveToTrash")}</span>
+                                </DropdownMenuItem>
+                              </DropdownMenuContent>
+                            </DropdownMenu>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isMultiSelectActive) {
+                                toggleAssetSelected(entry.key);
+                              } else {
+                                void openProjectWorkspace(project.id);
+                              }
+                            }}
+                            className="flex flex-1 flex-col text-left"
+                          >
+                            <div
+                              className={cn(
+                                "aspect-[16/10] w-full overflow-hidden rounded-xl border bg-muted/25 shadow-2xs transition-all",
+                                isSelected
+                                  ? "border-primary ring-2 ring-primary/25"
+                                  : "group-hover:border-foreground/20 group-hover:shadow-sm",
+                              )}
+                            >
+                              {project.previewDataUrl ? (
+                                <img
+                                  src={project.previewDataUrl}
+                                  alt={project.name}
+                                  className="h-full w-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.015]"
+                                />
+                              ) : (
+                                <div className="canvas-dot-grid flex h-full w-full items-center justify-center px-6 py-4">
+                                  <div className="flex items-center gap-2.5">
+                                    <div className="flex h-24 w-32 flex-col gap-1.5 rounded-md border bg-card p-2 shadow-2xs transition-transform duration-200 group-hover:-translate-y-0.5">
+                                      <div className="flex items-center justify-between">
+                                        <span className="h-1.5 w-12 rounded-full bg-foreground/20" />
+                                        <span className="h-2.5 w-6 rounded-xs bg-primary/80" />
+                                      </div>
+                                      <div className="grid grid-cols-2 gap-1.5 pt-1">
+                                        <div className="h-8 rounded-xs border bg-muted/60" />
+                                        <div className="h-8 rounded-xs border bg-muted/60" />
+                                      </div>
+                                      <div className="mt-auto h-3 rounded-xs bg-muted/50" />
+                                    </div>
+                                    <div className="h-px w-4 bg-foreground/20" />
+                                    <div className="flex h-24 w-20 flex-col gap-1.5 rounded-md border bg-card p-2 shadow-2xs transition-transform duration-200 group-hover:-translate-y-0.5">
+                                      <span className="h-1.5 w-10 rounded-full bg-foreground/15" />
+                                      <div className="mt-1 flex-1 rounded-xs border border-dashed bg-muted/40" />
+                                    </div>
                                   </div>
-                                  <div className="grid grid-cols-2 gap-1.5 pt-1">
-                                    <div className="h-8 rounded-xs border bg-muted/60" />
-                                    <div className="h-8 rounded-xs border bg-muted/60" />
-                                  </div>
-                                  <div className="mt-auto h-3 rounded-xs bg-muted/50" />
                                 </div>
-                                <div className="h-px w-4 bg-foreground/20" />
-                                <div className="flex h-24 w-20 flex-col gap-1.5 rounded-md border bg-card p-2 shadow-2xs transition-transform duration-200 group-hover:-translate-y-0.5">
-                                  <span className="h-1.5 w-10 rounded-full bg-foreground/15" />
-                                  <div className="mt-1 flex-1 rounded-xs border border-dashed bg-muted/40" />
-                                </div>
+                              )}
+                            </div>
+
+                            <div className="flex flex-col gap-1 px-0.5 pt-2.5">
+                              <span className="truncate text-[13.5px] font-medium text-foreground">
+                                {project.name}
+                              </span>
+                              <div className="flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground">
+                                <span className="tabular-nums">
+                                  {formatShortDate(entry.updatedAt)}
+                                </span>
+                                <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground">
+                                  {t("home.badgeProject")}
+                                </span>
                               </div>
                             </div>
-                          )}
+                          </button>
                         </div>
+                      );
+                    }
 
-                        <div className="flex flex-col gap-1 px-0.5 pt-2.5">
-                          <span className="truncate text-[13.5px] font-medium text-foreground">
-                            {project.name}
-                          </span>
-                          <div className="flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground">
-                            <span className="tabular-nums">
-                              {formatShortDate(project.createdAt)}
-                            </span>
-                            <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground">
-                              {t("home.badgeProject")}
-                            </span>
-                          </div>
-                        </div>
-                      </button>
-                    </div>
-                  ))}
-
-                  {/* DesignSystem Cards */}
-                  {filteredDesignSystems.map((ds) => {
+                    const ds = entry.ds;
                     const swatches = Array.from(
                       new Set(
                         ds.previewColors && ds.previewColors.length > 0
@@ -846,53 +1140,98 @@ export function StudioHomeView() {
                     const primary = swatches[0] ?? "#2563eb";
                     const secondary = swatches[1] ?? swatches[0] ?? "#0f172a";
                     return (
-                      <div key={ds.id} className="group relative flex flex-col">
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <button
-                              type="button"
-                              aria-label={t("home.itemActionsAria", { name: ds.name })}
-                              className="absolute top-2.5 right-2.5 z-10 flex size-7 items-center justify-center rounded-md border bg-card/90 text-muted-foreground opacity-0 shadow-2xs backdrop-blur-xs transition-opacity hover:bg-card hover:text-foreground group-hover:opacity-100 data-[state=open]:opacity-100"
-                            >
-                              <MoreHorizontalIcon className="size-3.5" />
-                            </button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="w-44">
-                            <DropdownMenuItem onClick={() => void duplicateDesignSystem(ds.id)}>
-                              <CopyIcon className="size-3.5" />
-                              <span>{t("home.duplicate")}</span>
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              onSelect={() =>
-                                requestAnimationFrame(() =>
-                                  setConfirmTrash({
-                                    kind: "design-system",
-                                    id: ds.id,
-                                    name: ds.name,
-                                  }),
-                                )
-                              }
-                              className="text-destructive focus:text-destructive"
-                            >
-                              <Trash2Icon className="size-3.5" />
-                              <span>{t("home.moveToTrash")}</span>
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
+                      <div key={entry.key} className="group relative flex flex-col">
+                        <button
+                          type="button"
+                          aria-label={isSelected ? "取消选中" : "选中此项"}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleAssetSelected(entry.key);
+                          }}
+                          className={cn(
+                            "absolute top-2.5 left-2.5 z-10 flex size-6 items-center justify-center rounded-md border transition-all",
+                            isSelected
+                              ? "border-primary bg-primary text-primary-foreground opacity-100 shadow-xs"
+                              : isMultiSelectActive
+                                ? "border-border/90 bg-card/90 text-transparent opacity-100 backdrop-blur-xs hover:border-foreground/40"
+                                : "border-border/90 bg-card/90 text-transparent opacity-0 backdrop-blur-xs hover:border-foreground/40 group-hover:opacity-100",
+                          )}
+                        >
+                          <CheckIcon className="size-3.5 stroke-[2.5]" />
+                        </button>
+
+                        {!isMultiSelectActive && (
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <button
+                                type="button"
+                                aria-label={t("home.itemActionsAria", { name: ds.name })}
+                                className="absolute top-2.5 right-2.5 z-10 flex size-7 items-center justify-center rounded-md border bg-card/90 text-muted-foreground opacity-0 shadow-2xs backdrop-blur-xs transition-opacity hover:bg-card hover:text-foreground group-hover:opacity-100 data-[state=open]:opacity-100"
+                              >
+                                <MoreHorizontalIcon className="size-3.5" />
+                              </button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-44">
+                              <DropdownMenuItem
+                                onSelect={() => {
+                                  setRenameValue(ds.name);
+                                  requestAnimationFrame(() =>
+                                    setRenameTarget({
+                                      kind: "design-system",
+                                      id: ds.id,
+                                      name: ds.name,
+                                    }),
+                                  );
+                                }}
+                              >
+                                <PencilIcon className="size-3.5" />
+                                <span>{t("home.rename")}</span>
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => void duplicateDesignSystem(ds.id)}>
+                                <CopyIcon className="size-3.5" />
+                                <span>{t("home.duplicate")}</span>
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                onSelect={() =>
+                                  requestAnimationFrame(() =>
+                                    setConfirmTrash({
+                                      kind: "design-system",
+                                      id: ds.id,
+                                      name: ds.name,
+                                    }),
+                                  )
+                                }
+                                className="text-destructive focus:text-destructive"
+                              >
+                                <Trash2Icon className="size-3.5" />
+                                <span>{t("home.moveToTrash")}</span>
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        )}
 
                         <button
                           type="button"
-                          onClick={() => void openDesignSystemWorkspace(ds.id)}
+                          onClick={() => {
+                            if (isMultiSelectActive) {
+                              toggleAssetSelected(entry.key);
+                            } else {
+                              void openDesignSystemWorkspace(ds.id);
+                            }
+                          }}
                           className="flex flex-1 flex-col text-left"
                         >
-                          {/* Brand-Book Specimen Cover driven by Real Tokens */}
                           <div
                             style={{
                               backgroundImage: `linear-gradient(135deg, color-mix(in srgb, ${primary} 12%, var(--card)) 0%, color-mix(in srgb, ${secondary} 10%, var(--card)) 100%)`,
                             }}
-                            className="relative flex aspect-[16/10] w-full gap-3 overflow-hidden rounded-xl border p-4 shadow-2xs transition-all group-hover:border-foreground/20 group-hover:shadow-sm"
+                            className={cn(
+                              "relative flex aspect-[16/10] w-full gap-3 overflow-hidden rounded-xl border p-4 shadow-2xs transition-all",
+                              isSelected
+                                ? "border-primary ring-2 ring-primary/25"
+                                : "group-hover:border-foreground/20 group-hover:shadow-sm",
+                            )}
                           >
-                            {/* Left: Typography + Micro UI Specimen */}
                             <div className="flex min-w-0 flex-1 flex-col justify-between rounded-lg border border-black/6 bg-card/85 p-3 shadow-2xs backdrop-blur-xs transition-transform duration-200 group-hover:-translate-y-0.5 dark:border-white/10">
                               <div className="flex items-start justify-between gap-2">
                                 <div className="flex flex-col gap-1">
@@ -936,7 +1275,6 @@ export function StudioHomeView() {
                               </div>
                             </div>
 
-                            {/* Right: Stacked Palette Strip */}
                             <div className="flex w-[30%] shrink-0 flex-col gap-1.5">
                               {swatches.map((hex) => (
                                 <div
@@ -954,7 +1292,9 @@ export function StudioHomeView() {
                               {ds.name}
                             </span>
                             <div className="flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground">
-                              <span className="tabular-nums">{formatShortDate(ds.createdAt)}</span>
+                              <span className="tabular-nums">
+                                {formatShortDate(entry.updatedAt)}
+                              </span>
                               <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground">
                                 {t("home.badgeDesignSystem")}
                               </span>
@@ -967,7 +1307,7 @@ export function StudioHomeView() {
                 </div>
               )}
 
-              {!isEmpty && filteredProjects.length === 0 && filteredDesignSystems.length === 0 && (
+              {!isEmpty && filteredGalleryItems.length === 0 && (
                 <div className="py-16 text-center text-sm text-muted-foreground">
                   {t("home.noMatches", { query })}
                 </div>
@@ -976,6 +1316,73 @@ export function StudioHomeView() {
           )}
         </div>
       </ScrollArea>
+
+      {/* Floating Multi-Select Batch Action Bar */}
+      {!isTrashView && selectedAssetKeys.size > 0 && (
+        <div className="fixed bottom-6 left-1/2 z-40 -translate-x-1/2">
+          <div className="studio-pill flex items-center gap-3 rounded-full px-4 py-2 text-xs">
+            <span className="tabular-nums font-medium text-foreground">
+              已选择 {selectedAssetKeys.size} 项
+            </span>
+            <span className="h-3.5 w-px bg-border" />
+            <button
+              type="button"
+              onClick={() => {
+                if (selectedAssetKeys.size === filteredGalleryItems.length) {
+                  setSelectedAssetKeys(new Set());
+                } else {
+                  setSelectedAssetKeys(new Set(filteredGalleryItems.map((i) => i.key)));
+                }
+              }}
+              className="text-muted-foreground transition-colors hover:text-foreground"
+            >
+              {selectedAssetKeys.size === filteredGalleryItems.length ? "取消全选" : "全选"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedAssetKeys(new Set());
+                setSelectionMode(false);
+              }}
+              className="text-muted-foreground transition-colors hover:text-foreground"
+            >
+              取消
+            </button>
+            <Button
+              size="xs"
+              variant="destructive"
+              disabled={busy}
+              onClick={() => setConfirmBatchTrash(true)}
+              className="h-7 gap-1 rounded-full px-3 text-xs"
+            >
+              <Trash2Icon className="size-3" />
+              <span>移入废纸篓</span>
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Batch Move to Trash Confirmation */}
+      <AlertDialog open={confirmBatchTrash} onOpenChange={setConfirmBatchTrash}>
+        <AlertDialogContent size="sm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>确认将 {selectedAssetKeys.size} 项移入废纸篓？</AlertDialogTitle>
+            <AlertDialogDescription>
+              选中的项目与设计体系将被移入废纸篓，之后仍可在废纸篓中恢复或彻底清空。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={busy}
+              onClick={() => void handleConfirmBatchTrash()}
+            >
+              {t("home.confirmTrashAction")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Move to Trash Confirmation */}
       <AlertDialog
@@ -1054,6 +1461,43 @@ export function StudioHomeView() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* Rename Project / DesignSystem Dialog */}
+      <Dialog
+        open={Boolean(renameTarget)}
+        onOpenChange={(open) => {
+          if (!open) setRenameTarget(null);
+        }}
+      >
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>{t("home.renameTitle", { name: renameTarget?.name ?? "" })}</DialogTitle>
+          </DialogHeader>
+          <Input
+            autoFocus
+            value={renameValue}
+            onChange={(e) => setRenameValue(e.target.value)}
+            placeholder={t("home.renamePlaceholder")}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing && renameValue.trim()) {
+                e.preventDefault();
+                void handleConfirmRename();
+              }
+            }}
+          />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRenameTarget(null)}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              disabled={busy || !renameValue.trim()}
+              onClick={() => void handleConfirmRename()}
+            >
+              {t("common.save")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Empty Trash Confirmation */}
       <AlertDialog open={confirmEmptyTrash} onOpenChange={setConfirmEmptyTrash}>

@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { DraftService } from "../draft/service.js";
 import { GovernanceError } from "../errors.js";
 import { persistAttachmentImage } from "../infra/image-utils.js";
 import { MurasakiStateDb, type PersistedCommentThreadRow } from "../infra/state-db.js";
+import { ProjectService } from "../project/service.js";
 import { HomeStore } from "../registry/home-store.js";
 
 export const ElementBoundsSchema = z.object({
@@ -166,12 +166,12 @@ export interface UpdateCommentInput {
 
 export interface CommentServiceOptions {
   homeDir?: string;
-  draftService?: DraftService;
+  projectService?: ProjectService;
   stateDb?: MurasakiStateDb;
 }
 
-function makeDraftKey(projectId: string, draftId: string): string {
-  return `${projectId}::${draftId}`;
+function makeDraftKey(projectId: string, draftId = "main"): string {
+  return `${projectId}::${draftId || "main"}`;
 }
 
 function normalizeAnchorInput(raw: unknown): CommentAnchor {
@@ -200,13 +200,14 @@ function normalizeStatusInput(status: string | undefined): DesignCommentStatus {
  */
 export class CommentService {
   readonly homeStore: HomeStore;
-  readonly draftService: DraftService;
+  readonly projectService: ProjectService;
   readonly stateDb: MurasakiStateDb;
   private readonly ownsStateDb: boolean;
 
   constructor(options: CommentServiceOptions = {}) {
     this.homeStore = new HomeStore(options.homeDir);
-    this.draftService = options.draftService ?? new DraftService({ homeDir: options.homeDir });
+    this.projectService =
+      options.projectService ?? new ProjectService({ homeDir: options.homeDir });
     if (options.stateDb) {
       this.stateDb = options.stateDb;
       this.ownsStateDb = false;
@@ -216,8 +217,8 @@ export class CommentService {
     }
   }
 
-  private async ensureActiveTarget(projectId: string, draftId: string): Promise<void> {
-    await this.draftService.requireActiveDraft(projectId, draftId);
+  private async ensureActiveTarget(projectId: string, _draftId?: string): Promise<void> {
+    await this.projectService.requireProjectEntry(projectId);
   }
 
   close(): void {

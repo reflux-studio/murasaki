@@ -29,10 +29,35 @@ export const DesignSystemManifestSchema = z.object({
 
 export type DesignSystemManifest = z.infer<typeof DesignSystemManifestSchema>;
 
+export const SurfaceModeSchema = z.enum(["operate", "persuade", "read", "experience"]);
+export type SurfaceMode = z.infer<typeof SurfaceModeSchema>;
+
+export const StrictnessSchema = z.enum(["strict", "balanced", "loose"]);
+export type Strictness = z.infer<typeof StrictnessSchema>;
+
+export const DesignDialsSchema = z.object({
+  variance: z.number().int().min(1).max(5).default(3),
+  motion: z.number().int().min(1).max(5).default(2),
+  density: z.number().int().min(1).max(5).default(3),
+});
+export type DesignDials = z.infer<typeof DesignDialsSchema>;
+
+export const PrincipleItemSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().min(1),
+  statement: z.string().min(1),
+  priority: z.number().int().positive(),
+  example: z.string().optional(),
+});
+export type PrincipleItem = z.infer<typeof PrincipleItemSchema>;
+
 export const FoundationSchema = z.object({
-  principles: z.array(z.string().min(1)).min(1),
+  principles: z.array(z.union([z.string().min(1), PrincipleItemSchema])).min(1),
   productGoals: z.array(z.string().min(1)).min(1),
   toneOfVoice: z.string().min(1),
+  surfaceMode: SurfaceModeSchema.optional(),
+  strictness: StrictnessSchema.optional(),
+  dials: DesignDialsSchema.optional(),
   layoutFramework: z.object({
     shell: z.string().min(1),
     gridColumns: z.number().int().positive(),
@@ -42,6 +67,61 @@ export const FoundationSchema = z.object({
 });
 
 export type Foundation = z.infer<typeof FoundationSchema>;
+
+export const ColorRatioItemSchema = z.object({
+  role: z.string().min(1),
+  proportion: z.string().min(1),
+  guidance: z.string().min(1),
+});
+export type ColorRatioItem = z.infer<typeof ColorRatioItemSchema>;
+
+export const InteractionStateRuleSchema = z.object({
+  state: z.string().min(1),
+  rule: z.string().min(1),
+});
+export type InteractionStateRule = z.infer<typeof InteractionStateRuleSchema>;
+
+export const PerceptualPatternsSchema = z.object({
+  signaturePatterns: z.array(z.string().min(1)).default([]),
+  antiPatterns: z.array(z.string().min(1)).default([]),
+  colorRatio: z.array(ColorRatioItemSchema).default([]),
+  densityTiers: z
+    .object({
+      spacious: z.string().min(1),
+      regular: z.string().min(1),
+      compact: z.string().min(1),
+    })
+    .optional(),
+  interactionStates: z.array(InteractionStateRuleSchema).default([]),
+  motionFeel: z.string().optional(),
+  signatureMoments: z.array(z.string().min(1)).default([]),
+});
+export type PerceptualPatterns = z.infer<typeof PerceptualPatternsSchema>;
+
+export const GlossaryTermSchema = z.object({
+  term: z.string().min(1),
+  meaning: z.string().min(1),
+  avoid: z.array(z.string().min(1)).default([]),
+});
+export type GlossaryTerm = z.infer<typeof GlossaryTermSchema>;
+
+export const GlossaryIndexSchema = z.object({
+  terms: z.array(GlossaryTermSchema).default([]),
+});
+
+export const ExperimentNoteSchema = z.object({
+  id: z.string().min(1),
+  page: z.string().min(1),
+  title: z.string().min(1),
+  reason: z.string().min(1),
+  reuseCount: z.number().int().positive().default(1),
+  createdAt: z.string().min(1),
+});
+export type ExperimentNote = z.infer<typeof ExperimentNoteSchema>;
+
+export const ExperimentsIndexSchema = z.object({
+  experiments: z.array(ExperimentNoteSchema).default([]),
+});
 
 export const DTCG_TOKEN_TYPES = [
   "color",
@@ -351,9 +431,12 @@ export const DdrIndexSchema = z.object({
 export interface DesignSystemSnapshot {
   manifest: DesignSystemManifest;
   foundation: Foundation & { principlesMarkdown: string };
+  perceptual?: PerceptualPatterns;
   tokens: DtcgTokenGroup;
   components: ProductComponent[];
   patterns: Pattern[];
   exemplars: Exemplar[];
   ddrs: Ddr[];
+  glossary?: GlossaryTerm[];
+  experiments?: ExperimentNote[];
 }
