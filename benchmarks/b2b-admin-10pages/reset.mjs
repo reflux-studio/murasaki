@@ -122,10 +122,15 @@ export async function resetBenchmark(homeDir) {
       {
         id: "crud-list-page",
         name: "CRUD List Page",
-        description: "Standard B-end table page with top-right primary action and horizontal filter toolbar.",
+        description:
+          "Standard B-end table page with top-right primary action and horizontal filter toolbar.",
         slots: [
           { name: "header", required: true, description: "Page title left, primary CTA right" },
-          { name: "filters", required: true, description: "Horizontal search and status filter bar" },
+          {
+            name: "filters",
+            required: true,
+            description: "Horizontal search and status filter bar",
+          },
           { name: "table", required: true, description: "Structured data table surface" },
         ],
         triggers: ["B-end entity listing view"],
@@ -137,7 +142,11 @@ export async function resetBenchmark(homeDir) {
         description: "Centered confirmation prompt for irreversible deletions or cancellations.",
         slots: [
           { name: "title", required: true, description: "Explicit consequence statement" },
-          { name: "actions", required: true, description: "Cancel secondary left, destructive right" },
+          {
+            name: "actions",
+            required: true,
+            description: "Cancel secondary left, destructive right",
+          },
         ],
         triggers: ["Delete or cancel action"],
         components: ["button"],
@@ -231,11 +240,9 @@ export async function resetBenchmark(homeDir) {
   );
 
   await execFileAsync("git", ["add", "-A"], { cwd: project.sandboxPath });
-  await execFileAsync(
-    "git",
-    ["commit", "-m", "chore: seed 10 sanitized B-end baseline pages"],
-    { cwd: project.sandboxPath },
-  );
+  await execFileAsync("git", ["commit", "-m", "chore: seed 10 sanitized B-end baseline pages"], {
+    cwd: project.sandboxPath,
+  });
 
   const pageCheckService = new PageCheckService({ homeDir: resolvedHome, projectService });
   const report = await pageCheckService.checkPage({

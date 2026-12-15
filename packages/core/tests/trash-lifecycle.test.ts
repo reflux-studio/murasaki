@@ -95,12 +95,13 @@ describe("Trash lifecycle & node_modules-style project-local DS decoupling", () 
     expect(existsSync(handoffPath)).toBe(true);
     db.close();
 
-    // Trash project -> hidden from active list, visible in trashed list, sandbox untouched
+    // Trash project -> moved atomically into .trash/projects/<id>, hidden from active list
     const trashed = await projectService.trash("crm-app");
     expect(trashed.trashedAt).toBeTruthy();
     expect(await projectService.list()).toHaveLength(0);
     expect(await projectService.list({ trashed: "trashed" })).toHaveLength(1);
-    expect(existsSync(proj.sandboxPath)).toBe(true);
+    expect(existsSync(proj.sandboxPath)).toBe(false);
+    expect(existsSync(trashed.sandboxPath)).toBe(true);
 
     // Creating project with same id while in Trash throws inTrash: true
     await expect(
@@ -115,9 +116,10 @@ describe("Trash lifecycle & node_modules-style project-local DS decoupling", () 
         (err.details as { inTrash?: boolean } | undefined)?.inTrash === true,
     );
 
-    // Restore project -> back in active list
+    // Restore project -> moved back into active projects/<id>
     const restored = await projectService.restore("crm-app");
     expect(restored.trashedAt).toBeUndefined();
+    expect(existsSync(proj.sandboxPath)).toBe(true);
     expect(await projectService.list()).toHaveLength(1);
 
     // Re-trash and permanently delete -> zero disk or SQLite residue

@@ -19,6 +19,7 @@ import {
   UnreleasedDesignSystemError,
 } from "../errors.js";
 import { readJsonFile, writeFileAtomic, writeJsonAtomic } from "../infra/atomic-file.js";
+import { isEnoentError } from "../infra/fs-errors.js";
 import {
   commitAll,
   exportTreeAtRef,
@@ -96,8 +97,8 @@ async function computeProjectUpdatedAt(sandboxPath: string, fallbackIso: string)
       try {
         const info = await stat(target);
         if (info.mtimeMs > latestMs) latestMs = info.mtimeMs;
-      } catch {
-        // Optional path
+      } catch (error) {
+        if (!isEnoentError(error)) throw error;
       }
     }),
   );
@@ -249,15 +250,6 @@ export class ProjectService {
       await commitAll(sandboxPath, `milestone: 初始化项目「${input.name.trim()}」`);
       await this.faultInjection?.afterInitBeforeRegister?.();
 
-      await this.homeStore.registerProject({
-        id,
-        name: input.name,
-        sandboxPath,
-        designSystemId: primary?.id ?? "none",
-        designSystemVersion: primary?.version ?? "0.0.0",
-        createdAt,
-      });
-
       return {
         id,
         name: input.name,
@@ -271,7 +263,6 @@ export class ProjectService {
         updatedAt: createdAt,
       };
     } catch (error) {
-      await this.homeStore.unregisterProject(id).catch(() => undefined);
       await rm(workspaceDir, { recursive: true, force: true }).catch(() => undefined);
       throw error;
     }
@@ -292,33 +283,22 @@ export class ProjectService {
       const primary = refs[0];
 
       let frameCount = 0;
-      try {
-        const canvasRaw = await readFile(
-          path.join(entry.sandboxPath, "murasaki.canvas.json"),
-          "utf8",
-        );
+      const canvasPath = path.join(entry.sandboxPath, "murasaki.canvas.json");
+      if (existsSync(canvasPath)) {
+        const canvasRaw = await readFile(canvasPath, "utf8");
         const parsedCanvas = JSON.parse(canvasRaw) as { frames?: Record<string, unknown> };
         if (parsedCanvas?.frames && typeof parsedCanvas.frames === "object") {
           frameCount = Object.keys(parsedCanvas.frames).length;
         }
-      } catch {
-        // Optional canvas frame count
       }
 
       let previewDataUrl: string | undefined;
-      try {
-        const previewPath = path.join(
-          this.homeStore.getProjectWorkspaceDir(entry.id),
-          "preview.jpg",
-        );
-        if (existsSync(previewPath)) {
-          const buf = await readFile(previewPath);
-          if (buf.byteLength > 0 && buf.byteLength <= 512 * 1024) {
-            previewDataUrl = `data:image/jpeg;base64,${buf.toString("base64")}`;
-          }
+      const previewPath = path.join(path.dirname(entry.sandboxPath), "preview.jpg");
+      if (existsSync(previewPath)) {
+        const buf = await readFile(previewPath);
+        if (buf.byteLength > 0 && buf.byteLength <= 512 * 1024) {
+          previewDataUrl = `data:image/jpeg;base64,${buf.toString("base64")}`;
         }
-      } catch {
-        // Optional preview thumbnail
       }
 
       const updatedAt = await computeProjectUpdatedAt(entry.sandboxPath, manifest.createdAt);
@@ -408,10 +388,6 @@ export class ProjectService {
       name: trimmed,
     };
     await writeJsonAtomic(manifestPath, updatedManifest);
-    await this.homeStore.registerProject({
-      ...entry,
-      name: trimmed,
-    });
     return this.readSummaryFromEntry({ ...entry, name: trimmed });
   }
 
@@ -478,18 +454,15 @@ export class ProjectService {
 
       const refs = getProjectDesignSystemRefs(nextManifest);
       const primary = refs[0];
-      const nextRegistryEntry = {
+      return this.readSummaryFromEntry({
         id: newId,
         name: newName,
         sandboxPath: newSandboxPath,
         designSystemId: primary?.id ?? "none",
         designSystemVersion: primary?.version ?? "0.0.0",
         createdAt,
-      };
-      await this.homeStore.registerProject(nextRegistryEntry);
-      return this.readSummaryFromEntry(nextRegistryEntry);
+      });
     } catch (error) {
-      await this.homeStore.unregisterProject(newId).catch(() => undefined);
       await rm(newWorkspaceDir, { recursive: true, force: true }).catch(() => undefined);
       throw error;
     }
@@ -508,31 +481,18 @@ export class ProjectService {
   }
 
   async trash(id: string): Promise<ProjectSummary> {
-    const entry = await this.homeStore.getProjectEntry(id);
-    if (!entry) {
+    const updated = await this.homeStore.moveProjectToTrash(id);
+    if (!updated) {
       throw new ProjectNotFoundError(id);
     }
-    const trashedAt = entry.trashedAt ?? new Date().toISOString();
-    const updated = (await this.homeStore.setProjectTrashedAt(id, trashedAt)) ?? {
-      ...entry,
-      trashedAt,
-    };
     return this.readSummaryFromEntry(updated);
   }
 
   async restore(id: string): Promise<ProjectSummary> {
-    const entry = await this.homeStore.getProjectEntry(id);
-    if (!entry || !existsSync(entry.sandboxPath)) {
+    const updated = await this.homeStore.restoreProjectFromTrash(id);
+    if (!updated) {
       throw new ProjectNotFoundError(id);
     }
-    const updated = (await this.homeStore.setProjectTrashedAt(id, undefined)) ?? {
-      id: entry.id,
-      name: entry.name,
-      sandboxPath: entry.sandboxPath,
-      designSystemId: entry.designSystemId,
-      designSystemVersion: entry.designSystemVersion,
-      createdAt: entry.createdAt,
-    };
     return this.readSummaryFromEntry(updated);
   }
 
@@ -542,11 +502,15 @@ export class ProjectService {
       throw new ProjectNotFoundError(id);
     }
 
-    await this.homeStore.unregisterProject(id);
-
-    const workspaceDir = this.homeStore.getProjectWorkspaceDir(id);
+    const activeWorkspaceDir = this.homeStore.getProjectWorkspaceDir(id);
+    const trashWorkspaceDir = this.homeStore.getTrashedProjectWorkspaceDir(id);
     const targets = Array.from(
-      new Set([workspaceDir, entry.sandboxPath, this.homeStore.getProjectCapturesDir(id)]),
+      new Set([
+        activeWorkspaceDir,
+        trashWorkspaceDir,
+        entry.sandboxPath,
+        this.homeStore.getProjectCapturesDir(id),
+      ]),
     );
 
     for (const target of targets) {
@@ -644,13 +608,6 @@ export class ProjectService {
       entry.sandboxPath,
       `chore: bind design system ${ref.id}@${ref.version}`,
     );
-    if (nextRefs[0]) {
-      await this.homeStore.registerProject({
-        ...entry,
-        designSystemId: nextRefs[0].id,
-        designSystemVersion: nextRefs[0].version,
-      });
-    }
     return { projectId: id, designSystems: nextRefs, commitSha };
   }
 
@@ -678,11 +635,6 @@ export class ProjectService {
       entry.sandboxPath,
       `chore: unbind design system ${designSystemId}`,
     );
-    await this.homeStore.registerProject({
-      ...entry,
-      designSystemId: nextRefs[0]?.id ?? "none",
-      designSystemVersion: nextRefs[0]?.version ?? "0.0.0",
-    });
     return { projectId: id, designSystems: nextRefs, commitSha };
   }
 
@@ -838,14 +790,6 @@ export class ProjectService {
         `chore: upgrade design system ${targetRef.id} from v${targetRef.version} to v${resolvedVersion}`,
       );
 
-      if (nextRefs[0]) {
-        await this.homeStore.registerProject({
-          ...entry,
-          designSystemId: nextRefs[0].id,
-          designSystemVersion: nextRefs[0].version,
-        });
-      }
-
       return {
         projectId: id,
         designSystemId: targetRef.id,
@@ -856,7 +800,6 @@ export class ProjectService {
     } catch (error) {
       await resetMixed(entry.sandboxPath, preUpgradeSha).catch(() => undefined);
       await writeFileAtomic(manifestPath, originalManifestRaw).catch(() => undefined);
-      await this.homeStore.registerProject(entry).catch(() => undefined);
       throw error;
     }
   }
@@ -916,11 +859,12 @@ export class ProjectService {
         components: inspection.designSystemSnapshot.components.map((c) => ({
           id: c.id,
           name: c.name,
-          variants: c.variants,
+          props: c.props,
           usage: c.usage,
         })),
         patterns: inspection.designSystemSnapshot.patterns,
         exemplars: inspection.designSystemSnapshot.exemplars,
+        motions: inspection.designSystemSnapshot.motions ?? [],
       },
       acceptedDdrs: [...acceptedGlobalDdrs, ...acceptedLocalDdrs],
     };

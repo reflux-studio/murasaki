@@ -1,5 +1,15 @@
 import { existsSync } from "node:fs";
-import { copyFile, lstat, mkdir, readdir, readFile, readlink, rm, symlink } from "node:fs/promises";
+import {
+  chmod,
+  copyFile,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  readlink,
+  rm,
+  symlink,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { writeFileAtomic } from "../infra/atomic-file.js";
@@ -106,6 +116,7 @@ export async function syncGlobalSkillsDir(
   skills: SkillMaterializeItem[],
 ): Promise<Array<{ id: string; skillFilePath: string }>> {
   await mkdir(globalSkillsDir, { recursive: true });
+  await chmod(globalSkillsDir, 0o755).catch(() => undefined);
   const wantedIds = new Set(skills.map((s) => s.id));
   const existing = await readdir(globalSkillsDir, { withFileTypes: true }).catch(() => []);
   for (const entry of existing) {

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ComponentDemoSchema, RenderTargetSchema } from "./render-target.js";
+import { RenderTargetSchema } from "./render-target.js";
 
 export const DesignSystemIdSchema = z
   .string()
@@ -81,6 +81,86 @@ export const InteractionStateRuleSchema = z.object({
 });
 export type InteractionStateRule = z.infer<typeof InteractionStateRuleSchema>;
 
+export const IconographySizeSpecSchema = z.object({
+  size: z.string().min(1),
+  usage: z.string().min(1),
+  default: z.boolean().optional(),
+});
+export type IconographySizeSpec = z.infer<typeof IconographySizeSpecSchema>;
+
+export const IconographyColorRuleSchema = z.object({
+  state: z.string().min(1),
+  token: z.string().min(1),
+  guidance: z.string().min(1),
+});
+export type IconographyColorRule = z.infer<typeof IconographyColorRuleSchema>;
+
+export const IconographySpecSchema = z.object({
+  library: z.string().min(1).optional(),
+  strokeWidth: z.string().min(1).optional(),
+  sizes: z.array(IconographySizeSpecSchema).default([]),
+  colorRules: z.array(IconographyColorRuleSchema).default([]),
+});
+export type IconographySpec = z.infer<typeof IconographySpecSchema>;
+
+export const ControlHeightSpecSchema = z.object({
+  name: z.string().min(1),
+  value: z.string().min(1),
+  usage: z.string().min(1),
+});
+export type ControlHeightSpec = z.infer<typeof ControlHeightSpecSchema>;
+
+export const LayerSpecSchema = z.object({
+  name: z.string().min(1),
+  level: z.number().int().min(0),
+  mechanism: z.string().min(1),
+  usage: z.string().min(1),
+});
+export type LayerSpec = z.infer<typeof LayerSpecSchema>;
+
+export const FocusSpecSchema = z.object({
+  ringWidth: z.string().min(1).optional(),
+  offset: z.string().min(1).optional(),
+  insideOffset: z.string().min(1).optional(),
+  colorToken: z.string().min(1).optional(),
+  textFieldRule: z.string().min(1).optional(),
+});
+export type FocusSpec = z.infer<typeof FocusSpecSchema>;
+
+export const MotionEasingSpecSchema = z.object({
+  name: z.string().min(1),
+  value: z.string().min(1),
+  usage: z.string().min(1),
+  curve: z.string().min(1).optional(),
+});
+export type MotionEasingSpec = z.infer<typeof MotionEasingSpecSchema>;
+
+export const MotionDurationSpecSchema = z.object({
+  name: z.string().min(1),
+  ms: z.number().int().nonnegative(),
+  usage: z.string().min(1),
+});
+export type MotionDurationSpec = z.infer<typeof MotionDurationSpecSchema>;
+
+export const MotionPatternKindSchema = z.enum(["rise", "pop", "glide", "sheen", "pulse"]);
+export type MotionPatternKind = z.infer<typeof MotionPatternKindSchema>;
+
+export const MotionPatternSpecSchema = z.object({
+  name: z.string().min(1),
+  kind: MotionPatternKindSchema,
+  property: z.string().min(1),
+  usage: z.string().min(1),
+});
+export type MotionPatternSpec = z.infer<typeof MotionPatternSpecSchema>;
+
+export const MotionSpecSchema = z.object({
+  easings: z.array(MotionEasingSpecSchema).default([]),
+  durations: z.array(MotionDurationSpecSchema).default([]),
+  patterns: z.array(MotionPatternSpecSchema).default([]),
+  reducedMotionRule: z.string().min(1).optional(),
+});
+export type MotionSpec = z.infer<typeof MotionSpecSchema>;
+
 export const PerceptualPatternsSchema = z.object({
   signaturePatterns: z.array(z.string().min(1)).default([]),
   antiPatterns: z.array(z.string().min(1)).default([]),
@@ -95,6 +175,11 @@ export const PerceptualPatternsSchema = z.object({
   interactionStates: z.array(InteractionStateRuleSchema).default([]),
   motionFeel: z.string().optional(),
   signatureMoments: z.array(z.string().min(1)).default([]),
+  iconography: IconographySpecSchema.optional(),
+  controlHeights: z.array(ControlHeightSpecSchema).optional(),
+  layers: z.array(LayerSpecSchema).optional(),
+  focus: FocusSpecSchema.optional(),
+  motionSpec: MotionSpecSchema.optional(),
 });
 export type PerceptualPatterns = z.infer<typeof PerceptualPatternsSchema>;
 
@@ -345,31 +430,82 @@ export function validateDtcgAliases(
   return errors;
 }
 
-export const ProductComponentVariantSchema = z.object({
-  values: z.array(z.string().min(1)).min(1),
-  default: z.string().min(1),
+export const AssetPropSchema = z.object({
+  name: z.string().min(1),
+  type: z.string().min(1),
+  default: z.string().optional(),
+  required: z.boolean().optional(),
+  description: z.string().min(1),
 });
+export type AssetProp = z.infer<typeof AssetPropSchema>;
 
-export const ProductComponentInsteadSchema = z.object({
+export const AssetInsteadRuleSchema = z.object({
   scenario: z.string().min(1),
   use: z.string().min(1),
+  targetId: z.string().min(1).optional(),
+});
+export type AssetInsteadRule = z.infer<typeof AssetInsteadRuleSchema>;
+
+function normalizeUsageInput(raw: unknown): unknown {
+  if (!isPlainObject(raw)) return raw;
+  if ("whenNotToUse" in raw || !("avoid" in raw)) return raw;
+  const { avoid, ...rest } = raw;
+  return { ...rest, whenNotToUse: avoid };
+}
+
+function normalizeLegacyEntryInput(raw: unknown): unknown {
+  if (!isPlainObject(raw)) return raw;
+  const out: Record<string, unknown> = { ...raw };
+  if (!("specimen" in out) && "entry" in out) {
+    out.specimen = out.entry;
+  }
+  delete out.entry;
+  delete out.variants;
+  delete out.demos;
+  if ("usage" in out) {
+    out.usage = normalizeUsageInput(out.usage);
+  }
+  return out;
+}
+
+const AssetUsageObjectSchema = z.object({
+  whenToUse: z.array(z.string().min(1)).default([]),
+  whenNotToUse: z.array(z.string().min(1)).default([]),
+  instead: z.array(AssetInsteadRuleSchema).default([]),
 });
 
-export const ProductComponentSchema = z.object({
+export const AssetUsageSchema = z.preprocess(normalizeUsageInput, AssetUsageObjectSchema);
+export type AssetUsage = z.infer<typeof AssetUsageObjectSchema>;
+
+const ProductComponentUsageSchema = z.preprocess(
+  normalizeUsageInput,
+  AssetUsageObjectSchema.extend({
+    whenToUse: z.array(z.string().min(1)).min(1),
+  }),
+);
+
+const ProductComponentBaseSchema = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "Component id must be kebab-case."),
   name: z.string().min(1),
+  category: z.string().min(1).optional(),
   description: z.string().min(1),
-  entry: RenderTargetSchema.optional(),
-  demos: z.array(ComponentDemoSchema).optional(),
-  variants: z.record(z.string(), ProductComponentVariantSchema),
-  usage: z.object({
-    whenToUse: z.array(z.string().min(1)).min(1),
-    avoid: z.array(z.string().min(1)),
-    instead: z.array(ProductComponentInsteadSchema),
-  }),
+  sourceFile: z.string().min(1).optional(),
+  specimen: RenderTargetSchema.optional(),
+  props: z.array(AssetPropSchema).default([]),
+  usage: ProductComponentUsageSchema,
+  motion: z.array(z.string().min(1)).default([]),
+  responsive: z.array(z.string().min(1)).default([]),
+  keyboard: z.array(z.string().min(1)).default([]),
+  a11y: z.array(z.string().min(1)).default([]),
+  related: z.array(z.string().min(1)).default([]),
 });
 
-export type ProductComponent = z.infer<typeof ProductComponentSchema>;
+export const ProductComponentSchema = z.preprocess(
+  normalizeLegacyEntryInput,
+  ProductComponentBaseSchema,
+);
+
+export type ProductComponent = z.infer<typeof ProductComponentBaseSchema>;
 
 export const PatternSlotSchema = z.object({
   name: z.string().min(1),
@@ -377,37 +513,74 @@ export const PatternSlotSchema = z.object({
   description: z.string().min(1),
 });
 
-export const PatternSchema = z.object({
+const PatternBaseSchema = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "Pattern id must be kebab-case."),
   name: z.string().min(1),
+  category: z.string().min(1).optional(),
   description: z.string().min(1),
-  entry: RenderTargetSchema.optional(),
-  demos: z.array(ComponentDemoSchema).optional(),
+  specimen: RenderTargetSchema.optional(),
   slots: z.array(PatternSlotSchema).min(1),
   triggers: z.array(z.string().min(1)).min(1),
   components: z.array(z.string().min(1)),
+  usage: AssetUsageSchema.optional(),
+  motion: z.array(z.string().min(1)).default([]),
+  responsive: z.array(z.string().min(1)).default([]),
+  keyboard: z.array(z.string().min(1)).default([]),
+  a11y: z.array(z.string().min(1)).default([]),
+  related: z.array(z.string().min(1)).default([]),
 });
 
-export type Pattern = z.infer<typeof PatternSchema>;
+export const PatternSchema = z.preprocess(normalizeLegacyEntryInput, PatternBaseSchema);
+
+export type Pattern = z.infer<typeof PatternBaseSchema>;
 
 export const PatternsIndexSchema = z.object({
   patterns: z.array(PatternSchema),
 });
 
-export const ExemplarSchema = z.object({
+const ExemplarBaseSchema = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "Exemplar id must be kebab-case."),
   name: z.string().min(1),
+  category: z.string().min(1).optional(),
   route: z.string().min(1).optional(),
-  entry: RenderTargetSchema.optional(),
+  specimen: RenderTargetSchema.optional(),
   description: z.string().min(1),
   patterns: z.array(z.string().min(1)),
   components: z.array(z.string().min(1)),
+  usage: AssetUsageSchema.optional(),
+  motion: z.array(z.string().min(1)).default([]),
+  responsive: z.array(z.string().min(1)).default([]),
+  keyboard: z.array(z.string().min(1)).default([]),
+  a11y: z.array(z.string().min(1)).default([]),
+  related: z.array(z.string().min(1)).default([]),
 });
 
-export type Exemplar = z.infer<typeof ExemplarSchema>;
+export const ExemplarSchema = z.preprocess(normalizeLegacyEntryInput, ExemplarBaseSchema);
+
+export type Exemplar = z.infer<typeof ExemplarBaseSchema>;
 
 export const ExemplarsIndexSchema = z.object({
   exemplars: z.array(ExemplarSchema),
+});
+
+export const MotionAssetSchema = z.object({
+  id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "Motion id must be kebab-case."),
+  name: z.string().min(1),
+  category: z.string().min(1).optional(),
+  description: z.string().min(1),
+  specimen: RenderTargetSchema.optional(),
+  duration: z.string().min(1).optional(),
+  easing: z.string().min(1).optional(),
+  reducedMotion: z.string().min(1).optional(),
+  props: z.array(AssetPropSchema).default([]),
+  usage: AssetUsageSchema.optional(),
+  related: z.array(z.string().min(1)).default([]),
+});
+
+export type MotionAsset = z.infer<typeof MotionAssetSchema>;
+
+export const MotionsIndexSchema = z.object({
+  motions: z.array(MotionAssetSchema),
 });
 
 export const DdrStatusSchema = z.enum(["Proposed", "Accepted", "Superseded"]);
@@ -436,6 +609,7 @@ export interface DesignSystemSnapshot {
   components: ProductComponent[];
   patterns: Pattern[];
   exemplars: Exemplar[];
+  motions: MotionAsset[];
   ddrs: Ddr[];
   glossary?: GlossaryTerm[];
   experiments?: ExperimentNote[];

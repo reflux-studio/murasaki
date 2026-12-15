@@ -6,11 +6,8 @@ import {
   CopyIcon,
   ExternalLinkIcon,
   GitBranchIcon,
-  HelpCircleIcon,
-  Loader2Icon,
   RefreshCwIcon,
   RotateCcwIcon,
-  ShieldAlertIcon,
   SparklesIcon,
   Trash2Icon,
   WrenchIcon,
@@ -18,9 +15,9 @@ import {
 import { type ReactNode, useEffect, useState } from "react";
 import { ProviderIcon } from "@/components/BrandIcons";
 import { ChatMarkdown } from "@/components/ChatMarkdown";
+import { PixelActivityMark } from "@/components/PixelActivityMark";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { Message, MessageContent, MessageFooter, MessageHeader } from "@/components/ui/message";
 import { MessageScrollerItem } from "@/components/ui/message-scroller";
@@ -38,18 +35,13 @@ import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import type {
   AcpChatMessage,
-  AcpDraftSessionSnapshot,
   AcpMessagePart,
-  AcpQuestionAnswerItem,
-  AcpQuestionRequestView,
   AcpToolCallRecord,
   DiscoveredAgentAdapter,
 } from "../../../shared/ipc-types";
 
 export interface ChatTimelineProps {
   messages: AcpChatMessage[];
-  pendingPermissions: AcpDraftSessionSnapshot["pendingPermissions"];
-  pendingQuestions: AcpDraftSessionSnapshot["pendingQuestions"];
   adapters: DiscoveredAgentAdapter[];
   isTurnBusy: boolean;
   acpConnecting: boolean;
@@ -59,14 +51,6 @@ export interface ChatTimelineProps {
   onCopyMessage: (msgId: string, text: string) => void | Promise<void>;
   onRollback: (msgId: string) => void | Promise<void>;
   onRetry: (userMsgId: string) => void | Promise<void>;
-  onResolvePermission: (
-    requestId: string,
-    decision: { optionId?: string; cancelled?: boolean },
-  ) => void | Promise<void>;
-  onResolveQuestion: (
-    requestId: string,
-    decision: { answers?: AcpQuestionAnswerItem[]; cancelled?: boolean },
-  ) => void | Promise<void>;
   onFocusFrame?: (frameId: string) => void;
 }
 
@@ -434,7 +418,7 @@ function WorkProcessTrace({
         >
           <TraceIcon>
             {isActive ? (
-              <Loader2Icon className="animate-spin text-primary" />
+              <PixelActivityMark active className="text-primary" />
             ) : hasFailed ? (
               <AlertCircleIcon className="text-destructive" />
             ) : tools.length === 0 ? (
@@ -490,7 +474,7 @@ function WorkProcessTrace({
                   >
                     <TraceIcon>
                       {running ? (
-                        <Loader2Icon className="size-3 animate-spin text-primary" />
+                        <PixelActivityMark active className="size-3 text-primary" />
                       ) : failed ? (
                         <AlertCircleIcon className="size-3 text-destructive" />
                       ) : (
@@ -529,205 +513,8 @@ function WorkProcessTrace({
   );
 }
 
-function AskUserQuestionCard({
-  request,
-  onSubmit,
-  onCancel,
-  onFocusFrame,
-}: {
-  request: AcpQuestionRequestView;
-  onSubmit: (answers: AcpQuestionAnswerItem[]) => void;
-  onCancel: () => void;
-  onFocusFrame?: (frameId: string) => void;
-}) {
-  const { t } = useI18n();
-  const [selectedMap, setSelectedMap] = useState<Record<string, string[]>>({});
-  const [otherActiveMap, setOtherActiveMap] = useState<Record<string, boolean>>({});
-  const [customTextMap, setCustomTextMap] = useState<Record<string, string>>({});
-
-  const toggleOption = (qId: string, label: string, multiSelect: boolean) => {
-    setSelectedMap((prev) => {
-      const current = prev[qId] ?? [];
-      if (multiSelect) {
-        const next = current.includes(label)
-          ? current.filter((item) => item !== label)
-          : [...current, label];
-        return { ...prev, [qId]: next };
-      }
-      return { ...prev, [qId]: [label] };
-    });
-    if (!multiSelect) {
-      setOtherActiveMap((prev) => ({ ...prev, [qId]: false }));
-    }
-  };
-
-  const toggleOther = (qId: string, multiSelect: boolean) => {
-    const nextActive = !otherActiveMap[qId];
-    setOtherActiveMap((prev) => ({ ...prev, [qId]: nextActive }));
-    if (!multiSelect && nextActive) {
-      setSelectedMap((prev) => ({ ...prev, [qId]: [] }));
-    }
-  };
-
-  const canSubmit = request.questions.every((q) => {
-    const chosen = selectedMap[q.id] ?? [];
-    const custom = (customTextMap[q.id] ?? "").trim();
-    return chosen.length > 0 || (Boolean(otherActiveMap[q.id]) && custom.length > 0);
-  });
-
-  const handleSubmit = () => {
-    const answers: AcpQuestionAnswerItem[] = request.questions.map((q) => {
-      const custom = (customTextMap[q.id] ?? "").trim();
-      return {
-        questionId: q.id,
-        selectedLabels: selectedMap[q.id] ?? [],
-        ...(otherActiveMap[q.id] && custom ? { customText: custom } : {}),
-      };
-    });
-    onSubmit(answers);
-  };
-
-  return (
-    <div className="flex flex-col gap-3 rounded-xl border border-primary/35 bg-card p-3 shadow-2xs">
-      <div className="flex items-center gap-2">
-        <HelpCircleIcon className="size-3.5 shrink-0 text-primary" />
-        <span className="text-xs font-medium text-foreground">
-          {request.title || t("acp.questionDefaultTitle")}
-        </span>
-      </div>
-
-      <div className="flex flex-col gap-3">
-        {request.questions.map((q) => {
-          const chosen = selectedMap[q.id] ?? [];
-          const otherActive = Boolean(otherActiveMap[q.id]);
-          const multi = Boolean(q.multiSelect);
-          return (
-            <div key={q.id} className="flex flex-col gap-1.5">
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="text-xs font-medium text-foreground">{q.question}</span>
-                {multi && (
-                  <span className="shrink-0 text-[10px] text-muted-foreground">
-                    {t("acp.questionMultiHint")}
-                  </span>
-                )}
-              </div>
-              <div className="flex flex-col gap-1">
-                {q.options.map((opt) => {
-                  const isSelected = chosen.includes(opt.label);
-                  return (
-                    <div
-                      key={opt.label}
-                      className={cn(
-                        "flex items-start gap-2 rounded-lg border px-2.5 py-1.5 transition-colors",
-                        isSelected
-                          ? "border-primary bg-primary/5"
-                          : "border-border/70 bg-background hover:border-foreground/25 hover:bg-muted/40",
-                      )}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => toggleOption(q.id, opt.label, multi)}
-                        className="flex min-w-0 flex-1 items-start gap-2 text-left"
-                      >
-                        <span
-                          className={cn(
-                            "mt-0.5 flex size-3.5 shrink-0 items-center justify-center border",
-                            multi ? "rounded-[4px]" : "rounded-full",
-                            isSelected
-                              ? "border-primary bg-primary text-primary-foreground"
-                              : "border-muted-foreground/40 bg-background",
-                          )}
-                        >
-                          {isSelected && <CheckIcon className="size-2.5" />}
-                        </span>
-                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                          <span className="text-xs font-medium text-foreground">{opt.label}</span>
-                          {opt.description && (
-                            <span className="text-[11px] leading-snug text-muted-foreground">
-                              {opt.description}
-                            </span>
-                          )}
-                        </span>
-                      </button>
-                      {opt.frameId && onFocusFrame && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (opt.frameId) onFocusFrame(opt.frameId);
-                          }}
-                          title={t("acp.questionViewFrameTooltip", { frameId: opt.frameId })}
-                          className="inline-flex shrink-0 items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[10.5px] font-medium text-foreground/85 hover:bg-muted/80 hover:text-primary"
-                        >
-                          <ExternalLinkIcon className="size-2.5" />
-                          <span>{t("acp.questionViewFrame")}</span>
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-
-                <div
-                  className={cn(
-                    "flex flex-col gap-1.5 rounded-lg border px-2.5 py-1.5 transition-colors",
-                    otherActive
-                      ? "border-primary bg-primary/5"
-                      : "border-border/70 bg-background hover:border-foreground/25 hover:bg-muted/40",
-                  )}
-                >
-                  <button
-                    type="button"
-                    onClick={() => toggleOther(q.id, multi)}
-                    className="flex items-center gap-2 text-left"
-                  >
-                    <span
-                      className={cn(
-                        "flex size-3.5 shrink-0 items-center justify-center border",
-                        multi ? "rounded-[4px]" : "rounded-full",
-                        otherActive
-                          ? "border-primary bg-primary text-primary-foreground"
-                          : "border-muted-foreground/40 bg-background",
-                      )}
-                    >
-                      {otherActive && <CheckIcon className="size-2.5" />}
-                    </span>
-                    <span className="text-xs text-muted-foreground">
-                      {t("acp.questionOtherOption")}
-                    </span>
-                  </button>
-                  {otherActive && (
-                    <Input
-                      value={customTextMap[q.id] ?? ""}
-                      onChange={(e) =>
-                        setCustomTextMap((prev) => ({ ...prev, [q.id]: e.target.value }))
-                      }
-                      placeholder={t("acp.questionOtherPlaceholder")}
-                      className="h-7 text-xs"
-                    />
-                  )}
-                </div>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      <div className="flex justify-end gap-1.5">
-        <Button size="xs" variant="ghost" onClick={onCancel}>
-          {t("acp.questionSkip")}
-        </Button>
-        <Button size="xs" disabled={!canSubmit} onClick={handleSubmit}>
-          <CheckIcon data-icon="inline-start" />
-          {t("acp.questionSubmit")}
-        </Button>
-      </div>
-    </div>
-  );
-}
-
 export function ChatTimeline({
   messages,
-  pendingPermissions,
-  pendingQuestions,
   adapters,
   isTurnBusy,
   acpConnecting,
@@ -737,8 +524,6 @@ export function ChatTimeline({
   onCopyMessage,
   onRollback,
   onRetry,
-  onResolvePermission,
-  onResolveQuestion,
   onFocusFrame,
 }: ChatTimelineProps) {
   const { t } = useI18n();
@@ -1066,7 +851,7 @@ export function ChatTimeline({
         <Trace>
           <TraceLine status="running" className="text-xs">
             <TraceIcon>
-              <Loader2Icon className="animate-spin text-primary" />
+              <PixelActivityMark active className="text-primary" />
             </TraceIcon>
             <TraceTitle>
               {acpConnecting
@@ -1077,92 +862,6 @@ export function ChatTimeline({
             </TraceTitle>
           </TraceLine>
         </Trace>
-      )}
-
-      {/* Interactive AskUserQuestion Cards */}
-      {pendingQuestions.length > 0 && (
-        <div className="flex flex-col gap-2">
-          {pendingQuestions.map((req) => (
-            <AskUserQuestionCard
-              key={req.requestId}
-              request={req}
-              onFocusFrame={onFocusFrame}
-              onSubmit={(answers) => void onResolveQuestion(req.requestId, { answers })}
-              onCancel={() => void onResolveQuestion(req.requestId, { cancelled: true })}
-            />
-          ))}
-        </div>
-      )}
-
-      {/* Inline Approval & Permission Requests */}
-      {pendingPermissions.length > 0 && (
-        <div className="flex flex-col gap-2">
-          {pendingPermissions.map((perm) => {
-            const hasRejectOption = perm.options.some((o) => o.kind.startsWith("reject"));
-            return (
-              <div
-                key={perm.requestId}
-                className={cn(
-                  "flex flex-col gap-2.5 rounded-xl border bg-card p-3 shadow-2xs",
-                  perm.highImpact ? "border-amber-500/40" : "border-primary/30",
-                )}
-              >
-                <div className="flex items-start gap-2">
-                  {perm.highImpact ? (
-                    <ShieldAlertIcon className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                  ) : (
-                    <SparklesIcon className="mt-0.5 size-3.5 shrink-0 text-primary" />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                      <span className="truncate">{perm.title}</span>
-                      {perm.highImpact && (
-                        <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.2 text-[10px] font-normal text-amber-700 dark:text-amber-300">
-                          {t("acp.highImpactBadge")}
-                        </span>
-                      )}
-                    </div>
-                    {perm.description ? (
-                      <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                        {perm.description}
-                      </p>
-                    ) : (
-                      <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
-                        {t("acp.permissionRequired")}
-                      </div>
-                    )}
-                  </div>
-                </div>
-                <div className="flex flex-wrap justify-end gap-1.5">
-                  {!hasRejectOption && (
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      onClick={() => void onResolvePermission(perm.requestId, { cancelled: true })}
-                    >
-                      {t("acp.deny")}
-                    </Button>
-                  )}
-                  {perm.options.map((opt) => (
-                    <Button
-                      key={opt.optionId}
-                      size="xs"
-                      variant={opt.kind.startsWith("allow") ? "default" : "outline"}
-                      onClick={() =>
-                        void onResolvePermission(perm.requestId, {
-                          optionId: opt.optionId,
-                        })
-                      }
-                    >
-                      {opt.kind.startsWith("allow") && <CheckIcon data-icon="inline-start" />}
-                      {opt.name}
-                    </Button>
-                  ))}
-                </div>
-              </div>
-            );
-          })}
-        </div>
       )}
     </>
   );

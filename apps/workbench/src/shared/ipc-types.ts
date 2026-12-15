@@ -8,6 +8,8 @@ import type {
   AcpMarkerMeta,
   AcpMessagePart,
   AcpPermissionRequestView,
+  AcpPlanStep,
+  AcpPlanStepStatus,
   AcpPromptAttachment,
   AcpQuestionAnswerItem,
   AcpQuestionItem,
@@ -15,6 +17,7 @@ import type {
   AcpQuestionRequestView,
   AcpQueuedPromptView,
   AcpSessionEvent,
+  AcpSessionPlan,
   AcpThreadSummary,
   AcpToolCallRecord,
   AgentAdapterSpec,
@@ -22,6 +25,8 @@ import type {
   AgentProtocol,
   AgentProviderOverride,
   AssetKind,
+  AssetProp,
+  AssetUsage,
   CanvasDocument,
   CanvasEdge,
   CanvasFrame,
@@ -35,7 +40,6 @@ import type {
   CommentMessage,
   CommitMilestoneInput,
   CommitMilestoneResult,
-  ComponentDemo,
   CreateCommentInput,
   Ddr,
   DesignComment,
@@ -58,6 +62,7 @@ import type {
   LoadedCanvasResult,
   ManagedServerRecord,
   MilestoneType,
+  MotionAsset,
   PageCheckReport,
   PerceptualPatterns,
   PresentationFlow,
@@ -83,6 +88,7 @@ import type {
   ResolvedComponentItem,
   ResolvedDdrItem,
   ResolvedExemplarItem,
+  ResolvedMotionItem,
   ResolvedPatternItem,
   ResolvedTokenSourceInfo,
   ResolvedWorkspaceDesignSystem,
@@ -111,6 +117,8 @@ export type {
   AcpMarkerMeta,
   AcpMessagePart,
   AcpPermissionRequestView,
+  AcpPlanStep,
+  AcpPlanStepStatus,
   AcpPromptAttachment,
   AcpQuestionAnswerItem,
   AcpQuestionItem,
@@ -118,6 +126,7 @@ export type {
   AcpQuestionRequestView,
   AcpQueuedPromptView,
   AcpSessionEvent,
+  AcpSessionPlan,
   AcpThreadSummary,
   AcpToolCallRecord,
   AgentAdapterSpec,
@@ -125,6 +134,8 @@ export type {
   AgentProtocol,
   AgentProviderOverride,
   AssetKind,
+  AssetProp,
+  AssetUsage,
   CanvasDocument,
   CanvasEdge,
   CanvasFrame,
@@ -138,7 +149,6 @@ export type {
   CommentMessage,
   CommitMilestoneInput,
   CommitMilestoneResult,
-  ComponentDemo,
   CreateCommentInput,
   Ddr,
   DesignComment,
@@ -161,6 +171,7 @@ export type {
   LoadedCanvasResult,
   ManagedServerRecord,
   MilestoneType,
+  MotionAsset,
   MurasakiSkillEntry,
   MurasakiSkillId,
   PageCheckReport,
@@ -188,6 +199,7 @@ export type {
   ResolvedComponentItem,
   ResolvedDdrItem,
   ResolvedExemplarItem,
+  ResolvedMotionItem,
   ResolvedPatternItem,
   ResolvedTokenSourceInfo,
   ResolvedWorkspaceDesignSystem,
@@ -269,6 +281,12 @@ export interface MurasakiDesktopApi {
       id: string,
       options?: { version?: string; draftId?: string },
     ) => Promise<InspectDesignSystemResult>;
+    readSourceFile: (
+      id: string,
+      relPath: string,
+      options?: { version?: string },
+    ) => Promise<string>;
+    deleteDdr: (id: string, ddrId: string) => Promise<void>;
     validate: (id: string) => Promise<ValidationResult>;
     listVersions: (id: string) => Promise<ReleaseRecord[]>;
     release: (id: string, input?: ReleaseDesignSystemInput) => Promise<ReleaseDesignSystemResult>;
@@ -299,6 +317,7 @@ export interface MurasakiDesktopApi {
       id: string,
       draftOrChangeId?: string,
     ) => Promise<ResolvedWorkspaceDesignSystem>;
+    readResolvedDsSourceFile: (id: string, sourceId: string, relPath: string) => Promise<string>;
     exportResolvedTokens: (
       id: string,
       format: TokenExportFormat,
@@ -512,11 +531,6 @@ export interface MurasakiDesktopApi {
       configId: string,
       value: string | boolean,
     ) => Promise<AcpDraftSessionSnapshot>;
-    setPermissionMode: (
-      projectId: string,
-      draftId: string | null | undefined,
-      mode: AgentPermissionMode,
-    ) => Promise<AcpDraftSessionSnapshot | null>;
     sendPrompt: (
       userText: string,
       context: AcpContextPayload,

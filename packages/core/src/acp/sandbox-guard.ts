@@ -48,7 +48,7 @@ const MUTATING_TOOL_NAME_RE =
   /^(?:write|edit|multiedit|notebookedit|delete|remove|patch|bash|sh|shell|exec|run_command|write_file|edit_file|delete_file|replace_file_content|multi_replace_file_content)$/i;
 
 const READ_ONLY_SAFE_MCP_RE =
-  /^(?:(?:mcp__)?murasaki(?:__|[:./]))?(?:murasaki_inspect|murasaki_ask_user|murasaki_check_page|murasaki_timeline|preview_console|preview_screenshot|preview_inspect|preview_interact|comment_list)$/i;
+  /^(?:(?:mcp__)?murasaki(?:__|[:./]))?(?:murasaki_inspect|murasaki_ask_user|murasaki_plan|murasaki_check_page|murasaki_timeline|preview_console|preview_screenshot|preview_inspect|preview_interact|comment_list)$/i;
 
 const HIGH_IMPACT_COMMIT_MCP_RE = /^(?:(?:mcp__)?murasaki(?:__|[:./]))?murasaki_commit$/i;
 

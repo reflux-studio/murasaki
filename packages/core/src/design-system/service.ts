@@ -13,6 +13,7 @@ import {
   VersionNotFoundError,
 } from "../errors.js";
 import { writeFileAtomic, writeJsonAtomic } from "../infra/atomic-file.js";
+import { isEnoentError } from "../infra/fs-errors.js";
 import {
   commitAll,
   countCommitsBetween,
@@ -90,8 +91,8 @@ async function computeDsUpdatedAt(sandboxPath: string, fallbackIso: string): Pro
       try {
         const info = await stat(target);
         if (info.mtimeMs > latestMs) latestMs = info.mtimeMs;
-      } catch {
-        // Optional path
+      } catch (error) {
+        if (!isEnoentError(error)) throw error;
       }
     }),
   );
@@ -322,13 +323,22 @@ async function loadSnapshotFromReaders(readers: {
     try {
       const raw = await readers.readText(relPath);
       return JSON.parse(raw) as unknown;
-    } catch {
-      return undefined;
+    } catch (error) {
+      if (isEnoentError(error)) return undefined;
+      // Git `show <tag>:<path>` throws when an optional path doesn't exist in an older tag
+      if (
+        error instanceof Error &&
+        /does not exist|exists on disk, but not in/i.test(error.message)
+      ) {
+        return undefined;
+      }
+      throw error;
     }
   }
 
-  const [perceptual, glossary, experiments] = await Promise.all([
+  const [perceptual, motions, glossary, experiments] = await Promise.all([
     readOptionalJson("foundation/perceptual.json"),
+    readOptionalJson("motions/index.json"),
     readOptionalJson("shared-language/glossary.json"),
     readOptionalJson("shared-language/experiments.json"),
   ]);
@@ -342,6 +352,7 @@ async function loadSnapshotFromReaders(readers: {
     components,
     patterns,
     exemplars,
+    motions,
     ddrs,
     glossary,
     experiments,
@@ -439,13 +450,6 @@ export class DesignSystemService {
       await commitAll(sandboxPath, `milestone: 初始化设计体系「${input.name.trim()}」`);
       await this.faultInjection?.afterRepoInitBeforeRegister?.();
 
-      await this.homeStore.registerDesignSystem({
-        id,
-        name: input.name,
-        sandboxPath,
-        createdAt,
-      });
-
       return {
         id,
         name: input.name,
@@ -457,7 +461,6 @@ export class DesignSystemService {
         updatedAt: createdAt,
       };
     } catch (error) {
-      await this.homeStore.unregisterDesignSystem(id).catch(() => undefined);
       await rm(workspaceDir, { recursive: true, force: true }).catch(() => undefined);
       throw error;
     }
@@ -480,24 +483,19 @@ export class DesignSystemService {
 
       let previewColors: string[] = [];
       let tokenCount = 0;
-      try {
-        const tokensRaw = await readFile(
-          path.join(entry.sandboxPath, "tokens", "tokens.dtcg.json"),
-          "utf8",
-        );
+      const tokensPath = path.join(entry.sandboxPath, "tokens", "tokens.dtcg.json");
+      if (existsSync(tokensPath)) {
+        const tokensRaw = await readFile(tokensPath, "utf8");
         const extracted = extractPreviewColorsFromTokens(JSON.parse(tokensRaw) as unknown);
         previewColors = extracted.previewColors;
         tokenCount = extracted.tokenCount;
-      } catch {
-        // Optional token metadata fallback
       }
 
       let componentCount = 0;
-      try {
-        const compEntries = await readdir(path.join(entry.sandboxPath, "components"));
+      const compDir = path.join(entry.sandboxPath, "components");
+      if (existsSync(compDir)) {
+        const compEntries = await readdir(compDir);
         componentCount = compEntries.filter((f) => f.endsWith(".component.json")).length;
-      } catch {
-        // Optional component metadata fallback
       }
 
       const updatedAt = await computeDsUpdatedAt(entry.sandboxPath, manifest.createdAt);
@@ -582,10 +580,6 @@ export class DesignSystemService {
       name: trimmed,
     };
     await writeJsonAtomic(manifestPath, updatedManifest);
-    await this.homeStore.registerDesignSystem({
-      ...entry,
-      name: trimmed,
-    });
     return this.readSummaryFromEntry({ ...entry, name: trimmed });
   }
 
@@ -629,12 +623,6 @@ export class DesignSystemService {
       await writeJsonAtomic(manifestPath, nextManifest);
       await initRepo(newSandboxPath);
       await commitAll(newSandboxPath, `milestone: 从「${rawManifest.name}」创建副本`);
-      await this.homeStore.registerDesignSystem({
-        id: newId,
-        name: newName,
-        sandboxPath: newSandboxPath,
-        createdAt,
-      });
       return this.readSummaryFromEntry({
         id: newId,
         name: newName,
@@ -642,7 +630,6 @@ export class DesignSystemService {
         createdAt,
       });
     } catch (error) {
-      await this.homeStore.unregisterDesignSystem(newId).catch(() => undefined);
       await rm(newWorkspaceDir, { recursive: true, force: true }).catch(() => undefined);
       throw error;
     }
@@ -661,29 +648,18 @@ export class DesignSystemService {
   }
 
   async trash(id: string): Promise<DesignSystemSummary> {
-    const entry = await this.homeStore.getDesignSystemEntry(id);
-    if (!entry) {
+    const updated = await this.homeStore.moveDesignSystemToTrash(id);
+    if (!updated) {
       throw new DesignSystemNotFoundError(id);
     }
-    const trashedAt = entry.trashedAt ?? new Date().toISOString();
-    const updated = (await this.homeStore.setDesignSystemTrashedAt(id, trashedAt)) ?? {
-      ...entry,
-      trashedAt,
-    };
     return this.readSummaryFromEntry(updated);
   }
 
   async restore(id: string): Promise<DesignSystemSummary> {
-    const entry = await this.homeStore.getDesignSystemEntry(id);
-    if (!entry || !existsSync(entry.sandboxPath)) {
+    const updated = await this.homeStore.restoreDesignSystemFromTrash(id);
+    if (!updated) {
       throw new DesignSystemNotFoundError(id);
     }
-    const updated = (await this.homeStore.setDesignSystemTrashedAt(id, undefined)) ?? {
-      id: entry.id,
-      name: entry.name,
-      sandboxPath: entry.sandboxPath,
-      createdAt: entry.createdAt,
-    };
     return this.readSummaryFromEntry(updated);
   }
 
@@ -695,10 +671,9 @@ export class DesignSystemService {
       throw new DesignSystemNotFoundError(id);
     }
 
-    await this.homeStore.unregisterDesignSystem(id);
-
-    const workspaceDir = this.homeStore.getDesignSystemWorkspaceDir(id);
-    for (const dir of new Set([workspaceDir, entry.sandboxPath])) {
+    const activeWorkspaceDir = this.homeStore.getDesignSystemWorkspaceDir(id);
+    const trashWorkspaceDir = this.homeStore.getTrashedDesignSystemWorkspaceDir(id);
+    for (const dir of new Set([activeWorkspaceDir, trashWorkspaceDir, entry.sandboxPath])) {
       if (existsSync(dir)) {
         await this.makeTreeWritable(dir).catch(() => undefined);
         await rm(dir, { recursive: true, force: true });
@@ -748,28 +723,26 @@ export class DesignSystemService {
       };
 
       for (const comp of result.snapshot.components) {
-        if (comp.entry?.file) {
-          verifyTargetFile("components", `${comp.id}.entry.file`, comp.entry.file);
+        if (comp.specimen?.file) {
+          verifyTargetFile("components", `${comp.id}.specimen.file`, comp.specimen.file);
         }
-        for (const demo of comp.demos ?? []) {
-          if (demo.file) {
-            verifyTargetFile("components", `${comp.id}.demos.${demo.id}.file`, demo.file);
-          }
+        if (comp.sourceFile) {
+          verifyTargetFile("components", `${comp.id}.sourceFile`, comp.sourceFile);
         }
       }
       for (const pat of result.snapshot.patterns) {
-        if (pat.entry?.file) {
-          verifyTargetFile("patterns", `${pat.id}.entry.file`, pat.entry.file);
-        }
-        for (const demo of pat.demos ?? []) {
-          if (demo.file) {
-            verifyTargetFile("patterns", `${pat.id}.demos.${demo.id}.file`, demo.file);
-          }
+        if (pat.specimen?.file) {
+          verifyTargetFile("patterns", `${pat.id}.specimen.file`, pat.specimen.file);
         }
       }
       for (const ex of result.snapshot.exemplars) {
-        if (ex.entry?.file) {
-          verifyTargetFile("exemplars", `${ex.id}.entry.file`, ex.entry.file);
+        if (ex.specimen?.file) {
+          verifyTargetFile("exemplars", `${ex.id}.specimen.file`, ex.specimen.file);
+        }
+      }
+      for (const mot of result.snapshot.motions) {
+        if (mot.specimen?.file) {
+          verifyTargetFile("motions", `${mot.id}.specimen.file`, mot.specimen.file);
         }
       }
     }
@@ -829,6 +802,42 @@ export class DesignSystemService {
       tag: currentVersion ? `v${currentVersion}` : null,
       snapshot: loaded.snapshot,
     };
+  }
+
+  /**
+   * Read a source or specimen file inside a DesignSystem (working tree or released tag)
+   * with strict path-traversal protection.
+   */
+  async readSourceFile(
+    id: string,
+    relPath: string,
+    options: { version?: string } = {},
+  ): Promise<string> {
+    const entry = await this.requireEntry(id);
+    const clean = relPath.replace(/^\/+/, "").replace(/\\/g, "/");
+    const rootAbs = path.resolve(entry.sandboxPath);
+    const abs = path.resolve(rootAbs, clean);
+    const rel = path.relative(rootAbs, abs);
+    if (!clean || rel.startsWith("..") || path.isAbsolute(rel)) {
+      throw new InvalidDesignSystemIdError(`Invalid source file path "${relPath}".`);
+    }
+
+    if (options.version) {
+      const normalized = semver.valid(options.version);
+      if (!normalized) {
+        throw new InvalidVersionError(`Invalid SemVer version "${options.version}".`, {
+          version: options.version,
+        });
+      }
+      const tag = `v${normalized}`;
+      const tags = await listTags(entry.sandboxPath);
+      if (!tags.includes(tag)) {
+        throw new VersionNotFoundError(id, normalized);
+      }
+      return showFileAtRef(entry.sandboxPath, tag, rel.replace(/\\/g, "/"));
+    }
+
+    return readFile(abs, "utf8");
   }
 
   async release(
@@ -973,10 +982,11 @@ export class DesignSystemService {
     await chmod(dir, 0o755).catch(() => undefined);
     const entries = await readdir(dir, { withFileTypes: true });
     for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         await this.makeTreeWritable(full);
-      } else {
+      } else if (entry.isFile()) {
         await chmod(full, 0o644).catch(() => undefined);
       }
     }
@@ -1005,6 +1015,19 @@ export class DesignSystemService {
       toInspect.version ?? toVersion,
       toInspect.snapshot,
     );
+  }
+
+  async deleteDdr(id: string, ddrId: string): Promise<void> {
+    const entry = await this.requireEntry(id);
+    const ddrFile = path.join(entry.sandboxPath, "ddr", "index.json");
+    if (!existsSync(ddrFile)) return;
+    const raw = JSON.parse(await readFile(ddrFile, "utf8")) as unknown;
+    const list = Array.isArray((raw as { ddrs?: unknown }).ddrs)
+      ? ((raw as { ddrs: Array<{ id?: string }> }).ddrs ?? [])
+      : [];
+    const next = list.filter((item) => item?.id !== ddrId);
+    if (next.length === list.length) return;
+    await writeJsonAtomic(ddrFile, { ddrs: next });
   }
 
   private resolveTargetVersion(

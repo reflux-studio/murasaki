@@ -16,6 +16,7 @@ Use this skill after `design-discover` (or before designing a new page in an est
    - **Anti-Patterns**: Explicit bans against generic AI slop (purple-blue gradients, card-in-card nesting, side-stripe alert boxes, placeholder names like `John Doe`/`Sarah Chen`, empty image frames).
    - **Color Proportions & Density Tiers**: Declare surface/ink/accent ratios and when to use `spacious` vs `regular` vs `compact` blocks.
    - **Visual Loudness & Global Interaction States**: Rank CTA loudness (primary / secondary / ghost / link) and unify Hover / Focus / Selected rules across all controls.
+   - **Iconography, Layers, Focus & Motion Specs**: Record structured rules in `foundation/perceptual.json` (`iconography`, `controlHeights`, `layers`, `focus`, `motionSpec`) so visual specifications render directly in the Design System browser and stay auditable.
 3. **Decompose by User Actions & Choose a Non-Template Macrostructure** (*Design Systems*, Ch. 8 + Hallmark):
    - List the 2–4 core actions the user must accomplish on this screen before naming UI widgets.
    - Select a purposeful macrostructure tailored to the Surface Mode rather than defaulting to `Centered Hero -> 3 Icon Cards -> Testimonials -> CTA`.

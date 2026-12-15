@@ -8,6 +8,7 @@ import type {
   ExperimentNote,
   Foundation,
   GlossaryTerm,
+  MotionAsset,
   Pattern,
   PerceptualPatterns,
   ProductComponent,
@@ -97,6 +98,118 @@ export function createStarterPerceptualPatterns(): PerceptualPatterns {
     ],
     motionFeel: "干脆克制（150–220ms ease-out），服务于空间反馈，不做夸张弹跳。",
     signatureMoments: [],
+    iconography: {
+      library: "Lucide Icons",
+      strokeWidth: "1.5px",
+      sizes: [
+        { size: "12px", usage: "指示箭头、折叠三角与紧凑辅助徽标" },
+        { size: "14px", usage: "小尺寸按钮、菜单行与标签内图标" },
+        { size: "16px", usage: "默认尺寸：常规按钮、输入框、列表行与工具栏", default: true },
+        { size: "20px", usage: "空状态与概览卡片主图标" },
+      ],
+      colorRules: [
+        {
+          state: "静默态",
+          token: "semantic.text.muted",
+          guidance: "工具栏、列表与输入框默认图标色",
+        },
+        {
+          state: "悬停 / 激活态",
+          token: "semantic.text.primary",
+          guidance: "指针悬停或控件处于选中态",
+        },
+        {
+          state: "状态提示",
+          token: "semantic.accent.primary",
+          guidance: "仅在徽章、告警或状态行中使用彩色",
+        },
+      ],
+    },
+    controlHeights: [
+      { name: "Small", value: "28px", usage: "工具栏、标签与紧凑表格行" },
+      { name: "Medium", value: "36px", usage: "默认按钮、输入框与选择器" },
+      { name: "Large", value: "44px", usage: "表单主操作与弹窗" },
+    ],
+    layers: [
+      {
+        name: "Modal",
+        level: 4,
+        mechanism: "top-layer + backdrop",
+        usage: "模态框与确认弹窗，锁定底层交互",
+      },
+      {
+        name: "Overlays",
+        level: 3,
+        mechanism: "popover / portal",
+        usage: "下拉菜单、浮层、提示框与选择器",
+      },
+      {
+        name: "Toasts",
+        level: 2,
+        mechanism: "position: fixed",
+        usage: "窗口角落提示，位于页面之上、弹窗之下",
+      },
+      {
+        name: "Component Local",
+        level: 1,
+        mechanism: "z-index: 1–6",
+        usage: "吸顶表头、拖拽手柄等组件局部层级",
+      },
+      { name: "Page", level: 0, mechanism: "auto", usage: "常规文档流页面内容，不设 z-index" },
+    ],
+    focus: {
+      ringWidth: "2px",
+      offset: "2px",
+      insideOffset: "-2px",
+      colorToken: "semantic.accent.primary",
+      textFieldRule: "输入框与文本域在聚焦时仅加深边框，不额外绘制外发光环",
+    },
+    motionSpec: {
+      easings: [
+        {
+          name: "Studio Ease",
+          value: "cubic-bezier(0.22, 1, 0.36, 1)",
+          usage: "默认进入、滑移与容器形变",
+          curve: "M2 30 C 9 6, 14 2, 30 2",
+        },
+        {
+          name: "Spring Pop",
+          value: "cubic-bezier(0.34, 1.56, 0.64, 1)",
+          usage: "仅用于轻度微弹确认反馈，不用于跨屏位移",
+          curve: "M2 30 C 12 -6, 18 2, 30 2",
+        },
+      ],
+      durations: [
+        { name: "Instant", ms: 120, usage: "悬停色变与按钮按压微缩" },
+        { name: "Quick", ms: 160, usage: "淡入淡出、箭头旋转与提示出现" },
+        { name: "Standard", ms: 220, usage: "菜单、浮层展开与高亮滑移" },
+        { name: "Calm", ms: 320, usage: "面板尺寸变化与卡片重组" },
+      ],
+      patterns: [
+        {
+          name: "Rise",
+          kind: "rise",
+          property: "opacity, translateY",
+          usage: "新消息或卡片从下方 4px 轻柔浮现",
+        },
+        { name: "Pop", kind: "pop", property: "scale 0.92 → 1", usage: "选中确认态的轻度回弹" },
+        {
+          name: "Glide",
+          kind: "glide",
+          property: "transform",
+          usage: "标签页或分段控制器指示器滑动",
+        },
+        {
+          name: "Sheen",
+          kind: "sheen",
+          property: "background-position",
+          usage: "加载中或运行中文字的微光扫过",
+        },
+        { name: "Pulse", kind: "pulse", property: "opacity", usage: "Agent 运行状态像素点阵呼吸" },
+      ],
+      reducedMotionRule:
+        "在 prefers-reduced-motion 下关闭位移动画，仅保留状态切换与轻度透明度变化。",
+    },
   };
 }
 
@@ -116,37 +229,88 @@ export function createStarterTokens(): DtcgTokenGroup {
     primitive: {
       color: {
         slate50: { $type: "color", $value: "#f8fafc" },
-        slate900: { $type: "color", $value: "#0f172a" },
+        slate100: { $type: "color", $value: "#f1f5f9" },
         slate200: { $type: "color", $value: "#e2e8f0" },
+        slate300: { $type: "color", $value: "#cbd5e1" },
+        slate500: { $type: "color", $value: "#64748b" },
+        slate900: { $type: "color", $value: "#0f172a" },
         blue600: { $type: "color", $value: "#2563eb" },
         blue700: { $type: "color", $value: "#1d4ed8" },
+        emerald600: { $type: "color", $value: "#16a34a" },
+        amber600: { $type: "color", $value: "#d97706" },
+        red600: { $type: "color", $value: "#dc2626" },
         white: { $type: "color", $value: "#ffffff" },
       },
+      font: {
+        sans: {
+          $type: "fontFamily",
+          $value: "Inter, ui-sans-serif, system-ui, -apple-system, sans-serif",
+        },
+        mono: {
+          $type: "fontFamily",
+          $value: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+        },
+      },
+      fontSize: {
+        xs: { $type: "dimension", $value: "12px" },
+        sm: { $type: "dimension", $value: "13px" },
+        base: { $type: "dimension", $value: "14px" },
+        lg: { $type: "dimension", $value: "16px" },
+        xl: { $type: "dimension", $value: "20px" },
+      },
       space: {
+        "0_5": { $type: "dimension", $value: "2px" },
         1: { $type: "dimension", $value: "4px" },
+        "1_5": { $type: "dimension", $value: "6px" },
         2: { $type: "dimension", $value: "8px" },
+        3: { $type: "dimension", $value: "12px" },
         4: { $type: "dimension", $value: "16px" },
         6: { $type: "dimension", $value: "24px" },
       },
       radius: {
-        md: { $type: "borderRadius", $value: "6px" },
+        sm: { $type: "borderRadius", $value: "5px" },
+        md: { $type: "borderRadius", $value: "7px" },
+        lg: { $type: "borderRadius", $value: "10px" },
+      },
+      shadow: {
+        card: {
+          $type: "shadow",
+          $value: "0 0 0 0.5px rgba(0, 0, 0, 0.06), 0 1px 2px 0 rgba(0, 0, 0, 0.05)",
+        },
+        popover: {
+          $type: "shadow",
+          $value: "0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 8px 24px -6px rgba(0, 0, 0, 0.14)",
+        },
+      },
+      duration: {
+        instant: { $type: "duration", $value: "120ms" },
+        quick: { $type: "duration", $value: "160ms" },
+        standard: { $type: "duration", $value: "220ms" },
       },
     },
     semantic: {
       bg: {
         canvas: { $type: "color", $value: "{primitive.color.slate50}" },
         surface: { $type: "color", $value: "{primitive.color.white}" },
+        subtle: { $type: "color", $value: "{primitive.color.slate100}" },
       },
       text: {
         primary: { $type: "color", $value: "{primitive.color.slate900}" },
+        muted: { $type: "color", $value: "{primitive.color.slate500}" },
         onAccent: { $type: "color", $value: "{primitive.color.white}" },
       },
       border: {
         default: { $type: "color", $value: "{primitive.color.slate200}" },
+        strong: { $type: "color", $value: "{primitive.color.slate300}" },
       },
       accent: {
         primary: { $type: "color", $value: "{primitive.color.blue600}" },
         primaryHover: { $type: "color", $value: "{primitive.color.blue700}" },
+      },
+      status: {
+        success: { $type: "color", $value: "{primitive.color.emerald600}" },
+        warning: { $type: "color", $value: "{primitive.color.amber600}" },
+        danger: { $type: "color", $value: "{primitive.color.red600}" },
       },
     },
     component: {
@@ -163,31 +327,45 @@ export function createStarterButtonComponent(): ProductComponent {
   return {
     id: "button",
     name: "Button",
+    category: "Buttons",
     description: "Primary interactive trigger for mutations, confirmations, and dialog actions.",
-    entry: {
-      file: "code/react/Button.tsx",
-      export: "Button",
+    sourceFile: "code/react/Button.tsx",
+    specimen: {
+      file: "code/react/Button.specimen.tsx",
+      export: "ButtonSpecimen",
     },
-    variants: {
-      variant: {
-        values: ["primary", "secondary", "ghost", "destructive"],
-        default: "primary",
+    props: [
+      {
+        name: "variant",
+        type: '"primary" | "secondary" | "ghost" | "destructive"',
+        default: '"primary"',
+        description: "Visual hierarchy of the action.",
       },
-      size: {
-        values: ["sm", "md", "lg"],
-        default: "md",
+      {
+        name: "size",
+        type: '"sm" | "md" | "lg"',
+        default: '"md"',
+        description: "Control height aligned with the spacing scale (28, 36, or 44px).",
       },
-      iconPosition: {
-        values: ["none", "start", "end"],
-        default: "start",
+      {
+        name: "iconPosition",
+        type: '"none" | "start" | "end"',
+        default: '"none"',
+        description: "Optional leading or trailing icon slot.",
       },
-    },
+      {
+        name: "disabled",
+        type: "boolean",
+        default: "false",
+        description: "Disables pointer and keyboard activation.",
+      },
+    ],
     usage: {
       whenToUse: [
         "Triggering a form submission, record mutation, or opening a creation/edit workflow.",
         "Confirming or cancelling an explicit user decision inside a dialog or drawer footer.",
       ],
-      avoid: [
+      whenNotToUse: [
         "Pure route navigation without state mutation.",
         "Simulating mutually exclusive tab or view-mode switches.",
       ],
@@ -202,6 +380,20 @@ export function createStarterButtonComponent(): ProductComponent {
         },
       ],
     },
+    motion: [
+      "Pressing scales gently to 97% with a 120ms studio ease transition.",
+      "Respects prefers-reduced-motion by disabling scale transforms.",
+    ],
+    responsive: [
+      "On touch devices (pointer: coarse), tap targets expand to at least 40px height.",
+      "Long labels wrap or truncate gracefully inside narrow containers without breaking icon alignment.",
+    ],
+    keyboard: ["Enter / Space: Activate the button"],
+    a11y: [
+      "Built on native button semantics so focus, keyboard activation, and form submission work out of the box.",
+      "Icon-only buttons must provide an explicit aria-label.",
+    ],
+    related: [],
   };
 }
 
@@ -290,6 +482,67 @@ export function Button({
 `;
 }
 
+export function createStarterButtonSpecimenTsx(): string {
+  return `import { useState } from "react";
+import { Button } from "./Button";
+
+export function ButtonSpecimen() {
+  const [copied, setCopied] = useState(false);
+
+  return (
+    <div className="flex flex-col gap-6 p-6">
+      <div className="flex flex-col gap-2">
+        <div className="text-[11px] font-medium uppercase tracking-wider opacity-60">Styles</div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Button variant="primary">Save changes</Button>
+          <Button variant="secondary">Secondary</Button>
+          <Button variant="ghost">Ghost</Button>
+          <Button variant="destructive">Delete</Button>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <div className="text-[11px] font-medium uppercase tracking-wider opacity-60">
+          Icons &amp; Sizes
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Button variant="secondary" size="sm" iconPosition="start">
+            Small
+          </Button>
+          <Button variant="primary" size="md" iconPosition="end">
+            Continue
+          </Button>
+          <Button variant="secondary" size="lg">
+            Large action
+          </Button>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <div className="text-[11px] font-medium uppercase tracking-wider opacity-60">
+          States &amp; Feedback
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Button
+            variant="secondary"
+            onClick={() => {
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1400);
+            }}
+          >
+            {copied ? "Copied!" : "Copy token"}
+          </Button>
+          <Button variant="secondary" disabled>
+            Disabled
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+`;
+}
+
 /**
  * Write the initial five-layer DesignSystem starter files into a fresh sandbox directory.
  */
@@ -305,6 +558,7 @@ export async function writeStarterDesignSystem(
   const starterButton = createStarterButtonComponent();
   const emptyPatterns: { patterns: Pattern[] } = { patterns: [] };
   const emptyExemplars: { exemplars: Exemplar[] } = { exemplars: [] };
+  const emptyMotions: { motions: MotionAsset[] } = { motions: [] };
   const emptyDdrs: { ddrs: Ddr[] } = { ddrs: [] };
   const emptyGlossary: { terms: GlossaryTerm[] } = { terms: [] };
   const emptyExperiments: { experiments: ExperimentNote[] } = { experiments: [] };
@@ -317,8 +571,13 @@ export async function writeStarterDesignSystem(
     writeJsonAtomic(path.join(sandboxDir, "tokens", "tokens.dtcg.json"), tokens),
     writeJsonAtomic(path.join(sandboxDir, "components", "button.component.json"), starterButton),
     writeFileAtomic(path.join(sandboxDir, "code", "react", "Button.tsx"), createStarterButtonTsx()),
+    writeFileAtomic(
+      path.join(sandboxDir, "code", "react", "Button.specimen.tsx"),
+      createStarterButtonSpecimenTsx(),
+    ),
     writeJsonAtomic(path.join(sandboxDir, "patterns", "index.json"), emptyPatterns),
     writeJsonAtomic(path.join(sandboxDir, "exemplars", "index.json"), emptyExemplars),
+    writeJsonAtomic(path.join(sandboxDir, "motions", "index.json"), emptyMotions),
     writeJsonAtomic(path.join(sandboxDir, "ddr", "index.json"), emptyDdrs),
     writeJsonAtomic(path.join(sandboxDir, "shared-language", "glossary.json"), emptyGlossary),
     writeJsonAtomic(path.join(sandboxDir, "shared-language", "experiments.json"), emptyExperiments),

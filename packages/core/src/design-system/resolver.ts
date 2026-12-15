@@ -11,8 +11,12 @@ import {
   ExemplarsIndexSchema,
   type Foundation,
   FoundationSchema,
+  type MotionAsset,
+  MotionsIndexSchema,
   type Pattern,
   PatternsIndexSchema,
+  type PerceptualPatterns,
+  PerceptualPatternsSchema,
   type ProductComponent,
   ProductComponentSchema,
 } from "../schemas/design-system.js";
@@ -42,6 +46,7 @@ export interface ProvenanceTag {
 export interface ResolvedComponentItem extends ProductComponent, ProvenanceTag {}
 export interface ResolvedPatternItem extends Pattern, ProvenanceTag {}
 export interface ResolvedExemplarItem extends Exemplar, ProvenanceTag {}
+export interface ResolvedMotionItem extends MotionAsset, ProvenanceTag {}
 export interface ResolvedDdrItem extends Ddr, ProvenanceTag {}
 
 export interface ResolvedTokenSourceInfo {
@@ -76,6 +81,7 @@ export interface ResolvedWorkspaceDesignSystem {
   components: ResolvedComponentItem[];
   patterns: ResolvedPatternItem[];
   exemplars: ResolvedExemplarItem[];
+  motions: ResolvedMotionItem[];
   ddrs: ResolvedDdrItem[];
   tokenSources: Record<string, ResolvedTokenSourceInfo>;
 }
@@ -99,11 +105,13 @@ interface PartialLayerData {
   sourceVersion?: string;
   rootDir: string;
   foundation?: Foundation;
+  perceptual?: PerceptualPatterns;
   principlesMarkdown?: string;
   tokens?: Record<string, unknown>;
   components: ProductComponent[];
   patterns: Pattern[];
   exemplars: Exemplar[];
+  motions: MotionAsset[];
   ddrs: Ddr[];
 }
 
@@ -161,83 +169,71 @@ async function readDesignSystemLayerDir(
 
   let hasAny = false;
   let foundation: Foundation | undefined;
+  let perceptual: PerceptualPatterns | undefined;
   let principlesMarkdown: string | undefined;
   let tokens: Record<string, unknown> | undefined;
   const components: ProductComponent[] = [];
   let patterns: Pattern[] = [];
   let exemplars: Exemplar[] = [];
+  let motions: MotionAsset[] = [];
   let ddrs: Ddr[] = [];
 
   const foundationPath = path.join(rootDir, "foundation", "foundation.json");
   if (existsSync(foundationPath)) {
-    try {
-      foundation = FoundationSchema.parse(await readJsonFile(foundationPath));
-      hasAny = true;
-    } catch {
-      // Ignore malformed optional file
-    }
+    foundation = FoundationSchema.parse(await readJsonFile(foundationPath));
+    hasAny = true;
+  }
+
+  const perceptualPath = path.join(rootDir, "foundation", "perceptual.json");
+  if (existsSync(perceptualPath)) {
+    perceptual = PerceptualPatternsSchema.parse(await readJsonFile(perceptualPath));
+    hasAny = true;
   }
 
   const principlesPath = path.join(rootDir, "foundation", "principles.md");
   if (existsSync(principlesPath)) {
-    principlesMarkdown = await readFile(principlesPath, "utf8").catch(() => undefined);
+    principlesMarkdown = await readFile(principlesPath, "utf8");
     if (principlesMarkdown) hasAny = true;
   }
 
   const tokensPath = path.join(rootDir, "tokens", "tokens.dtcg.json");
   if (existsSync(tokensPath)) {
-    try {
-      tokens = (await readJsonFile(tokensPath)) as Record<string, unknown>;
-      hasAny = true;
-    } catch {
-      // Ignore
-    }
+    tokens = (await readJsonFile(tokensPath)) as Record<string, unknown>;
+    hasAny = true;
   }
 
   const componentsDir = path.join(rootDir, "components");
   if (existsSync(componentsDir)) {
     const entries = (await readdir(componentsDir)).filter((f) => f.endsWith(".json")).sort();
     for (const file of entries) {
-      try {
-        const comp = ProductComponentSchema.parse(
-          await readJsonFile(path.join(componentsDir, file)),
-        );
-        components.push(comp);
-        hasAny = true;
-      } catch {
-        // Ignore invalid component JSON
-      }
+      const comp = ProductComponentSchema.parse(await readJsonFile(path.join(componentsDir, file)));
+      components.push(comp);
+      hasAny = true;
     }
   }
 
   const patternsPath = path.join(rootDir, "patterns", "index.json");
   if (existsSync(patternsPath)) {
-    try {
-      patterns = PatternsIndexSchema.parse(await readJsonFile(patternsPath)).patterns;
-      hasAny = true;
-    } catch {
-      // Ignore
-    }
+    patterns = PatternsIndexSchema.parse(await readJsonFile(patternsPath)).patterns;
+    hasAny = true;
   }
 
   const exemplarsPath = path.join(rootDir, "exemplars", "index.json");
   if (existsSync(exemplarsPath)) {
-    try {
-      exemplars = ExemplarsIndexSchema.parse(await readJsonFile(exemplarsPath)).exemplars;
-      hasAny = true;
-    } catch {
-      // Ignore
-    }
+    exemplars = ExemplarsIndexSchema.parse(await readJsonFile(exemplarsPath)).exemplars;
+    hasAny = true;
+  }
+
+  const motionsPath = path.join(rootDir, "motions", "index.json");
+  if (existsSync(motionsPath)) {
+    motions = MotionsIndexSchema.parse(await readJsonFile(motionsPath)).motions;
+    hasAny = true;
   }
 
   const ddrPath = path.join(rootDir, "ddr", "index.json");
   if (existsSync(ddrPath)) {
-    try {
-      ddrs = DdrIndexSchema.parse(await readJsonFile(ddrPath)).ddrs;
-      hasAny = true;
-    } catch {
-      // Ignore
-    }
+    ddrs = DdrIndexSchema.parse(await readJsonFile(ddrPath)).ddrs;
+    hasAny = true;
   }
 
   if (!hasAny && !existsSync(path.join(rootDir, "code", "react"))) {
@@ -251,11 +247,13 @@ async function readDesignSystemLayerDir(
     ...(meta.sourceVersion !== undefined ? { sourceVersion: meta.sourceVersion } : {}),
     rootDir,
     foundation,
+    perceptual,
     principlesMarkdown,
     tokens,
     components,
     patterns,
     exemplars,
+    motions,
     ddrs,
   };
 }
@@ -483,6 +481,7 @@ export async function resolveWorkspaceDesignSystem(options: {
   }
 
   let mergedFoundation: Foundation = DEFAULT_EMPTY_FOUNDATION;
+  let mergedPerceptual: PerceptualPatterns | undefined;
   const principlesParts: string[] = [];
   let mergedTokens: Record<string, unknown> = {};
   const tokenSources: Record<string, ResolvedTokenSourceInfo> = {};
@@ -491,12 +490,16 @@ export async function resolveWorkspaceDesignSystem(options: {
   const components: ResolvedComponentItem[] = [];
   const patterns: ResolvedPatternItem[] = [];
   const exemplars: ResolvedExemplarItem[] = [];
+  const motions: ResolvedMotionItem[] = [];
   const ddrMap = new Map<string, ResolvedDdrItem>();
   const sources: DesignSystemSourceMeta[] = [];
 
   for (const layer of layers) {
     if (layer.foundation) {
       mergedFoundation = layer.foundation;
+    }
+    if (layer.perceptual) {
+      mergedPerceptual = layer.perceptual;
     }
     if (layer.principlesMarkdown?.trim()) {
       principlesParts.push(layer.principlesMarkdown.trim());
@@ -555,6 +558,16 @@ export async function resolveWorkspaceDesignSystem(options: {
       });
     }
 
+    for (const mot of layer.motions) {
+      motions.push({
+        ...mot,
+        sourceId: layer.sourceId,
+        sourceLabel: layer.sourceLabel,
+        sourceKind: layer.sourceKind,
+        sourceVersion: layer.sourceVersion,
+      });
+    }
+
     for (const ddr of layer.ddrs) {
       const key = `${layer.sourceId}:${ddr.id}`;
       ddrMap.set(key, {
@@ -592,6 +605,11 @@ export async function resolveWorkspaceDesignSystem(options: {
     if (byId !== 0) return byId;
     return a.sourceId.localeCompare(b.sourceId);
   });
+  motions.sort((a, b) => {
+    const byId = a.id.localeCompare(b.id);
+    if (byId !== 0) return byId;
+    return a.sourceId.localeCompare(b.sourceId);
+  });
   // Local DDRs first, then upstream DDRs
   const ddrs = Array.from(ddrMap.values()).sort((a, b) => {
     if (a.sourceKind !== b.sourceKind) return a.sourceKind === "local" ? -1 : 1;
@@ -616,10 +634,12 @@ export async function resolveWorkspaceDesignSystem(options: {
       ...mergedFoundation,
       principlesMarkdown: principlesParts.join("\n\n---\n\n"),
     },
+    ...(mergedPerceptual ? { perceptual: mergedPerceptual } : {}),
     tokens: mergedTokens as DtcgTokenGroup,
     components,
     patterns,
     exemplars,
+    motions,
     ddrs,
   };
 
@@ -636,9 +656,35 @@ export async function resolveWorkspaceDesignSystem(options: {
     components,
     patterns,
     exemplars,
+    motions,
     ddrs,
     tokenSources,
   };
+}
+
+/**
+ * Read a source or specimen file from a resolved Project DesignSystem layer
+ * (`local` or an upstream `<dsId>`) with strict path-traversal protection.
+ */
+export async function readResolvedDsSourceFile(
+  workspaceDir: string,
+  sourceId: string,
+  relPath: string,
+  homeDir?: string,
+): Promise<string> {
+  const resolved = await resolveWorkspaceDesignSystem({ workspaceDir, homeDir });
+  const targetSource = resolved.sources.find((s) => s.id === sourceId);
+  if (!targetSource) {
+    throw new Error(`DesignSystem source "${sourceId}" not found in workspace.`);
+  }
+  const clean = relPath.replace(/^\/+/, "").replace(/\\/g, "/");
+  const rootAbs = path.resolve(targetSource.rootDir);
+  const abs = path.resolve(rootAbs, clean);
+  const rel = path.relative(rootAbs, abs);
+  if (!clean || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error(`Invalid DesignSystem source path "${relPath}".`);
+  }
+  return readFile(abs, "utf8");
 }
 
 const CODE_EXTS = [".tsx", ".ts", ".jsx", ".js"];

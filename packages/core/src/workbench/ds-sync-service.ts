@@ -130,7 +130,10 @@ export class DesignSystemEditorService {
       throw error;
     }
 
-    const entryRelFile = component.entry?.file ?? `code/react/${toPascalName(component.id)}.tsx`;
+    const entryRelFile =
+      component.sourceFile ??
+      component.specimen?.file ??
+      `code/react/${toPascalName(component.id)}.tsx`;
     if (input.tsxSource !== undefined) {
       const targetDsFile = path.join(inspected.sandboxPath, entryRelFile);
       await mkdir(path.dirname(targetDsFile), { recursive: true });

@@ -271,7 +271,7 @@ export function App() {
         {/* Integrated 44px Studio Top Bar (macOS hiddenInset drag region) */}
         <header
           className={cn(
-            "app-drag-region relative flex h-11 shrink-0 items-center justify-between gap-3 border-b bg-card pr-3",
+            "app-drag-region relative flex h-11 shrink-0 items-center justify-between gap-3 bg-background pr-3",
             isMac ? "pl-[92px]" : "pl-3",
           )}
         >
@@ -487,7 +487,7 @@ export function App() {
           {/* Center: Minimal Segmented Workspace Switcher */}
           {!settingsOpen && !isHome && !isStandaloneDs && (
             <div className="app-no-drag absolute left-1/2 -translate-x-1/2">
-              <div className="inline-flex h-7 items-center gap-0.5 rounded-lg bg-muted p-0.5">
+              <div className="studio-segmented h-7">
                 {(
                   [
                     { id: "canvas", label: t("nav.canvas") },
@@ -499,13 +499,9 @@ export function App() {
                     <button
                       key={tab.id}
                       type="button"
+                      data-active={active}
                       onClick={() => setActiveTab(tab.id)}
-                      className={cn(
-                        "inline-flex h-6 items-center gap-1 rounded-md px-2.5 text-xs transition-colors",
-                        active
-                          ? "bg-card font-medium text-foreground shadow-2xs"
-                          : "text-muted-foreground hover:text-foreground",
-                      )}
+                      className="studio-segmented-item inline-flex h-[22px] items-center gap-1 px-3 text-[12.5px]"
                     >
                       <span>{tab.label}</span>
                       {tab.badgeCount && tab.badgeCount > 0 ? (
@@ -604,8 +600,8 @@ export function App() {
                       }
                     }}
                     className={cn(
-                      "group relative z-20 m-0 h-full w-1.5 shrink-0 cursor-col-resize border-0 bg-border/60 transition-colors hover:bg-primary/50 focus-visible:outline-none focus-visible:bg-primary/60",
-                      resizingSidebar && "bg-primary/70",
+                      "group relative z-20 m-0 h-full w-2 shrink-0 cursor-col-resize border-0 bg-transparent transition-colors after:absolute after:inset-y-3 after:left-1/2 after:w-0.5 after:-translate-x-1/2 after:rounded-full after:bg-transparent after:transition-colors hover:after:bg-foreground/20 focus-visible:outline-none focus-visible:after:bg-ring",
+                      resizingSidebar && "after:bg-ring",
                     )}
                   />
                 </>
@@ -613,7 +609,12 @@ export function App() {
               {resizingSidebar && (
                 <div className="fixed inset-0 z-50 cursor-col-resize select-none" />
               )}
-              <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
+              <main
+                className={cn(
+                  "studio-panel mb-2 mr-2 flex min-w-0 flex-1 flex-col overflow-hidden",
+                  !sidebarOpen && "ml-2",
+                )}
+              >
                 {workspaceMode === "project" &&
                   projectResolvedDs &&
                   (() => {

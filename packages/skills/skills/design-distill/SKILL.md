@@ -11,10 +11,11 @@ Use this skill ONLY after Human UAT has passed. Its job is to ensure every itera
 
 ### 1. Review What Emerged This Round
 Inspect `murasaki_check_page` (`delta.unregisteredComponents`, `delta.changedPages`) and `murasaki_inspect` to list every candidate asset created or refined in this iteration:
-- New or refined **Functional Components** or **Business Patterns**
-- Refined **Perceptual Patterns** (color ratios, density tiers, signature moments, anti-patterns)
+- New or refined **Functional Components** (using All-in-One `specimen` + `sourceFile` + `props` + `usage.whenToUse` / `whenNotToUse` / `instead`) or **Business Patterns** (isomorphic `specimen`, `slots`, `triggers`, `components`, `usage`)
+- Refined **Perceptual Patterns** (color ratios, density tiers, iconography, focus, layers, motion specs, signature moments, anti-patterns)
+- Reusable **Motion** primitives in `motions/index.json` (`duration`, `easing`, `reducedMotion`, `specimen`)
 - New **Shared Language** terms or design conventions
-- High-craft screens worthy of becoming **Exemplars**
+- High-craft screens worthy of becoming **Exemplars** (with `specimen`, `patterns`, `components`, `usage`)
 
 ### 2. Filter by the Rule of Two/Three (*Design Systems*, Ch. 10.4.2)
 - **Promote into the Design System**: Clearly general primitives, or local experiments that are now reused across 2+ pages/contexts (verify with the Change Test: *"If I change A, should B change too?"*).

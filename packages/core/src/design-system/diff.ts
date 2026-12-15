@@ -21,6 +21,7 @@ export interface DesignSystemDiff {
   components: NamedEntityDiff;
   patterns: NamedEntityDiff;
   exemplars: NamedEntityDiff;
+  motions: NamedEntityDiff;
   ddrs: DdrDiff;
 }
 
@@ -147,6 +148,7 @@ export function diffDesignSystemSnapshots(
     components: diffById(fromSnapshot.components, toSnapshot.components),
     patterns: diffById(fromSnapshot.patterns, toSnapshot.patterns),
     exemplars: diffById(fromSnapshot.exemplars, toSnapshot.exemplars),
+    motions: diffById(fromSnapshot.motions ?? [], toSnapshot.motions ?? []),
     ddrs: diffDdrs(fromSnapshot.ddrs, toSnapshot.ddrs),
   };
 }

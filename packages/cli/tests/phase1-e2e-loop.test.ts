@@ -169,10 +169,17 @@ describe("Linear Studio Skills, Token/Workspace Export & 10-Page B-End 1-to-N Lo
             id: "drawer",
             name: "Drawer",
             description: "Slide-over right drawer with sticky footer.",
-            variants: { width: { values: ["400px", "640px", "960px"], default: "640px" } },
+            props: [
+              {
+                name: "width",
+                type: '"400px" | "640px" | "960px"',
+                default: '"640px"',
+                description: "Drawer panel width",
+              },
+            ],
             usage: {
               whenToUse: ["Editing entities with >5 fields while preserving table context."],
-              avoid: ["Simple destructive confirmation."],
+              whenNotToUse: ["Simple destructive confirmation."],
               instead: [{ scenario: "Destructive confirm", use: "destructive-confirm-modal" }],
             },
           },

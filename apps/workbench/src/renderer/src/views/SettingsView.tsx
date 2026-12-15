@@ -331,7 +331,7 @@ export function SettingsView() {
     <>
       <div className="flex min-h-0 flex-1 overflow-hidden bg-background">
         {/* Column 1: Left Navigation Rail */}
-        <aside className="flex w-[200px] shrink-0 flex-col border-r bg-sidebar/50 px-3 py-5">
+        <aside className="flex w-[210px] shrink-0 flex-col bg-background px-3 py-4">
           <div className="px-2.5 pb-3 text-[15px] font-semibold tracking-tight text-foreground">
             {t("settings.title")}
           </div>
@@ -375,9 +375,9 @@ export function SettingsView() {
 
         {/* Column 2 & 3: True 3-Column Master-Detail for AI Assistants */}
         {settingsSection === "agents" ? (
-          <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+          <div className="studio-panel mb-2 mr-2 flex min-h-0 min-w-0 flex-1 overflow-hidden">
             {/* Column 2: Assistants Master List */}
-            <div className="flex w-[256px] shrink-0 flex-col border-r bg-background">
+            <div className="flex w-[256px] shrink-0 flex-col border-r border-border/50 bg-background/40">
               <div className="flex h-13 shrink-0 items-center justify-between border-b px-4">
                 <span className="text-[13px] font-semibold text-foreground">
                   {t("settings.navAgents")}
@@ -513,7 +513,7 @@ export function SettingsView() {
             </div>
 
             {/* Column 3: Spacious Assistant Detail Canvas */}
-            <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-background">
+            <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-panel">
               {selectedAdapter &&
                 (() => {
                   const status = getStatusMeta(selectedAdapter);
@@ -994,7 +994,7 @@ export function SettingsView() {
           </div>
         ) : (
           /* Clean 2-Column Layout for General, Design Skills, and Environment */
-          <main className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+          <main className="studio-panel mb-2 mr-2 min-h-0 min-w-0 flex-1 overflow-y-auto">
             <div className="mx-auto max-w-[820px] px-10 py-8 pb-16">
               {settingsSection === "general" && (
                 <>

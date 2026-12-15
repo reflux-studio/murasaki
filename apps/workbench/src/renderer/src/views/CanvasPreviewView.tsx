@@ -5,11 +5,8 @@ import {
   ChevronDownIcon,
   ChevronsUpDownIcon,
   CrosshairIcon,
-  EyeIcon,
-  EyeOffIcon,
   FrameIcon,
   HandIcon,
-  ImagePlusIcon,
   LayersIcon,
   Loader2Icon,
   Maximize2Icon,
@@ -20,13 +17,11 @@ import {
   PlayIcon,
   PresentationIcon,
   RefreshCwIcon,
-  RotateCcwIcon,
   RotateCwIcon,
   SendIcon,
   SmartphoneIcon,
   SquareIcon,
   TabletIcon,
-  Trash2Icon,
   XIcon,
 } from "lucide-react";
 import {
@@ -41,6 +36,15 @@ import {
   useState,
 } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { CanvasCommentsDrawer } from "@/components/canvas/CanvasCommentsDrawer";
+import {
+  commentPinColorClass,
+  commentRegionColorClass,
+  computePageBounds,
+  type InlineDraftPopover,
+  type PresentHistoryEntry,
+  type WorldRegionDragState,
+} from "@/components/canvas/canvas-geometry";
 import {
   DEFAULT_DEVICE_PRESET,
   DEVICE_PRESETS,
@@ -53,9 +57,7 @@ import {
   type SandboxRendererHandle,
   type SandboxSelectedElement,
 } from "@/components/SandboxRenderer";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -64,7 +66,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   Select,
   SelectContent,
@@ -74,92 +75,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { type CanvasBounds, usePanZoomCanvas } from "@/hooks/usePanZoomCanvas";
+import { usePanZoomCanvas } from "@/hooks/usePanZoomCanvas";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { type CanvasTool, resolveProjectEditId, useWorkbenchStore } from "@/store/workbench-store";
-import type {
-  CanvasFrame,
-  CommentAnchor,
-  DesignComment,
-  DesignCommentStatus,
-  RenderTarget,
-} from "../../../shared/ipc-types";
-
-interface PresentHistoryEntry {
-  frameId: string;
-  propsOverride?: Record<string, unknown>;
-}
-
-interface InlineDraftPopover {
-  frameId?: string;
-  anchor: CommentAnchor;
-  leftPercent?: number;
-  topPercent?: number;
-  worldX?: number;
-  worldY?: number;
-  attachment?: { label: string; path?: string; dataUrl?: string; mimeType?: string };
-}
-
-interface WorldRegionDragState {
-  startClientX: number;
-  startClientY: number;
-  startWorldX: number;
-  startWorldY: number;
-  currentWorldX: number;
-  currentWorldY: number;
-}
-
-function commentPinColorClass(status: DesignCommentStatus): string {
-  switch (status) {
-    case "in_progress":
-      return "bg-sky-600 text-white";
-    case "waiting_review":
-      return "bg-emerald-600 text-white";
-    case "closed":
-      return "bg-muted-foreground/60 text-white";
-    default:
-      return "bg-amber-600 text-white";
-  }
-}
-
-function commentRegionColorClass(status: DesignCommentStatus): string {
-  switch (status) {
-    case "in_progress":
-      return "border-sky-500/80 bg-sky-500/10";
-    case "waiting_review":
-      return "border-emerald-500/80 bg-emerald-500/10";
-    case "closed":
-      return "border-muted-foreground/40 bg-muted/10";
-    default:
-      return "border-amber-500/80 bg-amber-500/10";
-  }
-}
-
-function computePageBounds(
-  frames: Array<[string, CanvasFrame]>,
-  notes: Array<[string, { x: number; y: number; w?: number }]>,
-): CanvasBounds | null {
-  if (frames.length === 0 && notes.length === 0) return null;
-  let minX = Number.POSITIVE_INFINITY;
-  let minY = Number.POSITIVE_INFINITY;
-  let maxX = Number.NEGATIVE_INFINITY;
-  let maxY = Number.NEGATIVE_INFINITY;
-
-  for (const [, f] of frames) {
-    minX = Math.min(minX, f.x);
-    minY = Math.min(minY, f.y - 170);
-    maxX = Math.max(maxX, f.x + f.w);
-    maxY = Math.max(maxY, f.y + f.h);
-  }
-  for (const [, n] of notes) {
-    minX = Math.min(minX, n.x);
-    minY = Math.min(minY, n.y);
-    maxX = Math.max(maxX, n.x + (n.w ?? 360));
-    maxY = Math.max(maxY, n.y + 120);
-  }
-  return { minX, minY, maxX, maxY };
-}
+import type { CanvasFrame, CommentAnchor, RenderTarget } from "../../../shared/ipc-types";
 
 export const CanvasPreviewView = memo(function CanvasPreviewView() {
   const { t } = useI18n();
@@ -2625,375 +2545,54 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
 
       {/* Right Focused Comments Drawer */}
       {rightDrawer === "comments" && (
-        <aside data-comments-drawer className="flex w-84 shrink-0 flex-col border-l bg-card">
-          <div className="flex h-11 shrink-0 items-center justify-between border-b px-3.5">
-            <div className="flex items-center gap-2 text-xs">
-              <MessageSquareIcon className="size-3.5 text-muted-foreground" />
-              <span className="font-semibold text-foreground">{t("canvas.commentsPill")}</span>
-              <span className="text-[11px] text-muted-foreground tabular-nums">
-                {t("canvas.commentsActiveCount", { count: activeComments.length })}
-              </span>
-            </div>
-            <div className="flex items-center gap-1">
-              {closedComments.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setShowClosedComments((prev) => !prev)}
-                  className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                >
-                  {showClosedComments ? (
-                    <EyeOffIcon className="size-3" />
-                  ) : (
-                    <EyeIcon className="size-3" />
-                  )}
-                  <span>
-                    {showClosedComments
-                      ? t("canvas.hideClosedComments", { count: closedComments.length })
-                      : t("canvas.showClosedComments", { count: closedComments.length })}
-                  </span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setRightDrawer(null)}
-                className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
-              >
-                <XIcon className="size-3.5" />
-              </button>
-            </div>
-          </div>
-
-          <ScrollArea className="min-h-0 flex-1">
-            <div className="flex min-w-0 flex-col divide-y">
-              {/* General / Element Comment Composer */}
-              <div className="flex flex-col gap-2 p-3.5">
-                {selectedElements.length > 0 && (
-                  <div className="flex items-center gap-1 rounded-lg bg-muted/60 p-0.5 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => setCommentComposerMode("general")}
-                      className={cn(
-                        "flex-1 rounded-md px-2 py-1 transition-colors",
-                        commentComposerMode === "general"
-                          ? "bg-background font-medium text-foreground shadow-2xs"
-                          : "text-muted-foreground hover:text-foreground",
-                      )}
-                    >
-                      {t("canvas.commentGlobalMode")}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setCommentComposerMode("element")}
-                      className={cn(
-                        "flex-1 truncate rounded-md px-2 py-1 transition-colors",
-                        commentComposerMode === "element"
-                          ? "bg-background font-medium text-foreground shadow-2xs"
-                          : "text-muted-foreground hover:text-foreground",
-                      )}
-                    >
-                      {t("canvas.commentElementMode")}
-                    </button>
-                  </div>
-                )}
-                <Textarea
-                  data-drawer-comment-input
-                  rows={2}
-                  value={commentText}
-                  onChange={(e) => setCommentText(e.target.value)}
-                  placeholder={
-                    editRefId
-                      ? t("canvas.commentPlaceholder")
-                      : t("canvas.commentDisabledPlaceholder")
-                  }
-                  disabled={!editRefId}
-                  className="resize-none text-xs"
-                />
-                {attachment && (
-                  <div className="flex items-center justify-between rounded-md bg-muted px-2 py-1 text-[11px]">
-                    <span className="truncate">{attachment.label}</span>
-                    <button type="button" onClick={() => setAttachment(null)}>
-                      <XIcon className="size-3" />
-                    </button>
-                  </div>
-                )}
-                <div className="flex items-center justify-between">
-                  <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground">
-                    <ImagePlusIcon className="size-3.5" />
-                    <span>{t("canvas.attachImage")}</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={handleFileAttach}
-                    />
-                  </label>
-                  <Button
-                    size="xs"
-                    data-drawer-comment-submit
-                    disabled={!editRefId || !commentText.trim()}
-                    onClick={() => void handleSubmitDrawerComment()}
-                  >
-                    {t("canvas.postComment")}
-                  </Button>
-                </div>
-                <p className="text-[11px] leading-relaxed text-muted-foreground">
-                  {t("canvas.commentPointHint")}
-                </p>
-              </div>
-
-              {/* Comment Threads */}
-              {visibleDrawerComments.length === 0 ? (
-                <div className="p-6 text-center text-xs leading-relaxed text-muted-foreground">
-                  {t("canvas.noCommentsYet")}
-                </div>
-              ) : (
-                visibleDrawerComments.map((c: DesignComment) => {
-                  const activeIndex = activeComments.findIndex((ac) => ac.id === c.id);
-                  const badgeNumber = activeIndex >= 0 ? activeIndex + 1 : "·";
-                  const isClosed = c.status === "closed";
-                  const isChecked = checkedCommentIds.includes(c.id);
-                  const isFocused = activeCommentId === c.id;
-                  const statusLabel =
-                    c.status === "open"
-                      ? t("canvas.commentStatusOpen")
-                      : c.status === "in_progress"
-                        ? t("canvas.commentStatusInProgress")
-                        : c.status === "waiting_review"
-                          ? t("canvas.commentStatusWaitingReview")
-                          : t("canvas.commentStatusClosed");
-                  const anchorLabel =
-                    c.anchor.kind === "general"
-                      ? t("canvas.commentAnchorGeneral")
-                      : c.anchor.kind === "point"
-                        ? t("canvas.commentAnchorPoint")
-                        : c.anchor.kind === "region"
-                          ? t("canvas.commentAnchorRegion")
-                          : c.anchor.componentName ||
-                            c.anchor.textSnippet ||
-                            c.anchor.tagName ||
-                            t("canvas.commentAnchorElement");
-                  const messages =
-                    c.messages && c.messages.length > 0
-                      ? c.messages
-                      : [
-                          {
-                            id: `${c.id}-root`,
-                            threadId: c.id,
-                            authorRole: "human" as const,
-                            body: c.body,
-                            attachments: c.attachments ?? [],
-                            createdAt: c.createdAt,
-                            updatedAt: c.updatedAt,
-                          },
-                        ];
-                  const replyDraft = replyDraftByCommentId[c.id] ?? "";
-
-                  return (
-                    <div
-                      key={c.id}
-                      data-comment-card={c.id}
-                      className={cn(
-                        "flex flex-col gap-2 p-3.5 text-xs transition-colors",
-                        isFocused && "bg-accent/35",
-                        isClosed && "opacity-65",
-                      )}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2">
-                          {!isClosed && (
-                            <Checkbox
-                              checked={isChecked}
-                              data-comment-checkbox={c.id}
-                              aria-label={t("canvas.commentCheckToSend")}
-                              onCheckedChange={() => toggleCommentChecked(c.id)}
-                            />
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => setActiveCommentId(c.id)}
-                            className="flex min-w-0 items-center gap-2 text-left"
-                          >
-                            <span
-                              className={cn(
-                                "flex size-5 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold",
-                                commentPinColorClass(c.status),
-                              )}
-                            >
-                              {badgeNumber}
-                            </span>
-                            <Badge
-                              variant={isClosed ? "secondary" : "outline"}
-                              className="shrink-0 text-[10.5px]"
-                            >
-                              {statusLabel}
-                            </Badge>
-                            <span className="truncate text-[11px] text-muted-foreground hover:text-foreground">
-                              {anchorLabel}
-                            </span>
-                          </button>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1">
-                          <button
-                            type="button"
-                            data-comment-status-btn={c.id}
-                            onClick={() => void toggleCommentStatus(c)}
-                            title={
-                              isClosed ? t("canvas.reopenComment") : t("canvas.resolveComment")
-                            }
-                            className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
-                          >
-                            {isClosed ? (
-                              <RotateCcwIcon className="size-3" />
-                            ) : (
-                              <CheckIcon className="size-3" />
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void deleteComment(c.id)}
-                            title={t("canvas.deleteComment")}
-                            className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-destructive"
-                          >
-                            <Trash2Icon className="size-3" />
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Multi-Turn Thread Messages */}
-                      <div className="flex flex-col gap-1.5">
-                        {messages.map((m, mIdx) => {
-                          const isAgent = m.authorRole === "agent";
-                          const isEditableHuman =
-                            !isAgent && mIdx === 0 && editingCommentId === c.id;
-                          return (
-                            <div
-                              key={m.id}
-                              className={cn(
-                                "rounded-lg px-2.5 py-2",
-                                isAgent
-                                  ? "border border-border/70 bg-muted/45"
-                                  : "bg-background/80",
-                              )}
-                            >
-                              <div className="mb-0.5 text-[10.5px] font-medium text-muted-foreground">
-                                {m.authorName ??
-                                  (isAgent
-                                    ? t("canvas.commentAuthorAgent")
-                                    : t("canvas.commentAuthorHuman"))}
-                              </div>
-                              {isEditableHuman ? (
-                                <div className="flex flex-col gap-1.5">
-                                  <Textarea
-                                    rows={2}
-                                    value={editingCommentBody}
-                                    onChange={(e) => setEditingCommentBody(e.target.value)}
-                                    className="text-xs"
-                                  />
-                                  <div className="flex justify-end gap-1">
-                                    <Button
-                                      size="xs"
-                                      variant="ghost"
-                                      onClick={() => setEditingCommentId(null)}
-                                    >
-                                      {t("common.cancel")}
-                                    </Button>
-                                    <Button
-                                      size="xs"
-                                      onClick={async () => {
-                                        await editComment(c.id, editingCommentBody);
-                                        setEditingCommentId(null);
-                                      }}
-                                    >
-                                      {t("common.save")}
-                                    </Button>
-                                  </div>
-                                </div>
-                              ) : (
-                                <p
-                                  className="leading-relaxed whitespace-pre-wrap text-foreground"
-                                  onDoubleClick={() => {
-                                    if (!isAgent && mIdx === 0) {
-                                      setEditingCommentId(c.id);
-                                      setEditingCommentBody(c.body);
-                                    }
-                                  }}
-                                >
-                                  {m.body}
-                                </p>
-                              )}
-                              {m.attachments.length > 0 && (
-                                <div className="mt-1 flex flex-wrap gap-1">
-                                  {m.attachments.map((att) => (
-                                    <span
-                                      key={att.id}
-                                      className="rounded border bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
-                                    >
-                                      {att.label}
-                                    </span>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-
-                      {/* Reply Input */}
-                      {!isClosed && editRefId && (
-                        <div className="flex items-center gap-1.5 pt-0.5">
-                          <Input
-                            value={replyDraft}
-                            onChange={(e) =>
-                              setReplyDraftByCommentId((prev) => ({
-                                ...prev,
-                                [c.id]: e.target.value,
-                              }))
-                            }
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" && !e.shiftKey && replyDraft.trim()) {
-                                e.preventDefault();
-                                const nextBody = replyDraft.trim();
-                                setReplyDraftByCommentId((prev) => ({ ...prev, [c.id]: "" }));
-                                void replyComment(c.id, { body: nextBody });
-                              }
-                            }}
-                            placeholder={t("canvas.commentReplyPlaceholder")}
-                            className="h-7 text-xs"
-                          />
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            disabled={!replyDraft.trim()}
-                            onClick={() => {
-                              const nextBody = replyDraft.trim();
-                              if (!nextBody) return;
-                              setReplyDraftByCommentId((prev) => ({ ...prev, [c.id]: "" }));
-                              void replyComment(c.id, { body: nextBody });
-                            }}
-                          >
-                            {t("canvas.commentReplySend")}
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </ScrollArea>
-
-          {checkedCommentIds.length > 0 && (
-            <div className="flex shrink-0 items-center justify-between gap-2 border-t bg-muted/40 px-3.5 py-2.5 text-xs">
-              <span className="truncate text-muted-foreground">
-                {t("canvas.checkedBarSummary", { count: checkedCommentIds.length })}
-              </span>
-              <Button size="xs" onClick={() => setSidebarOpen(true)}>
-                <SendIcon data-icon="inline-start" />
-                {t("canvas.focusChatBtn")}
-              </Button>
-            </div>
-          )}
-        </aside>
+        <CanvasCommentsDrawer
+          editRefId={editRefId}
+          activeComments={activeComments}
+          closedComments={closedComments}
+          visibleDrawerComments={visibleDrawerComments}
+          showClosedComments={showClosedComments}
+          onToggleShowClosed={() => setShowClosedComments((prev) => !prev)}
+          onClose={() => setRightDrawer(null)}
+          selectedElementsCount={selectedElements.length}
+          commentComposerMode={commentComposerMode}
+          onCommentComposerModeChange={setCommentComposerMode}
+          commentText={commentText}
+          onCommentTextChange={setCommentText}
+          attachment={attachment}
+          onClearAttachment={() => setAttachment(null)}
+          onFileAttach={handleFileAttach}
+          onSubmitDrawerComment={handleSubmitDrawerComment}
+          checkedCommentIds={checkedCommentIds}
+          activeCommentId={activeCommentId}
+          onToggleCommentChecked={toggleCommentChecked}
+          onSelectComment={setActiveCommentId}
+          onRunEditComment={(prompt) => {
+            void sendAcpPrompt(prompt);
+          }}
+          onToggleCommentStatus={toggleCommentStatus}
+          onDeleteComment={deleteComment}
+          editingCommentId={editingCommentId}
+          editingCommentBody={editingCommentBody}
+          onStartEditComment={(id, body) => {
+            setEditingCommentId(id);
+            setEditingCommentBody(body);
+          }}
+          onEditingCommentBodyChange={setEditingCommentBody}
+          onCancelEditComment={() => setEditingCommentId(null)}
+          onSaveEditComment={async (id, body) => {
+            await editComment(id, body);
+            setEditingCommentId(null);
+          }}
+          replyDraftByCommentId={replyDraftByCommentId}
+          onReplyDraftChange={(id, value) =>
+            setReplyDraftByCommentId((prev) => ({ ...prev, [id]: value }))
+          }
+          onReplySubmit={(id, body) => {
+            setReplyDraftByCommentId((prev) => ({ ...prev, [id]: "" }));
+            void replyComment(id, { body });
+          }}
+          onFocusChat={() => setSidebarOpen(true)}
+        />
       )}
     </div>
   );

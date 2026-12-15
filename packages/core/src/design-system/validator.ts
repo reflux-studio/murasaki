@@ -9,6 +9,8 @@ import {
   ExperimentsIndexSchema,
   FoundationSchema,
   GlossaryIndexSchema,
+  type MotionAsset,
+  MotionsIndexSchema,
   PatternsIndexSchema,
   PerceptualPatternsSchema,
   ProductComponentSchema,
@@ -42,6 +44,7 @@ export function validateDesignSystemSnapshot(raw: {
   components: Array<{ file: string; data: unknown }>;
   patterns: unknown;
   exemplars: unknown;
+  motions?: unknown;
   ddrs: unknown;
   glossary?: unknown;
   experiments?: unknown;
@@ -98,14 +101,16 @@ export function validateDesignSystemSnapshot(raw: {
     }
     componentIds.add(comp.id);
 
-    for (const [variantKey, variantSpec] of Object.entries(comp.variants)) {
-      if (!variantSpec.values.includes(variantSpec.default)) {
+    const propNames = new Set<string>();
+    for (const prop of comp.props ?? []) {
+      if (propNames.has(prop.name)) {
         issues.push({
           layer: "components",
-          path: `${comp.id}.variants.${variantKey}.default`,
-          message: `Default variant value "${variantSpec.default}" is not included in allowed values [${variantSpec.values.join(", ")}].`,
+          path: `${comp.id}.props.${prop.name}`,
+          message: `Duplicate prop "${prop.name}" on component "${comp.id}".`,
         });
       }
+      propNames.add(prop.name);
     }
 
     parsedComponents.push(comp);
@@ -142,6 +147,39 @@ export function validateDesignSystemSnapshot(raw: {
         });
       }
       exemplarIds.add(exemplar.id);
+    }
+  }
+
+  const motionsRes = raw.motions !== undefined ? MotionsIndexSchema.safeParse(raw.motions) : null;
+  let parsedMotions: MotionAsset[] = [];
+  if (motionsRes) {
+    if (!motionsRes.success) {
+      collectZodIssues("motions", motionsRes.error, issues);
+    } else {
+      const motionIds = new Set<string>();
+      for (const motion of motionsRes.data.motions) {
+        if (motionIds.has(motion.id)) {
+          issues.push({
+            layer: "motions",
+            path: motion.id,
+            message: `Duplicate Motion id "${motion.id}".`,
+          });
+        }
+        motionIds.add(motion.id);
+
+        const propNames = new Set<string>();
+        for (const prop of motion.props ?? []) {
+          if (propNames.has(prop.name)) {
+            issues.push({
+              layer: "motions",
+              path: `${motion.id}.props.${prop.name}`,
+              message: `Duplicate prop "${prop.name}" on motion "${motion.id}".`,
+            });
+          }
+          propNames.add(prop.name);
+        }
+      }
+      parsedMotions = motionsRes.data.motions;
     }
   }
 
@@ -231,6 +269,7 @@ export function validateDesignSystemSnapshot(raw: {
       components: parsedComponents.sort((a, b) => a.id.localeCompare(b.id)),
       patterns: patternsRes.data.patterns,
       exemplars: exemplarsRes.data.exemplars,
+      motions: parsedMotions,
       ddrs: ddrsRes.data.ddrs,
       ...(glossaryRes?.success ? { glossary: glossaryRes.data.terms } : {}),
       ...(experimentsRes?.success ? { experiments: experimentsRes.data.experiments } : {}),

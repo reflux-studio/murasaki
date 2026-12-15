@@ -145,8 +145,14 @@ describe("Seam 1: Murasaki CLI DesignSystem lifecycle (real fs + real git)", () 
         tokens: { semantic: { accent: { primary: { $value: string; $type: string } } } };
         components: Array<{
           id: string;
-          variants: Record<string, { values: string[]; default: string }>;
-          usage: { whenToUse: string[]; avoid: string[]; instead: Array<{ scenario: string }> };
+          sourceFile?: string;
+          specimen?: { file: string; export?: string };
+          props: Array<{ name: string; type: string; default?: string }>;
+          usage: {
+            whenToUse: string[];
+            whenNotToUse: string[];
+            instead: Array<{ scenario: string }>;
+          };
         }>;
         patterns: unknown[];
         exemplars: unknown[];
@@ -163,7 +169,8 @@ describe("Seam 1: Murasaki CLI DesignSystem lifecycle (real fs + real git)", () 
 
     const button = inspectPayload.snapshot.components.find((c) => c.id === "button");
     expect(button).toBeDefined();
-    expect(button?.variants.variant?.default).toBe("primary");
+    expect(button?.specimen?.file).toBe("code/react/Button.specimen.tsx");
+    expect(button?.props.find((p) => p.name === "variant")?.default).toBe('"primary"');
     expect(button?.usage.whenToUse.length).toBeGreaterThan(0);
     expect(button?.usage.instead.length).toBeGreaterThan(0);
     expect(inspectPayload.snapshot.patterns).toEqual([]);
@@ -244,13 +251,13 @@ describe("Seam 1: Murasaki CLI DesignSystem lifecycle (real fs + real git)", () 
 
     await writeFile(tokensPath, origTokens);
 
-    // 2. Invalid component default variant
+    // 2. Duplicate prop name validation
     const buttonPath = path.join(sandboxPath, "components", "button.component.json");
     const origButton = await readFile(buttonPath, "utf8");
     const parsedButton = JSON.parse(origButton) as {
-      variants: { size: { values: string[]; default: string } };
+      props: Array<{ name: string; type: string; description: string }>;
     };
-    parsedButton.variants.size.default = "xl-nonexistent";
+    parsedButton.props.push({ name: "variant", type: "string", description: "Duplicate prop" });
     await writeFile(buttonPath, JSON.stringify(parsedButton, null, 2));
 
     const badCompValidate = await runCliCommand(homeDir, ["ds", "validate", "acme-ds", "--json"]);
@@ -343,12 +350,17 @@ describe("Seam 1: Murasaki CLI DesignSystem lifecycle (real fs + real git)", () 
           id: "drawer",
           name: "Drawer",
           description: "Slide-over panel for multi-field B-end editing.",
-          variants: {
-            width: { values: ["400px", "640px", "960px"], default: "640px" },
-          },
+          props: [
+            {
+              name: "width",
+              type: '"400px" | "640px" | "960px"',
+              default: '"640px"',
+              description: "Drawer width",
+            },
+          ],
           usage: {
             whenToUse: ["Editing entities with more than 5 fields."],
-            avoid: ["Simple destructive confirmation."],
+            whenNotToUse: ["Simple destructive confirmation."],
             instead: [{ scenario: "Destructive confirm", use: "Modal confirm dialog" }],
           },
         },

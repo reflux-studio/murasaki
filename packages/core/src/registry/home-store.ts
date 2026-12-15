@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { mkdir, readdir, rename, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
@@ -28,19 +29,9 @@ export type RegisteredProject = z.infer<typeof RegisteredProjectSchema>;
 
 export type TrashFilter = "active" | "trashed" | "all";
 
-function matchesTrashFilter(trashedAt: string | undefined, filter: TrashFilter): boolean {
-  if (filter === "all") return true;
-  if (filter === "trashed") return Boolean(trashedAt);
-  return !trashedAt;
-}
-
-export const RegistrySchema = z.object({
-  schemaVersion: z.literal("1"),
-  designSystems: z.record(z.string(), RegisteredDesignSystemSchema),
-  projects: z.record(z.string(), RegisteredProjectSchema).default({}),
+const TrashedMetaSchema = z.object({
+  trashedAt: z.string().min(1),
 });
-
-export type RegistryData = z.infer<typeof RegistrySchema>;
 
 /**
  * Resolve the Murasaki home directory from explicit option, MURASAKI_HOME env var, or ~/.murasaki.
@@ -53,28 +44,38 @@ export function resolveMurasakiHome(explicitHomeDir?: string): string {
   return path.join(os.homedir(), ".murasaki");
 }
 
-function emptyRegistry(): RegistryData {
-  return {
-    schemaVersion: "1",
-    designSystems: {},
-    projects: {},
-  };
-}
-
 /**
- * Persistent store managing the local Murasaki registry under <homeDir>/registry.json.
+ * Directory-as-SSOT workspace store under `<homeDir>`.
+ *
+ * Active workspaces live in:
+ * - `<homeDir>/projects/<id>/main/murasaki.project.json`
+ * - `<homeDir>/design-systems/<id>/main/murasaki.ds.json`
+ *
+ * Trashed workspaces live in:
+ * - `<homeDir>/.trash/projects/<id>/main/murasaki.project.json`
+ * - `<homeDir>/.trash/design-systems/<id>/main/murasaki.ds.json`
  */
 export class HomeStore {
   readonly homeDir: string;
-  readonly registryPath: string;
 
   constructor(explicitHomeDir?: string) {
     this.homeDir = resolveMurasakiHome(explicitHomeDir);
-    this.registryPath = path.join(this.homeDir, "registry.json");
+  }
+
+  getDesignSystemsRootDir(): string {
+    return path.join(this.homeDir, "design-systems");
+  }
+
+  getTrashedDesignSystemsRootDir(): string {
+    return path.join(this.homeDir, ".trash", "design-systems");
   }
 
   getDesignSystemWorkspaceDir(id: string): string {
-    return path.join(this.homeDir, "design-systems", id);
+    return path.join(this.getDesignSystemsRootDir(), id);
+  }
+
+  getTrashedDesignSystemWorkspaceDir(id: string): string {
+    return path.join(this.getTrashedDesignSystemsRootDir(), id);
   }
 
   getDesignSystemSandboxDir(id: string): string {
@@ -89,8 +90,20 @@ export class HomeStore {
     return path.join(this.getDesignSystemStoreRootDir(), `${id}@${version}`);
   }
 
+  getProjectsRootDir(): string {
+    return path.join(this.homeDir, "projects");
+  }
+
+  getTrashedProjectsRootDir(): string {
+    return path.join(this.homeDir, ".trash", "projects");
+  }
+
   getProjectWorkspaceDir(id: string): string {
-    return path.join(this.homeDir, "projects", id);
+    return path.join(this.getProjectsRootDir(), id);
+  }
+
+  getTrashedProjectWorkspaceDir(id: string): string {
+    return path.join(this.getTrashedProjectsRootDir(), id);
   }
 
   getProjectSandboxDir(id: string): string {
@@ -121,99 +134,211 @@ export class HomeStore {
     return path.join(this.homeDir, "state", "murasaki.db");
   }
 
-  async readRegistry(): Promise<RegistryData> {
-    if (!existsSync(this.registryPath)) {
-      return emptyRegistry();
+  private async readTrashedAt(workspaceDir: string): Promise<string> {
+    const metaPath = path.join(workspaceDir, ".trashed.json");
+    if (existsSync(metaPath)) {
+      const parsed = TrashedMetaSchema.safeParse(await readJsonFile(metaPath));
+      if (parsed.success) return parsed.data.trashedAt;
     }
-    const raw = await readJsonFile(this.registryPath);
-    return RegistrySchema.parse(raw);
+    return new Date().toISOString();
+  }
+
+  private async readDesignSystemEntryFromDir(
+    id: string,
+    workspaceDir: string,
+    trashed: boolean,
+  ): Promise<RegisteredDesignSystem | undefined> {
+    const sandboxPath = path.join(workspaceDir, "main");
+    const manifestPath = path.join(sandboxPath, "murasaki.ds.json");
+    if (!existsSync(manifestPath)) return undefined;
+    const raw = (await readJsonFile(manifestPath)) as {
+      id?: string;
+      name?: string;
+      createdAt?: string;
+    };
+    const trashedAt = trashed ? await this.readTrashedAt(workspaceDir) : undefined;
+    return {
+      id: raw.id ?? id,
+      name: raw.name ?? id,
+      sandboxPath,
+      createdAt: raw.createdAt ?? new Date(0).toISOString(),
+      ...(trashedAt ? { trashedAt } : {}),
+    };
+  }
+
+  private async readProjectEntryFromDir(
+    id: string,
+    workspaceDir: string,
+    trashed: boolean,
+  ): Promise<RegisteredProject | undefined> {
+    const sandboxPath = path.join(workspaceDir, "main");
+    const manifestPath = path.join(sandboxPath, "murasaki.project.json");
+    if (!existsSync(manifestPath)) return undefined;
+    const raw = (await readJsonFile(manifestPath)) as {
+      id?: string;
+      name?: string;
+      createdAt?: string;
+      designSystem?: { id?: string; version?: string };
+      designSystems?: Array<{ id?: string; version?: string }>;
+    };
+    const primary = raw.designSystems?.[0] ?? raw.designSystem;
+    const trashedAt = trashed ? await this.readTrashedAt(workspaceDir) : undefined;
+    return {
+      id: raw.id ?? id,
+      name: raw.name ?? id,
+      sandboxPath,
+      designSystemId: primary?.id ?? "none",
+      designSystemVersion: primary?.version ?? "0.0.0",
+      createdAt: raw.createdAt ?? new Date(0).toISOString(),
+      ...(trashedAt ? { trashedAt } : {}),
+    };
   }
 
   async getDesignSystemEntry(id: string): Promise<RegisteredDesignSystem | undefined> {
-    const registry = await this.readRegistry();
-    return registry.designSystems[id];
+    const active = await this.readDesignSystemEntryFromDir(
+      id,
+      this.getDesignSystemWorkspaceDir(id),
+      false,
+    );
+    if (active) return active;
+    return this.readDesignSystemEntryFromDir(id, this.getTrashedDesignSystemWorkspaceDir(id), true);
   }
 
   async listDesignSystemEntries(
     options: { trashed?: TrashFilter } = {},
   ): Promise<RegisteredDesignSystem[]> {
     const filter = options.trashed ?? "active";
-    const registry = await this.readRegistry();
-    return Object.values(registry.designSystems)
-      .filter((entry) => matchesTrashFilter(entry.trashedAt, filter))
-      .sort((a, b) => a.id.localeCompare(b.id));
-  }
+    const results: RegisteredDesignSystem[] = [];
 
-  async registerDesignSystem(entry: RegisteredDesignSystem): Promise<void> {
-    const registry = await this.readRegistry();
-    registry.designSystems[entry.id] = entry;
-    await writeJsonAtomic(this.registryPath, registry);
-  }
-
-  async setDesignSystemTrashedAt(
-    id: string,
-    trashedAt: string | undefined,
-  ): Promise<RegisteredDesignSystem | undefined> {
-    const registry = await this.readRegistry();
-    const existing = registry.designSystems[id];
-    if (!existing) return undefined;
-    const next: RegisteredDesignSystem = { ...existing };
-    if (trashedAt) {
-      next.trashedAt = trashedAt;
-    } else {
-      delete next.trashedAt;
+    if (filter === "active" || filter === "all") {
+      const root = this.getDesignSystemsRootDir();
+      if (existsSync(root)) {
+        const dirs = await readdir(root, { withFileTypes: true });
+        for (const d of dirs) {
+          if (!d.isDirectory() || d.name.startsWith(".")) continue;
+          const entry = await this.readDesignSystemEntryFromDir(
+            d.name,
+            path.join(root, d.name),
+            false,
+          );
+          if (entry) results.push(entry);
+        }
+      }
     }
-    registry.designSystems[id] = next;
-    await writeJsonAtomic(this.registryPath, registry);
-    return next;
+
+    if (filter === "trashed" || filter === "all") {
+      const trashRoot = this.getTrashedDesignSystemsRootDir();
+      if (existsSync(trashRoot)) {
+        const dirs = await readdir(trashRoot, { withFileTypes: true });
+        for (const d of dirs) {
+          if (!d.isDirectory() || d.name.startsWith(".")) continue;
+          const entry = await this.readDesignSystemEntryFromDir(
+            d.name,
+            path.join(trashRoot, d.name),
+            true,
+          );
+          if (entry) results.push(entry);
+        }
+      }
+    }
+
+    return results.sort((a, b) => a.id.localeCompare(b.id));
   }
 
-  async unregisterDesignSystem(id: string): Promise<void> {
-    const registry = await this.readRegistry();
-    delete registry.designSystems[id];
-    await writeJsonAtomic(this.registryPath, registry);
+  async moveDesignSystemToTrash(id: string): Promise<RegisteredDesignSystem | undefined> {
+    const activeDir = this.getDesignSystemWorkspaceDir(id);
+    const trashDir = this.getTrashedDesignSystemWorkspaceDir(id);
+    if (!existsSync(activeDir)) {
+      return this.readDesignSystemEntryFromDir(id, trashDir, true);
+    }
+    await mkdir(this.getTrashedDesignSystemsRootDir(), { recursive: true });
+    if (existsSync(trashDir)) {
+      await rm(trashDir, { recursive: true, force: true });
+    }
+    await rename(activeDir, trashDir);
+    const trashedAt = new Date().toISOString();
+    await writeJsonAtomic(path.join(trashDir, ".trashed.json"), { trashedAt });
+    return this.readDesignSystemEntryFromDir(id, trashDir, true);
+  }
+
+  async restoreDesignSystemFromTrash(id: string): Promise<RegisteredDesignSystem | undefined> {
+    const activeDir = this.getDesignSystemWorkspaceDir(id);
+    const trashDir = this.getTrashedDesignSystemWorkspaceDir(id);
+    if (!existsSync(trashDir)) {
+      return this.readDesignSystemEntryFromDir(id, activeDir, false);
+    }
+    await mkdir(this.getDesignSystemsRootDir(), { recursive: true });
+    await rename(trashDir, activeDir);
+    await rm(path.join(activeDir, ".trashed.json"), { force: true });
+    return this.readDesignSystemEntryFromDir(id, activeDir, false);
   }
 
   async getProjectEntry(id: string): Promise<RegisteredProject | undefined> {
-    const registry = await this.readRegistry();
-    return registry.projects[id];
+    const active = await this.readProjectEntryFromDir(id, this.getProjectWorkspaceDir(id), false);
+    if (active) return active;
+    return this.readProjectEntryFromDir(id, this.getTrashedProjectWorkspaceDir(id), true);
   }
 
   async listProjectEntries(options: { trashed?: TrashFilter } = {}): Promise<RegisteredProject[]> {
     const filter = options.trashed ?? "active";
-    const registry = await this.readRegistry();
-    return Object.values(registry.projects)
-      .filter((entry) => matchesTrashFilter(entry.trashedAt, filter))
-      .sort((a, b) => a.id.localeCompare(b.id));
-  }
+    const results: RegisteredProject[] = [];
 
-  async registerProject(entry: RegisteredProject): Promise<void> {
-    const registry = await this.readRegistry();
-    registry.projects[entry.id] = entry;
-    await writeJsonAtomic(this.registryPath, registry);
-  }
-
-  async setProjectTrashedAt(
-    id: string,
-    trashedAt: string | undefined,
-  ): Promise<RegisteredProject | undefined> {
-    const registry = await this.readRegistry();
-    const existing = registry.projects[id];
-    if (!existing) return undefined;
-    const next: RegisteredProject = { ...existing };
-    if (trashedAt) {
-      next.trashedAt = trashedAt;
-    } else {
-      delete next.trashedAt;
+    if (filter === "active" || filter === "all") {
+      const root = this.getProjectsRootDir();
+      if (existsSync(root)) {
+        const dirs = await readdir(root, { withFileTypes: true });
+        for (const d of dirs) {
+          if (!d.isDirectory() || d.name.startsWith(".")) continue;
+          const entry = await this.readProjectEntryFromDir(d.name, path.join(root, d.name), false);
+          if (entry) results.push(entry);
+        }
+      }
     }
-    registry.projects[id] = next;
-    await writeJsonAtomic(this.registryPath, registry);
-    return next;
+
+    if (filter === "trashed" || filter === "all") {
+      const trashRoot = this.getTrashedProjectsRootDir();
+      if (existsSync(trashRoot)) {
+        const dirs = await readdir(trashRoot, { withFileTypes: true });
+        for (const d of dirs) {
+          if (!d.isDirectory() || d.name.startsWith(".")) continue;
+          const entry = await this.readProjectEntryFromDir(
+            d.name,
+            path.join(trashRoot, d.name),
+            true,
+          );
+          if (entry) results.push(entry);
+        }
+      }
+    }
+
+    return results.sort((a, b) => a.id.localeCompare(b.id));
   }
 
-  async unregisterProject(id: string): Promise<void> {
-    const registry = await this.readRegistry();
-    delete registry.projects[id];
-    await writeJsonAtomic(this.registryPath, registry);
+  async moveProjectToTrash(id: string): Promise<RegisteredProject | undefined> {
+    const activeDir = this.getProjectWorkspaceDir(id);
+    const trashDir = this.getTrashedProjectWorkspaceDir(id);
+    if (!existsSync(activeDir)) {
+      return this.readProjectEntryFromDir(id, trashDir, true);
+    }
+    await mkdir(this.getTrashedProjectsRootDir(), { recursive: true });
+    if (existsSync(trashDir)) {
+      await rm(trashDir, { recursive: true, force: true });
+    }
+    await rename(activeDir, trashDir);
+    const trashedAt = new Date().toISOString();
+    await writeJsonAtomic(path.join(trashDir, ".trashed.json"), { trashedAt });
+    return this.readProjectEntryFromDir(id, trashDir, true);
+  }
+
+  async restoreProjectFromTrash(id: string): Promise<RegisteredProject | undefined> {
+    const activeDir = this.getProjectWorkspaceDir(id);
+    const trashDir = this.getTrashedProjectWorkspaceDir(id);
+    if (!existsSync(trashDir)) {
+      return this.readProjectEntryFromDir(id, activeDir, false);
+    }
+    await mkdir(this.getProjectsRootDir(), { recursive: true });
+    await rename(trashDir, activeDir);
+    await rm(path.join(activeDir, ".trashed.json"), { force: true });
+    return this.readProjectEntryFromDir(id, activeDir, false);
   }
 }

@@ -78,6 +78,31 @@ export interface McpAskUserQuestionResult {
   reason?: string;
 }
 
+export type McpPlanStepStatus = "pending" | "in_progress" | "done" | "failed" | "skipped";
+
+export interface McpPlanStepInput {
+  id?: string;
+  title: string;
+  detail?: string;
+  status: McpPlanStepStatus;
+  error?: string;
+}
+
+export interface McpUpdatePlanInput {
+  assetKind: AssetKind;
+  assetId: string;
+  title?: string;
+  steps?: McpPlanStepInput[];
+  clear?: boolean;
+  sessionKey?: string;
+}
+
+export interface McpUpdatePlanResult {
+  ok: boolean;
+  stepCount: number;
+  cleared?: boolean;
+}
+
 export interface CreateMurasakiMcpServerOptions {
   homeDir?: string;
   timelineService?: TimelineService;
@@ -90,6 +115,7 @@ export interface CreateMurasakiMcpServerOptions {
     input: McpInlineApprovalRequest,
   ) => Promise<{ approved: boolean; reason?: string }>;
   requestUserQuestions?: (input: McpAskUserQuestionInput) => Promise<McpAskUserQuestionResult>;
+  onUpdatePlan?: (input: McpUpdatePlanInput) => Promise<McpUpdatePlanResult> | McpUpdatePlanResult;
   onTimelineChanged?: (event: McpTimelineChangedEvent) => void;
 }
 
@@ -687,6 +713,71 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
           });
         }
         return okResult({ ok: true, answered: true, answers: result.answers });
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+
+  // 11. Murasaki-owned multi-step plan / TODO progress card (harness-agnostic single source of truth)
+  server.registerTool(
+    "murasaki_plan",
+    {
+      description:
+        "Publish or update the live multi-step task plan shown in the Murasaki Workbench chat sidebar. Use for tasks with 3+ steps so the user can follow progress in real time across any Agent Harness. Always pass the full ordered steps list; pass clear: true to dismiss the card when done.",
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        openWorldHint: false,
+      },
+      inputSchema: {
+        assetKind: AssetKindSchema,
+        assetId: z.string().min(1),
+        title: z.string().optional().describe("Short overall plan title in the user's language."),
+        steps: z
+          .array(
+            z.object({
+              id: z.string().min(1).optional(),
+              title: z.string().min(1),
+              detail: z.string().optional(),
+              status: z.enum(["pending", "in_progress", "done", "failed", "skipped"]),
+              error: z.string().optional(),
+            }),
+          )
+          .max(12)
+          .optional(),
+        clear: z.boolean().optional(),
+        sessionKey: z.string().optional(),
+      },
+    },
+    async (args) => {
+      try {
+        const normalizedSteps: McpPlanStepInput[] = (args.steps ?? []).map((step, idx) => ({
+          id: step.id?.trim() || `step-${idx + 1}`,
+          title: step.title.trim(),
+          ...(step.detail?.trim() ? { detail: step.detail.trim() } : {}),
+          status: step.status,
+          ...(step.error?.trim() ? { error: step.error.trim() } : {}),
+        }));
+        const cleared = Boolean(args.clear || normalizedSteps.length === 0);
+
+        if (options.onUpdatePlan) {
+          const res = await options.onUpdatePlan({
+            assetKind: args.assetKind,
+            assetId: args.assetId,
+            title: args.title?.trim() || undefined,
+            steps: normalizedSteps,
+            clear: cleared,
+            sessionKey: args.sessionKey,
+          });
+          return okResult(res);
+        }
+
+        return okResult({
+          ok: true,
+          stepCount: cleared ? 0 : normalizedSteps.length,
+          cleared,
+        });
       } catch (error) {
         return errorResult(error);
       }

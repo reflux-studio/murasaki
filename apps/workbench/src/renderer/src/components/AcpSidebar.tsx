@@ -22,7 +22,10 @@ import {
 import { type ClipboardEvent, type DragEvent, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { AgentHarnessPicker } from "@/components/AgentHarnessPicker";
+import { AgentPlanCard } from "@/components/AgentPlanCard";
 import { ChatTimeline } from "@/components/ChatTimeline";
+import { DecisionCard } from "@/components/DecisionCard";
+import { PermissionRequestCard } from "@/components/PermissionRequestCard";
 import { ReferenceDirPicker } from "@/components/ReferenceDirPicker";
 import {
   Attachment,
@@ -294,11 +297,11 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
     <aside
       data-acp-sidebar
       style={{ width: width ?? 380 }}
-      className="flex h-full shrink-0 flex-col overflow-hidden border-r bg-sidebar"
+      className="flex h-full shrink-0 flex-col overflow-hidden bg-background pl-2 pb-2"
       aria-label={t("acp.ariaLabel")}
     >
-      {/* Clean Single-Row Header (44px) with Thread History */}
-      <div className="flex h-11 shrink-0 items-center justify-between gap-1.5 border-b px-3">
+      {/* Clean Single-Row Header (40px) with Thread History */}
+      <div className="flex h-10 shrink-0 items-center justify-between gap-1.5 px-2">
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {acpTarget ? (
             <DropdownMenu>
@@ -526,8 +529,6 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
               ) : (
                 <ChatTimeline
                   messages={session.messages}
-                  pendingPermissions={session.pendingPermissions}
-                  pendingQuestions={session.pendingQuestions ?? []}
                   adapters={adapters}
                   isTurnBusy={isTurnBusy}
                   acpConnecting={acpConnecting}
@@ -537,8 +538,6 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
                   onCopyMessage={handleCopyMessage}
                   onRollback={handleRollback}
                   onRetry={retryAcpTurn}
-                  onResolvePermission={resolveAcpPermission}
-                  onResolveQuestion={resolveAcpQuestion}
                   onFocusFrame={focusCanvasFrame}
                 />
               )}
@@ -549,7 +548,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
       </MessageScrollerProvider>
 
       {/* Bottom Composer Area */}
-      <div className="relative shrink-0 border-t bg-sidebar p-2.5">
+      <div className="relative shrink-0 px-1 pt-2 pb-0.5">
         {/* Slash Command Autocomplete Popup */}
         {showSlashMenu && slashItems.length > 0 && (
           <div className="absolute right-2.5 bottom-full left-2.5 z-30 mb-1.5 overflow-hidden rounded-xl border bg-popover shadow-lg">
@@ -759,7 +758,26 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
           </div>
         )}
 
-        {/* Clean Composer Card with View Transition Name */}
+        {/* Docked Agent Plan, Decision & Permission Cards above Composer */}
+        {session?.plan && session.plan.steps.length > 0 && <AgentPlanCard plan={session.plan} />}
+        {(session?.pendingQuestions ?? []).map((req) => (
+          <DecisionCard
+            key={req.requestId}
+            request={req}
+            onFocusFrame={focusCanvasFrame}
+            onSubmit={(answers) => void resolveAcpQuestion(req.requestId, { answers })}
+            onCancel={() => void resolveAcpQuestion(req.requestId, { cancelled: true })}
+          />
+        ))}
+        {(session?.pendingPermissions ?? []).map((perm) => (
+          <PermissionRequestCard
+            key={perm.requestId}
+            permission={perm}
+            onResolve={(decision) => void resolveAcpPermission(perm.requestId, decision)}
+          />
+        ))}
+
+        {/* Two-Tier Clean Studio Composer Tray */}
         <section
           aria-label={t("acp.ariaLabel")}
           style={{ viewTransitionName: "murasaki-composer" }}
@@ -767,26 +785,11 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
           onDragLeave={() => setIsDraggingFiles(false)}
           onDrop={handleComposerDrop}
           className={cn(
-            "flex flex-col overflow-hidden rounded-2xl border border-border/85 bg-card shadow-2xs transition-all focus-within:border-foreground/25 focus-within:ring-2 focus-within:ring-foreground/5",
+            "flex flex-col overflow-hidden rounded-2xl border border-border/80 bg-muted/45 p-1 transition-all",
             isDraggingFiles && "border-primary ring-2 ring-primary/25",
           )}
         >
-          {acpTarget && (
-            <div className="flex items-center justify-between gap-2 border-b border-border/55 bg-muted/20 px-3 py-1.5">
-              <span className="text-[11px] text-muted-foreground/80">
-                输入 <code className="rounded bg-muted px-1 py-0.5 font-mono text-[10px]">/</code>{" "}
-                调用设计技能
-              </span>
-              <ReferenceDirPicker
-                referenceDirs={referenceDirs}
-                homeDir={systemInfo?.homeDir}
-                disabled={isTurnBusy}
-                onAddDir={addReferenceDir}
-                onRemoveDir={removeReferenceDir}
-              />
-            </div>
-          )}
-          <div className="flex flex-col px-3 pt-2.5 pb-2">
+          <div className="studio-card-elevated flex flex-col rounded-[12px] border border-border/75 bg-card px-3 pt-2.5 pb-2 focus-within:border-foreground/25">
             <Textarea
               ref={textareaRef}
               rows={3}
@@ -841,7 +844,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
                     : t("acp.placeholderReady")
               }
               disabled={!acpTarget}
-              className="min-h-[64px] max-h-44 resize-none border-0 bg-transparent px-0.5 py-0 text-[13px] leading-relaxed shadow-none focus-visible:ring-0"
+              className="min-h-[60px] max-h-44 resize-none border-0 bg-transparent px-0.5 py-0 text-[13px] leading-relaxed shadow-none focus-visible:ring-0"
             />
             <div className="mt-2 flex items-center justify-between gap-2">
               <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -898,13 +901,30 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
                       ? `${t("common.send")} (⌘ / Ctrl + Enter)`
                       : `${t("common.send")} (Enter)`
                   }
-                  className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg bg-foreground text-background transition-colors hover:bg-foreground/90 disabled:pointer-events-none disabled:bg-muted disabled:text-muted-foreground/60"
+                  className="studio-btn-primary inline-flex size-7 shrink-0 items-center justify-center rounded-full transition-all active:scale-[0.95] disabled:pointer-events-none disabled:opacity-40"
                 >
                   <ArrowUpIcon className="size-4" />
                 </button>
               )}
             </div>
           </div>
+
+          {acpTarget && (
+            <div className="flex items-center justify-between gap-2 px-2 pt-1.5 pb-1">
+              <div className="flex items-center gap-1.5 text-[10.5px] text-muted-foreground">
+                <span className="truncate opacity-80">
+                  <code className="font-mono text-[10px]">/</code> {t("acp.slashShortHint")}
+                </span>
+              </div>
+              <ReferenceDirPicker
+                referenceDirs={referenceDirs}
+                homeDir={systemInfo?.homeDir}
+                disabled={isTurnBusy}
+                onAddDir={addReferenceDir}
+                onRemoveDir={removeReferenceDir}
+              />
+            </div>
+          )}
         </section>
       </div>
     </aside>

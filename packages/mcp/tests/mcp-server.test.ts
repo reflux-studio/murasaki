@@ -75,6 +75,7 @@ describe("Unified Murasaki MCP Server (Linear Studio: Commit + PageCheck + Previ
         "murasaki_check_page",
         "murasaki_commit",
         "murasaki_inspect",
+        "murasaki_plan",
         "murasaki_timeline",
         "preview_console",
         "preview_inspect",
@@ -85,6 +86,7 @@ describe("Unified Murasaki MCP Server (Linear Studio: Commit + PageCheck + Previ
 
       const byName = new Map(tools.map((t) => [t.name, t]));
       expect(byName.get("murasaki_ask_user")?.annotations?.readOnlyHint).toBe(true);
+      expect(byName.get("murasaki_plan")?.annotations?.readOnlyHint).toBe(true);
       expect(byName.get("murasaki_inspect")?.annotations?.readOnlyHint).toBe(true);
       expect(byName.get("murasaki_check_page")?.annotations?.readOnlyHint).toBe(true);
       expect(byName.get("murasaki_timeline")?.annotations?.readOnlyHint).toBe(true);
@@ -107,6 +109,23 @@ describe("Unified Murasaki MCP Server (Linear Studio: Commit + PageCheck + Previ
       expect(dsRes.isError).not.toBe(true);
       const dsText = (dsRes.content as Array<{ text: string }>)[0]?.text ?? "";
       expect(JSON.parse(dsText).version).toBe("0.1.0");
+
+      const planRes = await ctx.client.callTool({
+        name: "murasaki_plan",
+        arguments: {
+          assetKind: "project",
+          assetId: "admin-app",
+          title: "Build dashboard",
+          steps: [
+            { title: "Inspect tokens", status: "done" },
+            { title: "Craft layout", status: "in_progress" },
+            { title: "Run page check", status: "pending" },
+          ],
+        },
+      });
+      expect(planRes.isError).not.toBe(true);
+      const planText = (planRes.content as Array<{ text: string }>)[0]?.text ?? "";
+      expect(JSON.parse(planText)).toMatchObject({ ok: true, stepCount: 3, cleared: false });
 
       const pagePath = path.join(ctx.proj.sandboxPath, "src/pages/McpCreatedPage.tsx");
       await mkdir(path.dirname(pagePath), { recursive: true });

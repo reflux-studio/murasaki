@@ -9,11 +9,11 @@
     "ignoreUnknown": false,
     "includes": [
       "**",
-      "!**/dist/**",
-      "!**/out/**",
-      "!**/.vite/**",
-      "!**/node_modules/**",
-      "!**/.scratch/**",
+      "!**/dist",
+      "!**/out",
+      "!**/.vite",
+      "!**/node_modules",
+      "!**/.scratch",
       "!**/*.md"
     ]
   },

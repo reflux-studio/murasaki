@@ -17,6 +17,8 @@ const murasakiApi: MurasakiDesktopApi = {
     restore: (id) => ipcRenderer.invoke("murasaki:ds:restore", id),
     deletePermanently: (id) => ipcRenderer.invoke("murasaki:ds:deletePermanently", id),
     inspect: (id, options) => ipcRenderer.invoke("murasaki:ds:inspect", id, options),
+    readSourceFile: (id, relPath, options) =>
+      ipcRenderer.invoke("murasaki:ds:readSourceFile", id, relPath, options),
     validate: (id) => ipcRenderer.invoke("murasaki:ds:validate", id),
     listVersions: (id) => ipcRenderer.invoke("murasaki:ds:listVersions", id),
     release: (id, input) => ipcRenderer.invoke("murasaki:ds:release", id, input),
@@ -26,6 +28,7 @@ const murasakiApi: MurasakiDesktopApi = {
       ipcRenderer.invoke("murasaki:ds:exportTokens", id, format, version),
     saveFoundation: (input) => ipcRenderer.invoke("murasaki:ds:saveFoundation", input),
     saveComponentAndSync: (input) => ipcRenderer.invoke("murasaki:ds:saveComponentAndSync", input),
+    deleteDdr: (id, ddrId) => ipcRenderer.invoke("murasaki:ds:deleteDdr", id, ddrId),
   },
   project: {
     list: () => ipcRenderer.invoke("murasaki:project:list"),
@@ -40,6 +43,8 @@ const murasakiApi: MurasakiDesktopApi = {
       ipcRenderer.invoke("murasaki:project:inspect", id, targetDirOverride),
     inspectResolvedDs: (id, draftId) =>
       ipcRenderer.invoke("murasaki:project:inspectResolvedDs", id, draftId),
+    readResolvedDsSourceFile: (id, sourceId, relPath) =>
+      ipcRenderer.invoke("murasaki:project:readResolvedDsSourceFile", id, sourceId, relPath),
     exportResolvedTokens: (id, format, draftId) =>
       ipcRenderer.invoke("murasaki:project:exportResolvedTokens", id, format, draftId),
     bindDesignSystem: (id, designSystemId, version) =>
@@ -154,8 +159,6 @@ const murasakiApi: MurasakiDesktopApi = {
       ipcRenderer.invoke("murasaki:acp:getSession", projectId, draftId),
     setConfigOption: (projectId, draftId, configId, value) =>
       ipcRenderer.invoke("murasaki:acp:setConfigOption", projectId, draftId, configId, value),
-    setPermissionMode: (projectId, draftId, mode) =>
-      ipcRenderer.invoke("murasaki:acp:setPermissionMode", projectId, draftId, mode),
     sendPrompt: (userText, context) =>
       ipcRenderer.invoke("murasaki:acp:sendPrompt", userText, context),
     removeQueuedPrompt: (projectId, draftId, queueId) =>

@@ -13,6 +13,10 @@ export {
   type McpAskUserQuestionResult,
   type McpCommentsChangedEvent,
   type McpInlineApprovalRequest,
+  type McpPlanStepInput,
+  type McpPlanStepStatus,
   type McpTimelineChangedEvent,
+  type McpUpdatePlanInput,
+  type McpUpdatePlanResult,
   runMcpStdioServer,
 } from "./server.js";
