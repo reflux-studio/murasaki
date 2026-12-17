@@ -24,18 +24,10 @@ import { toast } from "sonner";
 import { AgentHarnessPicker } from "@/components/AgentHarnessPicker";
 import { AgentPlanCard } from "@/components/AgentPlanCard";
 import { ChatTimeline } from "@/components/ChatTimeline";
+import { ComposerAttachmentTray } from "@/components/ComposerAttachmentTray";
 import { DecisionCard } from "@/components/DecisionCard";
 import { PermissionRequestCard } from "@/components/PermissionRequestCard";
 import { ReferenceDirPicker } from "@/components/ReferenceDirPicker";
-import {
-  Attachment,
-  AttachmentAction,
-  AttachmentActions,
-  AttachmentContent,
-  AttachmentGroup,
-  AttachmentMedia,
-  AttachmentTitle,
-} from "@/components/ui/attachment";
 import { Button } from "@/components/ui/button";
 import { Command, CommandGroup, CommandItem, CommandList } from "@/components/ui/command";
 import {
@@ -76,7 +68,6 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
     workspaceMode,
     selectedProjectId,
     selectedDsId,
-    activeDraftId,
     adapters,
     selectedAdapterId,
     acpSessions,
@@ -125,7 +116,6 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
     workspaceMode,
     selectedProjectId,
     selectedDsId,
-    activeDraftId,
   });
   const draftKey = acpTarget?.draftKey ?? null;
   const session = draftKey ? acpSessions[draftKey] : undefined;
@@ -188,7 +178,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
 
   const handleSend = async (overrideText?: string) => {
     const trimmed = (overrideText ?? promptInput).trim();
-    if (!trimmed) return;
+    if (!trimmed && !hasAttachments) return;
     if (!overrideText) setPromptInput("");
     setDismissedSlashFor(null);
     await sendAcpPrompt(trimmed);
@@ -395,87 +385,93 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
         <div className="flex shrink-0 items-center gap-0.5">
           {acpTarget && (
             <>
-              <Button
-                size="xs"
-                variant="ghost"
-                data-new-thread-btn
-                onClick={() => void handleNewThread()}
-                title={t("acp.newThreadBtn")}
-                className="h-7 shrink-0 gap-1 px-1.5 text-xs text-muted-foreground hover:text-foreground"
-              >
-                <PlusIcon className="size-3.5" />
-              </Button>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    title={t("acp.debugMenuTooltip")}
-                    className="h-7 shrink-0 px-1.5 text-muted-foreground hover:text-foreground"
-                  >
-                    <MoreHorizontalIcon className="size-3.5" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-56">
-                  {(session?.threadId || activeThread?.id) && (
-                    <DropdownMenuItem
-                      onClick={() => {
-                        const tid = session?.threadId ?? activeThread?.id;
-                        if (!tid) return;
-                        void navigator.clipboard.writeText(tid).then(() => {
-                          toast.success(t("acp.copiedThreadId"));
-                        });
-                      }}
+              {!isCurrentThreadEmpty && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  data-new-thread-btn
+                  onClick={() => void handleNewThread()}
+                  title={t("acp.newThreadBtn")}
+                  className="h-7 shrink-0 gap-1 px-1.5 text-xs text-muted-foreground hover:text-foreground"
+                >
+                  <PlusIcon className="size-3.5" />
+                </Button>
+              )}
+              {Boolean(
+                session?.threadId || activeThread?.id || session?.nativeThreadId || session?.cwd,
+              ) && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      title={t("acp.debugMenuTooltip")}
+                      className="h-7 shrink-0 px-1.5 text-muted-foreground hover:text-foreground"
                     >
-                      <CopyIcon />
-                      <span className="truncate">{t("acp.copyThreadId")}</span>
-                    </DropdownMenuItem>
-                  )}
-                  {session?.nativeThreadId && (
-                    <DropdownMenuItem
-                      onClick={() => {
-                        const nid = session.nativeThreadId;
-                        if (!nid) return;
-                        void navigator.clipboard.writeText(nid).then(() => {
-                          toast.success(t("acp.copiedNativeSessionId"));
-                        });
-                      }}
-                    >
-                      <CopyIcon />
-                      <span className="truncate">{t("acp.copyNativeSessionId")}</span>
-                    </DropdownMenuItem>
-                  )}
-                  {session?.cwd && (
-                    <>
-                      {(session?.threadId || activeThread?.id) && <DropdownMenuSeparator />}
+                      <MoreHorizontalIcon className="size-3.5" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-56">
+                    {(session?.threadId || activeThread?.id) && (
                       <DropdownMenuItem
                         onClick={() => {
-                          const targetDir = `${session.cwd}/main`;
-                          void window.murasaki.system.openPath(targetDir).then((res) => {
-                            if (!res.ok && res.error) {
-                              toast.error(res.error);
-                            }
-                          });
-                        }}
-                      >
-                        <FolderOpenIcon />
-                        <span className="truncate">{t("acp.openWorkingDir")}</span>
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        onClick={() => {
-                          const targetDir = `${session.cwd}/main`;
-                          void navigator.clipboard.writeText(targetDir).then(() => {
-                            toast.success(t("acp.copiedWorkingDir"));
+                          const tid = session?.threadId ?? activeThread?.id;
+                          if (!tid) return;
+                          void navigator.clipboard.writeText(tid).then(() => {
+                            toast.success(t("acp.copiedThreadId"));
                           });
                         }}
                       >
                         <CopyIcon />
-                        <span className="truncate">{t("acp.copyWorkingDir")}</span>
+                        <span className="truncate">{t("acp.copyThreadId")}</span>
                       </DropdownMenuItem>
-                    </>
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
+                    )}
+                    {session?.nativeThreadId && (
+                      <DropdownMenuItem
+                        onClick={() => {
+                          const nid = session.nativeThreadId;
+                          if (!nid) return;
+                          void navigator.clipboard.writeText(nid).then(() => {
+                            toast.success(t("acp.copiedNativeSessionId"));
+                          });
+                        }}
+                      >
+                        <CopyIcon />
+                        <span className="truncate">{t("acp.copyNativeSessionId")}</span>
+                      </DropdownMenuItem>
+                    )}
+                    {session?.cwd && (
+                      <>
+                        {(session?.threadId || activeThread?.id) && <DropdownMenuSeparator />}
+                        <DropdownMenuItem
+                          onClick={() => {
+                            const targetDir = `${session.cwd}/main`;
+                            void window.murasaki.system.openPath(targetDir).then((res) => {
+                              if (!res.ok && res.error) {
+                                toast.error(res.error);
+                              }
+                            });
+                          }}
+                        >
+                          <FolderOpenIcon />
+                          <span className="truncate">{t("acp.openWorkingDir")}</span>
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() => {
+                            const targetDir = `${session.cwd}/main`;
+                            void navigator.clipboard.writeText(targetDir).then(() => {
+                              toast.success(t("acp.copiedWorkingDir"));
+                            });
+                          }}
+                        >
+                          <CopyIcon />
+                          <span className="truncate">{t("acp.copyWorkingDir")}</span>
+                        </DropdownMenuItem>
+                      </>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
             </>
           )}
         </div>
@@ -612,117 +608,19 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
           </div>
         )}
 
-        {/* Attachments & Selected Canvas Elements */}
-        {hasAttachments && (
-          <AttachmentGroup className="mb-1.5 gap-1.5 py-0.5">
-            {pendingAttachments.map((att) => (
-              <Attachment key={att.id} size="xs" title={att.name} className="min-w-0">
-                <AttachmentMedia variant={att.previewDataUrl ? "image" : "icon"}>
-                  {att.previewDataUrl ? (
-                    <img
-                      src={att.previewDataUrl}
-                      alt={att.name}
-                      className="size-full object-cover"
-                    />
-                  ) : (
-                    <FileIcon />
-                  )}
-                </AttachmentMedia>
-                <AttachmentContent>
-                  <AttachmentTitle className="max-w-36 text-[10.5px]">{att.name}</AttachmentTitle>
-                </AttachmentContent>
-                <AttachmentActions>
-                  <AttachmentAction
-                    onClick={() => removeChatAttachment(att.id)}
-                    title={t("acp.removeAttachmentTooltip")}
-                  >
-                    <XIcon className="size-3" />
-                  </AttachmentAction>
-                </AttachmentActions>
-              </Attachment>
-            ))}
-            {selectedElements.map((el) => {
-              const chipKey = `${el.frameId ?? ""}::${el.selector}`;
-              const label = el.sourceFile
-                ? `${el.sourceFile.split("/").pop()}:${el.sourceLine ?? 1}`
-                : (el.componentName ?? el.selector);
-              return (
-                <Attachment
-                  key={chipKey}
-                  size="xs"
-                  title={`${el.componentName ?? el.tagName} (${el.selector})`}
-                  className="min-w-0 border-selection/30 bg-selection/10"
-                >
-                  <AttachmentMedia className="bg-selection/15 text-selection">
-                    <CrosshairIcon />
-                  </AttachmentMedia>
-                  <AttachmentContent>
-                    <AttachmentTitle className="max-w-36 font-mono text-[10.5px]">
-                      {label}
-                    </AttachmentTitle>
-                  </AttachmentContent>
-                  <AttachmentActions>
-                    <AttachmentAction
-                      onClick={() => removeSelectedElement(el.selector, el.frameId)}
-                      title={t("acp.removeElementTooltip")}
-                    >
-                      <XIcon className="size-3" />
-                    </AttachmentAction>
-                  </AttachmentActions>
-                </Attachment>
-              );
-            })}
-            {selectedElements.length > 1 && (
-              <Button
-                size="xs"
-                variant="ghost"
-                onClick={clearSelectedElements}
-                className="h-6 shrink-0 px-1.5 text-[10.5px] text-muted-foreground"
-              >
-                {t("acp.clearCount", { count: selectedElements.length })}
-              </Button>
-            )}
-            {activeCheckedCount > 0 && (
-              <Attachment
-                size="xs"
-                data-checked-comments-chip
-                className="min-w-0 border-primary/30 bg-primary/10"
-              >
-                <AttachmentMedia className="bg-primary/15 text-primary">
-                  <MessageSquareIcon />
-                </AttachmentMedia>
-                <AttachmentContent>
-                  <button
-                    type="button"
-                    onClick={() => setRightDrawer("comments")}
-                    className="text-left text-[11px] font-medium hover:underline"
-                  >
-                    <AttachmentTitle>
-                      {t("acp.checkedCommentsCount", { count: activeCheckedCount })}
-                    </AttachmentTitle>
-                  </button>
-                </AttachmentContent>
-                <AttachmentActions>
-                  <AttachmentAction onClick={clearCheckedComments} title={t("common.clear")}>
-                    <XIcon className="size-3" />
-                  </AttachmentAction>
-                </AttachmentActions>
-              </Attachment>
-            )}
-            {lastCapture && (
-              <Attachment size="xs" className="min-w-0">
-                <AttachmentMedia>
-                  <CameraIcon />
-                </AttachmentMedia>
-                <AttachmentContent>
-                  <AttachmentTitle className="font-mono text-[10.5px]">
-                    {t("acp.snapshot")}
-                  </AttachmentTitle>
-                </AttachmentContent>
-              </Attachment>
-            )}
-          </AttachmentGroup>
-        )}
+        {/* Shared Attachments & Selected Canvas Elements Tray */}
+        <ComposerAttachmentTray
+          attachments={pendingAttachments}
+          onRemoveAttachment={removeChatAttachment}
+          selectedElements={selectedElements}
+          onRemoveElement={removeSelectedElement}
+          onClearElements={clearSelectedElements}
+          onInspectElement={() => setRightDrawer("inspect")}
+          checkedCommentsCount={activeCheckedCount}
+          onOpenComments={() => setRightDrawer("comments")}
+          onClearComments={clearCheckedComments}
+          hasCaptureSnapshot={Boolean(lastCapture)}
+        />
 
         {/* Queued Follow-ups */}
         {session && session.queuedPrompts.length > 0 && (
@@ -836,13 +734,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
                   void handleSend();
                 }
               }}
-              placeholder={
-                !acpTarget
-                  ? t("acp.placeholderNoWorkspace")
-                  : acpTarget.readOnlyBaseline
-                    ? t("acp.placeholderReadOnly")
-                    : t("acp.placeholderReady")
-              }
+              placeholder={!acpTarget ? t("acp.placeholderNoWorkspace") : t("acp.placeholderReady")}
               disabled={!acpTarget}
               className="min-h-[60px] max-h-44 resize-none border-0 bg-transparent px-0.5 py-0 text-[13px] leading-relaxed shadow-none focus-visible:ring-0"
             />
@@ -893,7 +785,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
               ) : (
                 <button
                   type="button"
-                  disabled={!acpTarget || !promptInput.trim()}
+                  disabled={!acpTarget || (!promptInput.trim() && !hasAttachments)}
                   onClick={() => void handleSend()}
                   aria-label={t("common.send")}
                   title={

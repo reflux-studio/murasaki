@@ -6,6 +6,7 @@ import {
   CanvasService,
   CommentService,
   DesignSystemEditorService,
+  DesignSystemRegistryService,
   DesignSystemService,
   LivePreviewDiagnostics,
   PageCheckService,
@@ -41,6 +42,7 @@ import { registerDesignSystemIpcHandlers } from "./ipc/ds-handlers.js";
 import { registerProjectIpcHandlers } from "./ipc/project-handlers.js";
 import { registerSystemIpcHandlers } from "./ipc/system-handlers.js";
 import { captureProjectPreview } from "./preview-capture.js";
+import { WorkspaceWatcher } from "./workspace-watcher.js";
 
 export interface WorkbenchCoreRuntime {
   homeDir: string;
@@ -61,6 +63,7 @@ export function registerWorkbenchIpc(
 ): WorkbenchCoreRuntime {
   const homeDir = resolveMurasakiHome(explicitHomeDir);
   const designSystemService = new DesignSystemService({ homeDir });
+  const dsRegistryService = new DesignSystemRegistryService({ homeDir });
   const projectService = new ProjectService({ homeDir, designSystemService });
   const timelineService = new TimelineService({ homeDir, projectService, designSystemService });
   const dsEditorService = new DesignSystemEditorService({
@@ -116,6 +119,13 @@ export function registerWorkbenchIpc(
       win.webContents.send("murasaki:timeline-changed", event);
     }
   };
+
+  const workspaceWatcher = new WorkspaceWatcher((event) => {
+    const win = getWindow();
+    if (win && !win.isDestroyed()) {
+      win.webContents.send("murasaki:workspace:delta", event);
+    }
+  });
 
   const requestInlineApproval = async (
     input: McpInlineApprovalRequest,
@@ -293,9 +303,11 @@ export function registerWorkbenchIpc(
     mcpBin,
     getWindow,
     designSystemService,
+    dsRegistryService,
     projectService,
     timelineService,
     dsEditorService,
+    workspaceWatcher,
     previewManager,
     pageCheckService,
     canvasService,
@@ -322,6 +334,7 @@ export function registerWorkbenchIpc(
     acpSessionManager,
     ensureLoopbackMcp,
     cleanup: async () => {
+      workspaceWatcher.stopAll();
       await diagnostics.dispose().catch(() => undefined);
       await loopbackMcp?.close().catch(() => undefined);
       loopbackMcp = null;

@@ -63,9 +63,13 @@ describe("Trash lifecycle & node_modules-style project-local DS decoupling", () 
       ".murasaki-store-ready",
     );
     expect(existsSync(localDsMarker)).toBe(true);
-    const gitStatus = await execFileAsync("git", ["status", "--porcelain"], {
-      cwd: proj.sandboxPath,
-    });
+    expect(existsSync(path.join(proj.sandboxPath, ".git"))).toBe(false);
+    const gitDir = projectService.homeStore.getGitStoreDir("project", "crm-app");
+    const gitStatus = await execFileAsync(
+      "git",
+      ["--git-dir", gitDir, "--work-tree", proj.sandboxPath, "status", "--porcelain"],
+      { cwd: proj.sandboxPath },
+    );
     expect(gitStatus.stdout.trim()).toBe("");
 
     // Create SQLite agent thread + comment thread, and handoff file
@@ -220,7 +224,7 @@ describe("Trash lifecycle & node_modules-style project-local DS decoupling", () 
 
     // Simulate missing ref in manifest when local snapshot was also deleted
     const proj2 = await projectService.init({ id: "orphan-app", name: "Orphan App" });
-    const manifestPath = path.join(proj2.sandboxPath, "murasaki.project.json");
+    const manifestPath = path.join(proj2.sandboxPath, "workspace.json");
     const rawManifest = JSON.parse(await readFile(manifestPath, "utf8")) as Record<string, unknown>;
     rawManifest.designSystems = [{ id: "ghost-ds", version: "1.0.0", tag: "v1.0.0" }];
     await import("node:fs/promises").then((fs) =>

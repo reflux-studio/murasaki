@@ -99,9 +99,6 @@ export function registerAcpIpcHandlers(ctx: IpcHandlerContext): void {
   );
   ipcMain.handle("murasaki:acp:createThread", (_e, input) => acpSessionManager.createThread(input));
   ipcMain.handle("murasaki:acp:switchThread", (_e, input) => acpSessionManager.switchThread(input));
-  ipcMain.handle("murasaki:acp:switchThreadDraft", (_e, input) =>
-    acpSessionManager.switchThreadDraft(input),
-  );
   ipcMain.handle("murasaki:acp:deleteThread", (_e, input) => acpSessionManager.deleteThread(input));
   ipcMain.handle("murasaki:acp:selectPreference", (_e, input) =>
     acpSessionManager.selectAdapterPreference(input),
@@ -178,8 +175,8 @@ export function registerAcpIpcHandlers(ctx: IpcHandlerContext): void {
 
       const existingIds = new Set<string>();
       const [projList, dsList] = await Promise.all([
-        projectService.list({ trashed: "all" }).catch(() => []),
-        designSystemService.list({ trashed: "all" }).catch(() => []),
+        projectService.list({ trashed: "all" }),
+        designSystemService.list({ trashed: "all" }),
       ]);
       for (const item of projList) existingIds.add(item.id);
       for (const item of dsList) existingIds.add(item.id);
@@ -195,9 +192,17 @@ export function registerAcpIpcHandlers(ctx: IpcHandlerContext): void {
       const adapter = acpSessionManager
         .discoverAdapters()
         .find((a) => a.id === settings.utilityAdapterId);
-      if (!adapter?.enabled || !adapter.available || !adapter.command) {
-        return { ...heuristic, kind: heuristicKind, usedUtilityModel: false };
+      if (!adapter) {
+        throw new Error(`Utility adapter "${settings.utilityAdapterId}" was not found.`);
       }
+      if (!adapter.enabled) {
+        throw new Error(`Utility adapter "${adapter.name}" is disabled in settings.`);
+      }
+      if (!adapter.available || !adapter.command) {
+        throw new Error(`Utility adapter "${adapter.name}" is unavailable or missing executable.`);
+      }
+      const overrideModel = settings.utilityModel;
+      const overrideEffort = settings.utilityEffort;
 
       const instruction =
         input.kind === "auto" && !input.hasSelectedDesignSystem
@@ -212,128 +217,124 @@ export function registerAcpIpcHandlers(ctx: IpcHandlerContext): void {
               `Prompt: ${input.prompt.slice(0, 400)}`,
             ].join("\n");
 
-      try {
-        let rawOutput = "";
-        if (adapter.protocol === "claude-cli") {
-          const args = ["-p", instruction, "--output-format", "text", "--no-session-persistence"];
-          if (settings.utilityModel) args.push("--model", settings.utilityModel);
-          const { stdout } = await execFileAsync(adapter.command, args, {
-            timeout: 4500,
-            env: buildAugmentedChildEnv(adapter.env),
-          });
-          rawOutput = stdout;
-        } else if (adapter.protocol === "codex-app-server") {
-          const args = ["exec", "--skip-git-repo-check"];
-          if (settings.utilityModel) args.push("-m", settings.utilityModel);
-          if (settings.utilityEffort) {
-            args.push("-c", `model_reasoning_effort=${settings.utilityEffort}`);
-          }
-          args.push(instruction);
-          const { stdout } = await execFileAsync(adapter.command, args, {
-            timeout: 4500,
-            env: buildAugmentedChildEnv(adapter.env),
-          });
-          rawOutput = stdout;
-        } else if (adapter.protocol === "acp") {
-          let acpSession: GenericAcpDriverSession | null = null;
-          let acpTimer: ReturnType<typeof setTimeout> | null = null;
-          try {
-            const acpRun = (async () => {
-              acpSession = await GenericAcpDriverSession.create({
-                adapter,
-                cwd: homeDir,
-                env: buildAugmentedChildEnv(adapter.env),
-                model: settings.utilityModel,
-                effort: settings.utilityEffort,
-              });
-              if (settings.utilityModel) {
-                await acpSession.setConfigOption("model", settings.utilityModel).catch(() => {});
-              }
-              if (settings.utilityEffort) {
-                await acpSession
-                  .setConfigOption("reasoning_effort", settings.utilityEffort)
-                  .catch(() => {});
-              }
-              let collected = "";
-              await acpSession.sendTurn(
-                {
-                  userText: instruction,
-                  renderedText: instruction,
-                  blocks: [{ type: "text", text: instruction }],
-                  imagePaths: [],
-                },
-                {
-                  onDelta: (d) => {
-                    collected += d;
-                  },
-                  onToolCall: () => {},
-                  onPermissionRequest: async () => ({ outcome: { outcome: "cancelled" } }),
-                  onConfigOptions: () => {},
-                  onNativeThreadId: () => {},
-                },
-              );
-              return collected;
-            })();
-            const timeoutPromise = new Promise<string>((resolve) => {
-              acpTimer = setTimeout(() => resolve(""), 4500);
+      let rawOutput = "";
+      if (adapter.protocol === "claude-cli") {
+        const args = ["-p", instruction, "--output-format", "text", "--no-session-persistence"];
+        if (overrideModel) args.push("--model", overrideModel);
+        const { stdout } = await execFileAsync(adapter.command, args, {
+          timeout: 12000,
+          env: buildAugmentedChildEnv(adapter.env),
+        });
+        rawOutput = stdout;
+      } else if (adapter.protocol === "codex-app-server") {
+        const args = ["exec", "--skip-git-repo-check"];
+        if (overrideModel) args.push("-m", overrideModel);
+        if (overrideEffort) {
+          args.push("-c", `model_reasoning_effort=${overrideEffort}`);
+        }
+        args.push(instruction);
+        const { stdout } = await execFileAsync(adapter.command, args, {
+          timeout: 12000,
+          env: buildAugmentedChildEnv(adapter.env),
+        });
+        rawOutput = stdout;
+      } else if (adapter.protocol === "acp") {
+        let acpSession: GenericAcpDriverSession | null = null;
+        let acpTimer: ReturnType<typeof setTimeout> | null = null;
+        try {
+          const acpRun = (async () => {
+            acpSession = await GenericAcpDriverSession.create({
+              adapter,
+              cwd: homeDir,
+              env: buildAugmentedChildEnv(adapter.env),
+              model: overrideModel,
+              effort: overrideEffort,
             });
-            rawOutput = await Promise.race([acpRun, timeoutPromise]);
-          } finally {
-            if (acpTimer !== null) clearTimeout(acpTimer);
-            if (acpSession) {
-              await (acpSession as GenericAcpDriverSession).dispose().catch(() => undefined);
+            if (overrideModel) {
+              await acpSession.setConfigOption("model", overrideModel);
             }
+            if (overrideEffort) {
+              await acpSession.setConfigOption("reasoning_effort", overrideEffort);
+            }
+            let collected = "";
+            await acpSession.sendTurn(
+              {
+                userText: instruction,
+                renderedText: instruction,
+                blocks: [{ type: "text", text: instruction }],
+                imagePaths: [],
+              },
+              {
+                onDelta: (d) => {
+                  collected += d;
+                },
+                onToolCall: () => {},
+                onPermissionRequest: async () => ({ outcome: { outcome: "cancelled" } }),
+                onConfigOptions: () => {},
+                onNativeThreadId: () => {},
+              },
+            );
+            return collected;
+          })();
+          const timeoutPromise = new Promise<never>((_resolve, reject) => {
+            acpTimer = setTimeout(
+              () => reject(new Error(`Utility model "${adapter.name}" timed out after 12s.`)),
+              12000,
+            );
+          });
+          rawOutput = await Promise.race([acpRun, timeoutPromise]);
+        } finally {
+          if (acpTimer !== null) clearTimeout(acpTimer);
+          if (acpSession) {
+            await (acpSession as GenericAcpDriverSession).dispose().catch(() => undefined);
           }
         }
-        if (rawOutput) {
-          const match = rawOutput.match(/\{[\s\S]*?"title"[\s\S]*?"slug"[\s\S]*?\}/);
-          if (match) {
-            const parsed = JSON.parse(match[0]) as {
-              kind?: string;
-              title?: string;
-              slug?: string;
-            };
-            const resolvedKind: "project" | "design-system" = input.hasSelectedDesignSystem
-              ? "project"
-              : parsed.kind === "design-system" || parsed.kind === "project"
-                ? parsed.kind
-                : heuristicKind;
-            const cleanTitle =
-              typeof parsed.title === "string" && parsed.title.trim()
-                ? parsed.title.trim().slice(0, 28)
-                : heuristic.title;
-            const rawSlug =
-              typeof parsed.slug === "string"
-                ? parsed.slug
-                    .toLowerCase()
-                    .replace(/[^a-z0-9-]+/g, "-")
-                    .replace(/^-+|-+$/g, "")
-                    .slice(0, 40)
-                : "";
-            if (
-              rawSlug &&
-              !existingIds.has(rawSlug) &&
-              ProjectIdSchema.safeParse(rawSlug).success
-            ) {
-              return {
-                kind: resolvedKind,
-                title: cleanTitle,
-                slug: rawSlug,
-                usedUtilityModel: true,
-              };
-            }
-            return {
-              kind: resolvedKind,
-              title: cleanTitle,
-              slug: heuristic.slug,
-              usedUtilityModel: true,
-            };
-          }
-        }
-      } catch {
-        // Fallback transparently to heuristic when optional utility model fails/times out
+      } else {
+        throw new Error(`Unsupported utility adapter protocol: ${adapter.protocol}`);
       }
-      return { ...heuristic, kind: heuristicKind, usedUtilityModel: false };
+
+      const match = rawOutput.match(/\{[\s\S]*?"title"[\s\S]*?"slug"[\s\S]*?\}/);
+      if (!match) {
+        throw new Error(
+          `Utility model "${adapter.name}" returned unexpected output: ${rawOutput.slice(0, 160)}`,
+        );
+      }
+      const parsed = JSON.parse(match[0]) as {
+        kind?: string;
+        title?: string;
+        slug?: string;
+      };
+      const resolvedKind: "project" | "design-system" = input.hasSelectedDesignSystem
+        ? "project"
+        : parsed.kind === "design-system" || parsed.kind === "project"
+          ? parsed.kind
+          : heuristicKind;
+      const cleanTitle =
+        typeof parsed.title === "string" && parsed.title.trim()
+          ? parsed.title.trim().slice(0, 28)
+          : heuristic.title;
+      const rawSlug =
+        typeof parsed.slug === "string"
+          ? parsed.slug
+              .toLowerCase()
+              .replace(/[^a-z0-9-]+/g, "-")
+              .replace(/^-+|-+$/g, "")
+              .slice(0, 40)
+          : "";
+      if (rawSlug && !existingIds.has(rawSlug) && ProjectIdSchema.safeParse(rawSlug).success) {
+        return {
+          kind: resolvedKind,
+          title: cleanTitle,
+          slug: rawSlug,
+          usedUtilityModel: true,
+        };
+      }
+      return {
+        kind: resolvedKind,
+        title: cleanTitle,
+        slug: heuristic.slug,
+        usedUtilityModel: true,
+      };
     },
   );
 }

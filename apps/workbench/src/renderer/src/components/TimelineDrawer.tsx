@@ -19,8 +19,10 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import type { MilestoneType, TimelineEntry, TimelineSnapshot } from "../../../shared/ipc-types";
 
@@ -32,6 +34,16 @@ export interface TimelineDrawerProps {
   isTurnBusy: boolean;
   onRestore: (entry: TimelineEntry) => void | Promise<void>;
   onFork?: (entry: TimelineEntry) => void | Promise<void>;
+  onGenerateSummary?: () => Promise<{
+    title: string;
+    summary: string;
+    type?: MilestoneType;
+  } | null>;
+  onCommit?: (input: {
+    title: string;
+    summary?: string;
+    type?: MilestoneType;
+  }) => void | Promise<void>;
 }
 
 const TYPE_LABEL: Record<MilestoneType, string> = {
@@ -72,10 +84,48 @@ export function TimelineDrawer({
   isTurnBusy,
   onRestore,
   onFork,
+  onGenerateSummary,
+  onCommit,
 }: TimelineDrawerProps) {
   const [confirmEntry, setConfirmEntry] = useState<TimelineEntry | null>(null);
   const [busyEntryRef, setBusyEntryRef] = useState<string | null>(null);
-  const [busyAction, setBusyAction] = useState<"restore" | "fork" | null>(null);
+  const [busyAction, setBusyAction] = useState<"restore" | "fork" | "commit" | null>(null);
+  const [commitTitle, setCommitTitle] = useState("");
+  const [commitSummary, setCommitSummary] = useState("");
+  const [commitType, setCommitType] = useState<MilestoneType>("milestone");
+  const [generatingSummary, setGeneratingSummary] = useState(false);
+
+  const handleGenerateSummary = async () => {
+    if (!onGenerateSummary || generatingSummary) return;
+    setGeneratingSummary(true);
+    try {
+      const res = await onGenerateSummary();
+      if (res) {
+        setCommitTitle(res.title);
+        setCommitSummary(res.summary);
+        if (res.type) setCommitType(res.type);
+      }
+    } finally {
+      setGeneratingSummary(false);
+    }
+  };
+
+  const handleCommit = async () => {
+    if (!onCommit || busyAction) return;
+    const trimmedTitle = commitTitle.trim() || "更新设计稿";
+    setBusyAction("commit");
+    try {
+      await onCommit({
+        title: trimmedTitle,
+        summary: commitSummary.trim() || undefined,
+        type: commitType,
+      });
+      setCommitTitle("");
+      setCommitSummary("");
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   const handleConfirmRestore = async () => {
     if (!confirmEntry) return;
@@ -144,6 +194,54 @@ export function TimelineDrawer({
               </span>
             )}
           </SheetHeader>
+
+          {timeline?.hasUncommittedChanges && onCommit && (
+            <div className="flex shrink-0 flex-col gap-2 border-b border-border/70 bg-muted/30 px-5 py-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-foreground">
+                  当前有 {timeline.changedFiles.length} 处未定稿变更
+                </span>
+                {onGenerateSummary && (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={generatingSummary || isTurnBusy || busyAction !== null}
+                    onClick={() => void handleGenerateSummary()}
+                    className="h-6 gap-1 text-[11px]"
+                  >
+                    {generatingSummary ? (
+                      <Loader2Icon className="size-3 animate-spin" />
+                    ) : (
+                      <SparklesIcon className="size-3" />
+                    )}
+                    <span>{generatingSummary ? "生成中…" : "AI 生成摘要"}</span>
+                  </Button>
+                )}
+              </div>
+              <Input
+                value={commitTitle}
+                onChange={(e) => setCommitTitle(e.target.value)}
+                placeholder="本次定稿标题（可点击 AI 生成摘要）"
+                className="h-7 bg-background text-xs"
+              />
+              <Textarea
+                rows={2}
+                value={commitSummary}
+                onChange={(e) => setCommitSummary(e.target.value)}
+                placeholder="结构化变更说明（可选）"
+                className="resize-none bg-background text-xs"
+              />
+              <div className="flex justify-end">
+                <Button
+                  size="xs"
+                  disabled={isTurnBusy || busyAction !== null}
+                  onClick={() => void handleCommit()}
+                >
+                  {busyAction === "commit" ? "定稿中…" : "确认定稿"}
+                </Button>
+              </div>
+            </div>
+          )}
 
           <ScrollArea className="min-h-0 flex-1">
             <div className="px-6 py-6">

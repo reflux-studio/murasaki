@@ -57,7 +57,7 @@ function bitmapHasNonUniformPaint(bitmap: Buffer): boolean {
 }
 
 async function selectCoverFrame(sandboxPath: string): Promise<CanvasFrame | null> {
-  const canvasPath = path.join(sandboxPath, "murasaki.canvas.json");
+  const canvasPath = path.join(sandboxPath, "canvas.json");
   if (!existsSync(canvasPath)) return null;
   try {
     const doc = CanvasDocumentSchema.parse(await readJsonFile(canvasPath));
@@ -156,10 +156,7 @@ async function runProjectPreviewCapture(options: {
 }): Promise<{ saved: boolean; previewDataUrl?: string }> {
   const { projectId, projectService, previewManager, force = false } = options;
   const entry = await projectService.requireProjectEntry(projectId);
-  const previewPath = path.join(
-    projectService.homeStore.getProjectWorkspaceDir(projectId),
-    "preview.jpg",
-  );
+  const previewPath = projectService.homeStore.getProjectPreviewPath(projectId);
 
   if (!force && existsSync(previewPath)) {
     try {
@@ -194,6 +191,7 @@ async function runProjectPreviewCapture(options: {
     if (frame) {
       params.set("file", frame.file);
       params.set("mode", "present");
+      if (frame.appId) params.set("appId", frame.appId);
       if (frame.export) params.set("export", frame.export);
       if (frame.props) params.set("props", JSON.stringify(frame.props));
       targetUrl = `${server.url}/__murasaki/render?${params.toString()}`;

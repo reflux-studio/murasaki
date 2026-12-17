@@ -2,7 +2,6 @@ import {
   CheckIcon,
   EyeIcon,
   EyeOffIcon,
-  ImagePlusIcon,
   MessageSquareIcon,
   RotateCcwIcon,
   SendIcon,
@@ -10,6 +9,7 @@ import {
   XIcon,
 } from "lucide-react";
 import type { ChangeEvent } from "react";
+import { AttachmentMediaGallery } from "@/components/AttachmentMediaGallery";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -22,7 +22,7 @@ import type { DesignComment } from "../../../../shared/ipc-types";
 import { commentPinColorClass } from "./canvas-geometry";
 
 export interface CanvasCommentsDrawerProps {
-  editRefId: string | null;
+  embedded?: boolean;
   activeComments: DesignComment[];
   closedComments: DesignComment[];
   visibleDrawerComments: DesignComment[];
@@ -30,8 +30,6 @@ export interface CanvasCommentsDrawerProps {
   onToggleShowClosed: () => void;
   onClose: () => void;
   selectedElementsCount: number;
-  commentComposerMode: "general" | "element";
-  onCommentComposerModeChange: (mode: "general" | "element") => void;
   commentText: string;
   onCommentTextChange: (value: string) => void;
   attachment: { label: string; dataUrl?: string; mimeType?: string } | null;
@@ -58,7 +56,7 @@ export interface CanvasCommentsDrawerProps {
 }
 
 export function CanvasCommentsDrawer({
-  editRefId,
+  embedded = false,
   activeComments,
   closedComments,
   visibleDrawerComments,
@@ -66,8 +64,6 @@ export function CanvasCommentsDrawer({
   onToggleShowClosed,
   onClose,
   selectedElementsCount,
-  commentComposerMode,
-  onCommentComposerModeChange,
   commentText,
   onCommentTextChange,
   attachment,
@@ -94,109 +90,139 @@ export function CanvasCommentsDrawer({
 }: CanvasCommentsDrawerProps) {
   const { t } = useI18n();
 
-  return (
-    <aside
-      data-comments-drawer
-      className="flex w-84 shrink-0 flex-col border-l border-border/60 bg-panel"
-    >
-      <div className="flex h-11 shrink-0 items-center justify-between border-b border-border/60 px-3.5">
-        <div className="flex items-center gap-2 text-xs">
-          <MessageSquareIcon className="size-3.5 text-muted-foreground" />
-          <span className="font-semibold text-foreground">{t("canvas.commentsPill")}</span>
-          <span className="text-[11px] text-muted-foreground tabular-nums">
-            {t("canvas.commentsActiveCount", { count: activeComments.length })}
-          </span>
-        </div>
-        <div className="flex items-center gap-1">
-          {closedComments.length > 0 && (
+  const inner = (
+    <>
+      {!embedded ? (
+        <div className="flex h-11 shrink-0 items-center justify-between border-b border-border/60 px-3.5">
+          <div className="flex items-center gap-2 text-xs">
+            <MessageSquareIcon className="size-3.5 text-muted-foreground" />
+            <span className="font-semibold text-foreground">{t("canvas.commentsPill")}</span>
+            <span className="text-[11px] text-muted-foreground tabular-nums">
+              {t("canvas.commentsActiveCount", { count: activeComments.length })}
+            </span>
+          </div>
+          <div className="flex items-center gap-1">
+            {closedComments.length > 0 && (
+              <button
+                type="button"
+                onClick={onToggleShowClosed}
+                className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              >
+                {showClosedComments ? (
+                  <EyeOffIcon className="size-3" />
+                ) : (
+                  <EyeIcon className="size-3" />
+                )}
+                <span>
+                  {showClosedComments
+                    ? t("canvas.hideClosedComments", { count: closedComments.length })
+                    : t("canvas.showClosedComments", { count: closedComments.length })}
+                </span>
+              </button>
+            )}
             <button
               type="button"
-              onClick={onToggleShowClosed}
-              className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              onClick={onClose}
+              className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
             >
-              {showClosedComments ? (
-                <EyeOffIcon className="size-3" />
-              ) : (
-                <EyeIcon className="size-3" />
-              )}
-              <span>
-                {showClosedComments
-                  ? t("canvas.hideClosedComments", { count: closedComments.length })
-                  : t("canvas.showClosedComments", { count: closedComments.length })}
-              </span>
+              <XIcon className="size-3.5" />
             </button>
-          )}
+          </div>
+        </div>
+      ) : (
+        <div className="flex shrink-0 items-center gap-3 border-b border-border/50 px-3.5 py-2 text-xs">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+            onClick={() => {
+              if (showClosedComments) onToggleShowClosed();
+            }}
+            className={cn(
+              "transition-colors",
+              !showClosedComments
+                ? "font-medium text-foreground"
+                : "text-muted-foreground hover:text-foreground",
+            )}
           >
-            <XIcon className="size-3.5" />
+            未解决 {activeComments.length}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (!showClosedComments) onToggleShowClosed();
+            }}
+            className={cn(
+              "transition-colors",
+              showClosedComments
+                ? "font-medium text-foreground"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            全部 {activeComments.length + closedComments.length}
           </button>
         </div>
-      </div>
+      )}
 
       <ScrollArea className="min-h-0 flex-1">
         <div className="flex min-w-0 flex-col divide-y divide-border/50">
-          {/* General / Element Comment Composer */}
+          {/* Simplified Comment Composer — paste images directly (D8) */}
           <div className="flex flex-col gap-2 p-3.5">
-            {selectedElementsCount > 0 && (
-              <div className="studio-segmented w-full">
-                <button
-                  type="button"
-                  data-active={commentComposerMode === "general"}
-                  onClick={() => onCommentComposerModeChange("general")}
-                  className="studio-segmented-item flex-1 py-1 text-[11px]"
-                >
-                  {t("canvas.commentGlobalMode")}
-                </button>
-                <button
-                  type="button"
-                  data-active={commentComposerMode === "element"}
-                  onClick={() => onCommentComposerModeChange("element")}
-                  className="studio-segmented-item flex-1 truncate py-1 text-[11px]"
-                >
-                  {t("canvas.commentElementMode")}
-                </button>
-              </div>
-            )}
             <Textarea
               data-drawer-comment-input
               rows={2}
               value={commentText}
               onChange={(e) => onCommentTextChange(e.target.value)}
-              placeholder={
-                editRefId ? t("canvas.commentPlaceholder") : t("canvas.commentDisabledPlaceholder")
-              }
-              disabled={!editRefId}
+              onPaste={(e) => {
+                const file = Array.from(e.clipboardData?.files ?? []).find((f) =>
+                  f.type.startsWith("image/"),
+                );
+                if (!file) return;
+                e.preventDefault();
+                const dt = new DataTransfer();
+                dt.items.add(file);
+                const synthetic = {
+                  target: { files: dt.files, value: "" },
+                } as unknown as ChangeEvent<HTMLInputElement>;
+                onFileAttach(synthetic);
+              }}
+              placeholder={t("canvas.commentPlaceholder")}
               className="resize-none text-xs"
             />
             {attachment && (
-              <div className="flex items-center justify-between rounded-md bg-muted px-2 py-1 text-[11px]">
-                <span className="truncate">{attachment.label}</span>
-                <button type="button" onClick={onClearAttachment}>
+              <div className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/60 px-2 py-1 text-[11px]">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  {attachment.dataUrl && (
+                    <img
+                      src={attachment.dataUrl}
+                      alt={attachment.label}
+                      className="size-5 shrink-0 rounded object-cover"
+                    />
+                  )}
+                  <span className="truncate">{attachment.label}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={onClearAttachment}
+                  className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+                >
                   <XIcon className="size-3" />
                 </button>
               </div>
             )}
-            <div className="flex items-center justify-between">
-              <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground">
-                <ImagePlusIcon className="size-3.5" />
-                <span>{t("canvas.attachImage")}</span>
-                <input type="file" accept="image/*" className="hidden" onChange={onFileAttach} />
-              </label>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10.5px] text-muted-foreground">
+                {selectedElementsCount > 0
+                  ? `已自动关联 ${selectedElementsCount} 个已选元素 · 支持直接粘贴图片`
+                  : "支持直接粘贴图片"}
+              </span>
               <Button
                 size="xs"
                 data-drawer-comment-submit
-                disabled={!editRefId || !commentText.trim()}
+                disabled={!commentText.trim()}
                 onClick={() => void onSubmitDrawerComment()}
               >
                 {t("canvas.postComment")}
               </Button>
             </div>
-            <p className="text-[11px] leading-relaxed text-muted-foreground">
-              {t("canvas.commentPointHint")}
-            </p>
           </div>
 
           {/* Comment Threads */}
@@ -291,7 +317,7 @@ export function CanvasCommentsDrawer({
                       </button>
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
-                      {!isClosed && editRefId && (
+                      {!isClosed && (
                         <button
                           type="button"
                           onClick={() => {
@@ -379,16 +405,16 @@ export function CanvasCommentsDrawer({
                             </p>
                           )}
                           {m.attachments.length > 0 && (
-                            <div className="mt-1 flex flex-wrap gap-1">
-                              {m.attachments.map((att) => (
-                                <span
-                                  key={att.id}
-                                  className="rounded border bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
-                                >
-                                  {att.label}
-                                </span>
-                              ))}
-                            </div>
+                            <AttachmentMediaGallery
+                              compact
+                              className="mt-1.5"
+                              items={m.attachments.map((att) => ({
+                                id: att.id,
+                                label: att.label,
+                                path: att.path,
+                                mimeType: att.mimeType,
+                              }))}
+                            />
                           )}
                         </div>
                       );
@@ -396,7 +422,7 @@ export function CanvasCommentsDrawer({
                   </div>
 
                   {/* Reply Input */}
-                  {!isClosed && editRefId && (
+                  {!isClosed && (
                     <div className="flex items-center gap-1.5 pt-0.5">
                       <Input
                         value={replyDraft}
@@ -441,6 +467,23 @@ export function CanvasCommentsDrawer({
           </Button>
         </div>
       )}
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <div data-comments-drawer className="flex min-h-0 flex-1 flex-col">
+        {inner}
+      </div>
+    );
+  }
+
+  return (
+    <aside
+      data-comments-drawer
+      className="flex w-84 shrink-0 flex-col border-l border-border/60 bg-panel"
+    >
+      {inner}
     </aside>
   );
 }

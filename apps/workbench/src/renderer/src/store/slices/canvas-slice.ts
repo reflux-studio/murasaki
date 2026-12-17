@@ -1,8 +1,8 @@
 import { tCurrent } from "@/i18n/core";
 import {
+  BASELINE_DRAFT_ID,
   inFlightServerStarts,
   matchesProjectServer,
-  resolveProjectEditId,
   type SelectedCanvasElement,
   serverSeqState,
   toErrMessage,
@@ -33,16 +33,14 @@ export function createCanvasSlice(
   | "deleteComment"
 > {
   return {
-    ensureServerRunning: async (draftIdArg, options = { silent: true }) => {
+    ensureServerRunning: async (_draftIdArg, options = { silent: true }) => {
       const state = get();
       const projectId = state.selectedProjectId;
       if (!projectId) return;
-      const editRefId =
-        draftIdArg !== undefined ? draftIdArg : (resolveProjectEditId(state) ?? undefined);
-      const key = `${projectId}::${editRefId ?? "main"}`;
+      const key = `${projectId}::main`;
       const launchSeq = ++serverSeqState.projectServerSeq;
 
-      const existing = state.servers.find((s) => matchesProjectServer(s, projectId, editRefId));
+      const existing = state.servers.find((s) => matchesProjectServer(s, projectId));
       if (existing) {
         return;
       }
@@ -58,22 +56,18 @@ export function createCanvasSlice(
         try {
           if (
             launchSeq !== serverSeqState.projectServerSeq ||
-            get().selectedProjectId !== projectId ||
-            (resolveProjectEditId(get()) ?? undefined) !== editRefId
+            get().selectedProjectId !== projectId
           ) {
             return;
           }
-          const server = await window.murasaki.runtime.start(projectId, editRefId);
+          const server = await window.murasaki.runtime.start(projectId);
           await get().refreshServers();
           if (!options.silent) {
             set({ statusBanner: tCurrent("store.serverReady", { port: server.port }) });
           }
         } catch (error) {
           const msg = toErrMessage(error);
-          const staleDraft =
-            (resolveProjectEditId(get()) ?? undefined) !== editRefId ||
-            get().selectedProjectId !== projectId;
-          if (!staleDraft) {
+          if (get().selectedProjectId === projectId) {
             set({
               serverError: msg,
               ...(options.silent ? {} : { errorMessage: msg }),
@@ -89,17 +83,11 @@ export function createCanvasSlice(
       await startTask;
     },
 
-    ensureDesignSystemServerRunning: async (dsIdArg, draftIdArg) => {
+    ensureDesignSystemServerRunning: async (dsIdArg) => {
       const state = get();
       const dsId = dsIdArg ?? state.selectedDsId;
       if (!dsId) return;
-      const draftId =
-        draftIdArg !== undefined
-          ? draftIdArg
-          : state.workspaceMode === "design-system" && state.selectedDsId === dsId
-            ? (state.activeDraftId ?? undefined)
-            : undefined;
-      const key = draftId ? `ds::${dsId}::${draftId}` : `ds::${dsId}`;
+      const key = `ds::${dsId}`;
 
       const existing = state.servers.find((s) => s.alive && s.key === key);
       if (existing) {
@@ -114,7 +102,7 @@ export function createCanvasSlice(
 
       const startTask = (async () => {
         try {
-          await window.murasaki.runtime.startDesignSystem(dsId, draftId);
+          await window.murasaki.runtime.startDesignSystem(dsId);
           await get().refreshServers();
         } catch {
           // Silent background start
@@ -131,12 +119,10 @@ export function createCanvasSlice(
       const state = get();
       const { selectedProjectId, activeRoute } = state;
       if (!selectedProjectId) return;
-      const editRefId = resolveProjectEditId(state);
       set({ serverBusy: true, errorMessage: null });
       try {
         const capture = await window.murasaki.runtime.captureRoute({
           projectId: selectedProjectId,
-          draftId: editRefId ?? undefined,
           route: activeRoute,
         });
         await get().refreshServers();
@@ -157,35 +143,45 @@ export function createCanvasSlice(
       if (!selectedProjectId) {
         throw new Error(tCurrent("store.selectProjectFirst"));
       }
-      const editRefId = resolveProjectEditId(state);
       const { frameId, append, clientBounds, computedStyles, domSnippet, ...resolveInput } =
         payload;
       let cropImagePath: string | undefined;
       if (
-        editRefId &&
         clientBounds &&
         clientBounds.width >= 4 &&
         clientBounds.height >= 4 &&
         typeof window.murasaki.canvas.captureCrop === "function"
       ) {
-        const cropped = await window.murasaki.canvas
-          .captureCrop({
-            projectId: selectedProjectId,
-            draftId: editRefId,
-            label: resolveInput.componentName ?? resolveInput.tagName ?? "element",
-            rect: {
-              x: Math.max(0, Math.floor(clientBounds.x - 24)),
-              y: Math.max(0, Math.floor(clientBounds.y - 24)),
-              width: Math.ceil(clientBounds.width + 48),
-              height: Math.ceil(clientBounds.height + 48),
-            },
-          })
-          .catch(() => null);
-        cropImagePath = cropped?.path;
+        // Hide inspect overlay before captureCrop so element snapshots are clean (D12)
+        window.dispatchEvent(
+          new CustomEvent("murasaki:set-overlay-visible", { detail: { visible: false } }),
+        );
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        );
+        try {
+          const cropped = await window.murasaki.canvas
+            .captureCrop({
+              projectId: selectedProjectId,
+              draftId: BASELINE_DRAFT_ID,
+              label: resolveInput.componentName ?? resolveInput.tagName ?? "element",
+              rect: {
+                x: Math.max(0, Math.floor(clientBounds.x - 24)),
+                y: Math.max(0, Math.floor(clientBounds.y - 24)),
+                width: Math.ceil(clientBounds.width + 48),
+                height: Math.ceil(clientBounds.height + 48),
+              },
+            })
+            .catch(() => null);
+          cropImagePath = cropped?.path;
+        } finally {
+          window.dispatchEvent(
+            new CustomEvent("murasaki:set-overlay-visible", { detail: { visible: true } }),
+          );
+        }
       }
       const resolved = await window.murasaki.canvas.resolveElement({
         projectId: selectedProjectId,
-        draftId: editRefId ?? undefined,
         ...resolveInput,
         computedStyles,
         domSnippet,
@@ -196,17 +192,12 @@ export function createCanvasSlice(
       return enriched;
     },
 
-    refreshComments: async (projectIdOverride, draftIdOverride) => {
+    refreshComments: async (projectIdOverride) => {
       const state = get();
       const selectedProjectId = projectIdOverride ?? state.selectedProjectId;
-      const currentEditId = resolveProjectEditId(state);
-      const editRefId = draftIdOverride ?? currentEditId;
-      if (!selectedProjectId || !editRefId) return;
-      if (selectedProjectId !== state.selectedProjectId || editRefId !== currentEditId) {
-        return;
-      }
+      if (!selectedProjectId || state.workspaceMode !== "project") return;
       try {
-        const comments = await window.murasaki.comments.list(selectedProjectId, editRefId);
+        const comments = await window.murasaki.comments.list(selectedProjectId, BASELINE_DRAFT_ID);
         const activeIds = new Set(comments.filter((c) => c.status !== "closed").map((c) => c.id));
         set((prev) => ({
           comments,
@@ -216,8 +207,8 @@ export function createCanvasSlice(
               ? prev.activeCommentId
               : null,
         }));
-      } catch {
-        // Ignore transient refresh failure
+      } catch (error) {
+        set({ errorMessage: toErrMessage(error) });
       }
     },
 
@@ -241,19 +232,21 @@ export function createCanvasSlice(
     addComment: async (input) => {
       const state = get();
       const { selectedProjectId, activeRoute } = state;
-      const editRefId = resolveProjectEditId(state);
-      if (!selectedProjectId || !editRefId) {
-        set({ errorMessage: tCurrent("store.selectDraftForComment") });
+      if (!selectedProjectId || state.workspaceMode !== "project") {
         return undefined;
       }
       try {
-        const created = await window.murasaki.comments.create(selectedProjectId, editRefId, {
-          route: activeRoute,
-          anchor: input.anchor,
-          body: input.body,
-          attachments: input.attachments,
-        });
-        await get().refreshComments(selectedProjectId, editRefId);
+        const created = await window.murasaki.comments.create(
+          selectedProjectId,
+          BASELINE_DRAFT_ID,
+          {
+            route: activeRoute,
+            anchor: input.anchor,
+            body: input.body,
+            attachments: input.attachments,
+          },
+        );
+        await get().refreshComments(selectedProjectId);
         set((prev) => ({
           activeCommentId: created.id,
           checkedCommentIds: input.autoCheck
@@ -270,16 +263,15 @@ export function createCanvasSlice(
     replyComment: async (commentId, input) => {
       const state = get();
       const { selectedProjectId } = state;
-      const editRefId = resolveProjectEditId(state);
-      if (!selectedProjectId || !editRefId) return;
+      if (!selectedProjectId || state.workspaceMode !== "project") return;
       try {
-        await window.murasaki.comments.reply(selectedProjectId, editRefId, commentId, {
+        await window.murasaki.comments.reply(selectedProjectId, BASELINE_DRAFT_ID, commentId, {
           authorRole: "human",
           body: input.body,
           attachments: input.attachments,
           nextStatus: "open",
         });
-        await get().refreshComments(selectedProjectId, editRefId);
+        await get().refreshComments(selectedProjectId);
       } catch (error) {
         set({ errorMessage: toErrMessage(error) });
       }
@@ -288,41 +280,44 @@ export function createCanvasSlice(
     editComment: async (commentId, body) => {
       const state = get();
       const { selectedProjectId } = state;
-      const editRefId = resolveProjectEditId(state);
-      if (!selectedProjectId || !editRefId) return;
-      await window.murasaki.comments.update(selectedProjectId, editRefId, commentId, { body });
-      await get().refreshComments(selectedProjectId, editRefId);
+      if (!selectedProjectId || state.workspaceMode !== "project") return;
+      await window.murasaki.comments.update(selectedProjectId, BASELINE_DRAFT_ID, commentId, {
+        body,
+      });
+      await get().refreshComments(selectedProjectId);
     },
 
     setCommentStatus: async (commentId, status) => {
       const state = get();
       const { selectedProjectId } = state;
-      const editRefId = resolveProjectEditId(state);
-      if (!selectedProjectId || !editRefId) return;
-      await window.murasaki.comments.updateStatus(selectedProjectId, editRefId, commentId, status);
-      await get().refreshComments(selectedProjectId, editRefId);
+      if (!selectedProjectId || state.workspaceMode !== "project") return;
+      await window.murasaki.comments.updateStatus(
+        selectedProjectId,
+        BASELINE_DRAFT_ID,
+        commentId,
+        status,
+      );
+      await get().refreshComments(selectedProjectId);
     },
 
     toggleCommentStatus: async (comment) => {
       const state = get();
       const { selectedProjectId } = state;
-      const editRefId = resolveProjectEditId(state);
-      if (!selectedProjectId || !editRefId) return;
+      if (!selectedProjectId || state.workspaceMode !== "project") return;
       if (comment.status === "closed") {
-        await window.murasaki.comments.reopen(selectedProjectId, editRefId, comment.id);
+        await window.murasaki.comments.reopen(selectedProjectId, BASELINE_DRAFT_ID, comment.id);
       } else {
-        await window.murasaki.comments.resolve(selectedProjectId, editRefId, comment.id);
+        await window.murasaki.comments.resolve(selectedProjectId, BASELINE_DRAFT_ID, comment.id);
       }
-      await get().refreshComments(selectedProjectId, editRefId);
+      await get().refreshComments(selectedProjectId);
     },
 
     deleteComment: async (commentId) => {
       const state = get();
       const { selectedProjectId } = state;
-      const editRefId = resolveProjectEditId(state);
-      if (!selectedProjectId || !editRefId) return;
-      await window.murasaki.comments.remove(selectedProjectId, editRefId, commentId);
-      await get().refreshComments(selectedProjectId, editRefId);
+      if (!selectedProjectId || state.workspaceMode !== "project") return;
+      await window.murasaki.comments.remove(selectedProjectId, BASELINE_DRAFT_ID, commentId);
+      await get().refreshComments(selectedProjectId);
     },
   };
 }

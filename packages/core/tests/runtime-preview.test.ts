@@ -62,7 +62,14 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
     expect(existsSync(path.join(brokenProj.sandboxPath, "node_modules"))).toBe(false);
 
     // Inject intentional console.error + uncaught runtime throw into brokenProj's HomePage
-    const brokenHomePath = path.join(brokenProj.sandboxPath, "src", "pages", "HomePage.tsx");
+    const brokenHomePath = path.join(
+      brokenProj.sandboxPath,
+      "apps",
+      "main",
+      "src",
+      "pages",
+      "HomePage.tsx",
+    );
     await writeFile(
       brokenHomePath,
       [
@@ -163,26 +170,35 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
     const server = await manager.start({ projectId: "static-app" });
 
     // Git working tree remains completely clean (no .murasaki/dist or .entries written during preview!)
-    const { stdout: gitStatusOut } = await execFileAsync("git", ["status", "--short"], {
-      cwd: proj.sandboxPath,
-    });
+    const gitDir = projectService.homeStore.getGitStoreDir("project", "static-app");
+    const { stdout: gitStatusOut } = await execFileAsync(
+      "git",
+      ["--git-dir", gitDir, "--work-tree", proj.sandboxPath, "status", "--short"],
+      { cwd: proj.sandboxPath },
+    );
     expect(gitStatusOut.trim()).toBe("");
 
     // Write a broken page next to the healthy HomePage -> HomePage stays 100% healthy!
     await writeFile(
-      path.join(proj.sandboxPath, "src", "pages", "BrokenPage.tsx"),
+      path.join(proj.sandboxPath, "apps", "main", "src", "pages", "BrokenPage.tsx"),
       "export function BrokenPage() { return <<<< SYNTAX_BOOM; }",
       "utf8",
     );
 
-    const [brokenModRes, healthyModRes] = await Promise.all([
-      fetch(`${server.url}/__murasaki/module/src/pages/BrokenPage.tsx`),
-      fetch(`${server.url}/__murasaki/module/src/pages/HomePage.tsx`),
+    const runtimeOrigin = new URL(server.url).origin;
+    const [brokenModRes, healthyModRes, jsxDevRes] = await Promise.all([
+      fetch(`${server.url}/__murasaki/module/apps/main/src/pages/BrokenPage.tsx`),
+      fetch(`${server.url}/__murasaki/module/apps/main/src/pages/HomePage.tsx`),
+      fetch(`${runtimeOrigin}/__murasaki/runtime/react-jsx-dev-runtime.js`),
     ]);
     expect(brokenModRes.status).toBe(200);
     expect(await brokenModRes.text()).toContain("throw new SyntaxError");
     expect(healthyModRes.status).toBe(200);
     expect(await healthyModRes.text()).not.toContain("throw new SyntaxError");
+    expect(jsxDevRes.status).toBe(200);
+    const jsxDevSource = await jsxDevRes.text();
+    expect(jsxDevSource).toContain("jsxDEV");
+    expect(jsxDevSource).toContain("jsxs");
 
     // Directory index.tsx canonical 302 redirect preserves relative ESM resolution
     const compoundDir = path.join(proj.sandboxPath, "src", "components", "radio");
@@ -236,7 +252,6 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
       homeDir,
       "design-systems",
       "static-ds",
-      "main",
       "code",
       "styles",
       "base.css",
@@ -250,7 +265,7 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
 
     // Seed one canvas frame for export verification
     await writeFile(
-      path.join(proj.sandboxPath, "murasaki.canvas.json"),
+      path.join(proj.sandboxPath, "canvas.json"),
       JSON.stringify(
         {
           schemaVersion: "1",
@@ -261,7 +276,7 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
             "overview-default": {
               page: "overview",
               title: "Overview",
-              file: "src/pages/HomePage.tsx",
+              file: "apps/main/src/pages/HomePage.tsx",
               export: "HomePage",
               x: 0,
               y: 0,
@@ -300,10 +315,7 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
       template: "pitch-deck",
     });
     const deckCanvas = JSON.parse(
-      await readFile(
-        path.join(homeDir, "projects", "deck-demo", "main", "murasaki.canvas.json"),
-        "utf8",
-      ),
+      await readFile(path.join(homeDir, "workspaces", "deck-demo", "canvas.json"), "utf8"),
     ) as { frames: Record<string, { x: number; y: number; w: number; h: number }> };
     const deckFrames = Object.values(deckCanvas.frames);
     expect(deckFrames).toHaveLength(4);
@@ -316,10 +328,7 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
       template: "event-poster",
     });
     const posterCanvas = JSON.parse(
-      await readFile(
-        path.join(homeDir, "projects", "poster-demo", "main", "murasaki.canvas.json"),
-        "utf8",
-      ),
+      await readFile(path.join(homeDir, "workspaces", "poster-demo", "canvas.json"), "utf8"),
     ) as { frames: Record<string, { w: number; h: number }> };
     const posterFrames = Object.values(posterCanvas.frames);
     expect(posterFrames).toHaveLength(3);
@@ -331,10 +340,7 @@ describe("Seam 2: Native ESM Single-File Transform, Per-Frame Fault Isolation & 
       template: "saas-app",
     });
     const saasCanvas = JSON.parse(
-      await readFile(
-        path.join(homeDir, "projects", "saas-demo", "main", "murasaki.canvas.json"),
-        "utf8",
-      ),
+      await readFile(path.join(homeDir, "workspaces", "saas-demo", "canvas.json"), "utf8"),
     ) as { frames: Record<string, { w: number; h: number }> };
     expect(Object.keys(saasCanvas.frames)).toHaveLength(2);
   });

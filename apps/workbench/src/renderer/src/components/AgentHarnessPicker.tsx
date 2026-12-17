@@ -68,7 +68,6 @@ export function AgentHarnessPicker({
     workspaceMode,
     selectedProjectId,
     selectedDsId,
-    activeDraftId,
     adapters,
     probingAdapters,
     selectedAdapterId,
@@ -94,7 +93,6 @@ export function AgentHarnessPicker({
         workspaceMode,
         selectedProjectId,
         selectedDsId,
-        activeDraftId,
       });
   const draftKey = acpTarget?.draftKey ?? null;
   const session = draftKey ? acpSessions[draftKey] : undefined;

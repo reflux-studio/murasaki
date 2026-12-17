@@ -109,6 +109,17 @@ export function parsePersistedMessage(row: PersistedChatMessage): AcpChatMessage
       // ignore corrupt marker meta json
     }
   }
+  const metaRecord = markerMeta as Record<string, unknown> | undefined;
+  const attachments = Array.isArray(metaRecord?.attachments)
+    ? (metaRecord.attachments as AcpChatMessage["attachments"])
+    : undefined;
+  const elements = Array.isArray(metaRecord?.elements)
+    ? (metaRecord.elements as AcpChatMessage["elements"])
+    : undefined;
+  const intent =
+    metaRecord?.intent && typeof metaRecord.intent === "object"
+      ? (metaRecord.intent as AcpChatMessage["intent"])
+      : undefined;
   return {
     id: row.id,
     seq: row.seq,
@@ -121,6 +132,9 @@ export function parsePersistedMessage(row: PersistedChatMessage): AcpChatMessage
     stopReason: row.stopReason,
     toolCalls,
     parts,
+    ...(attachments ? { attachments } : {}),
+    ...(elements ? { elements } : {}),
+    ...(intent ? { intent } : {}),
     markerKind: row.markerKind as AcpMarkerKind | undefined,
     markerMeta,
     handoffNotice: row.markerKind === "harness_switched" ? row.text : undefined,
@@ -250,9 +264,25 @@ export function buildContextualPrompt(
     "",
     "--- Murasaki Context ---",
     `${assetLabel}: ${context.assetTitle ?? cleanAssetId} (id=${cleanAssetId}, kind=${assetKind})`,
-    "Workspace Layout: You operate directly inside this asset's single linear editable workspace `main/` (with optional read-only external Design System snapshots under `design-systems/`). Write all edits inside `main/` using native file tools. Never run raw `git` commands; when the user approves after UAT, call `murasaki_commit` (which always triggers inline human confirmation).",
+    "Workspace Layout: You operate directly inside this asset's single linear editable workspace `main/`. For Projects, code lives in Monorepo layout: per-App screens under `apps/<appId>/src/pages/`, shared cross-app logic/state under `packages/<pkg>/` (imported via `@packages/<pkg>/...`), local Design Systems under `design-systems/<dsId>/` (plural), and pinned external Design System snapshots under `../design-systems/` (READ-ONLY). Every App's `targets` and bound `designSystems[]` are declared explicitly in `workspace.json#apps[]` (zero implicit DS inheritance). Write all edits inside `main/` using native file tools. Never run raw `git` commands; when the user approves after UAT, call `murasaki_commit` (which always triggers inline human confirmation).",
     `Permission Mode: ${permMode}`,
     `Route: ${context.route ?? "/"}`,
+    ...(assetKind === "project" && context.projectApps && context.projectApps.length > 0
+      ? [
+          `Project Apps (${context.projectApps.length}): ${context.projectApps
+            .map(
+              (a) =>
+                `${a.id} ("${a.name}", targets=[${a.targets.join(",")}], designSystems=[${a.designSystems.join(",")}])`,
+            )
+            .join("; ")}`,
+          ...(context.activeAppId ? [`Active App: ${context.activeAppId}`] : []),
+        ]
+      : []),
+    ...(assetKind === "project"
+      ? [
+          "Multi-Page Flow Contract (IMPORTANT): Always split distinct screens/pages into separate TSX files under `apps/<appId>/src/pages/` registered as individual frames in `canvas.json` and connected via `@murasaki/runtime` (`Link` / `useRouter`). NEVER simulate multi-page flows inside a single frame via internal React `useState` page switching. Cross-app journeys (e.g. Watch -> iOS) can live on the same Canvas page connected via `edges`.",
+        ]
+      : []),
     ...(assetKind === "project" && context.hasDesignSystem === false
       ? [
           "Design System First (IMPORTANT): This project does not have an external or local Design System yet. Unless the user explicitly asks for a quick standalone tweak or slide deck, follow `using-murasaki` -> `design-discover`: render 2-3 lightweight Element Collage frames side-by-side inside a `choose: true` Canvas group so the user can visually compare and pick directly on the Canvas before building full pages.",
@@ -270,7 +300,18 @@ export function buildContextualPrompt(
         : [];
   const untrustedBlocks: string[] = [];
 
+  if (context.intent && context.intent.type !== "chat") {
+    sections.push(`Structured Intent: ${JSON.stringify(context.intent)}`);
+  }
+
   if (multiElements.length > 0) {
+    const opts = context.elementContextOptions ?? {};
+    const includeStyles = opts.includeStyles !== false;
+    const includeDom = opts.includeDom !== false;
+    const includeScreenshot = opts.includeScreenshot !== false;
+    // Adaptive DOM skeleton budget: 1 element -> 2500 chars, 2-3 -> 1200 chars, 4+ -> 400 chars
+    const domBudget = multiElements.length <= 1 ? 2500 : multiElements.length <= 3 ? 1200 : 400;
+
     untrustedBlocks.push(`Selected Elements (${multiElements.length}):`);
     for (const el of multiElements) {
       const loc = el.sourceFile
@@ -282,13 +323,22 @@ export function buildContextualPrompt(
       if (el.textSnippet) {
         untrustedBlocks.push(`  text: "${el.textSnippet}"`);
       }
-      if (el.computedStyles && Object.keys(el.computedStyles).length > 0) {
+      if (includeStyles && el.computedStyles && Object.keys(el.computedStyles).length > 0) {
         untrustedBlocks.push(`  computedStyles: ${JSON.stringify(el.computedStyles)}`);
       }
-      if (el.domSnippet) {
-        untrustedBlocks.push(`  domSnippet: ${el.domSnippet.slice(0, 2000)}`);
+      if (includeDom && el.domSnippet) {
+        const snippet = el.domSnippet;
+        if (snippet.length <= domBudget) {
+          untrustedBlocks.push(`  domSnippet: ${snippet}`);
+        } else {
+          const headLen = Math.floor(domBudget * 0.8);
+          const tailLen = Math.max(0, domBudget - headLen - 20);
+          untrustedBlocks.push(
+            `  domSnippet: ${snippet.slice(0, headLen)}…[omitted]…${tailLen > 0 ? snippet.slice(-tailLen) : ""}`,
+          );
+        }
       }
-      if (el.cropImagePath) {
+      if (includeScreenshot && el.cropImagePath) {
         untrustedBlocks.push(`  cropImage: ${el.cropImagePath}`);
       }
     }

@@ -2,6 +2,7 @@ import type { StateCreator } from "zustand";
 import { applyLocalePreference, getInitialLocale } from "@/i18n/core";
 import type {
   AcpDraftSessionSnapshot,
+  AcpElementContextOptions,
   AcpQuestionAnswerItem,
   AcpSessionEvent,
   AcpThreadSummary,
@@ -12,6 +13,7 @@ import type {
   ChatAttachmentDraft,
   CommentAnchor,
   CommitMilestoneInput,
+  CreateAppInput,
   DesignComment,
   DesignCommentStatus,
   DesignSystemSummary,
@@ -38,6 +40,8 @@ import type {
   TimelineChangedEvent,
   TimelineSnapshot,
   TokenExportFormat,
+  UpdateAppInput,
+  UserTurnIntent,
   WorkbenchSettings,
   WorkbenchSystemInfo,
 } from "../../../shared/ipc-types.js";
@@ -46,8 +50,8 @@ export type WorkbenchTab = "home" | "canvas" | "design-system";
 export type WorkspaceMode = "home" | "project" | "design-system";
 export type HomeSection = "overview" | "trash";
 export type CanvasViewport = "desktop" | "narrow" | "fit";
-export type CanvasTool = "hand" | "inspect" | "comment";
-export type RightDrawerMode = null | "comments" | "delta";
+export type CanvasTool = "interact" | "hand" | "inspect" | "comment";
+export type RightDrawerMode = null | "inspect" | "comments" | "timeline" | "delta";
 
 export const BASELINE_DRAFT_ID = "__baseline__";
 
@@ -133,7 +137,6 @@ export interface WorkbenchState {
   projectInspection: ProjectInspection | null;
   projectResolvedDs: ResolvedWorkspaceDesignSystem | null;
 
-  activeDraftId: string | null;
   assetVersions: ReleaseRecord[];
 
   timeline: TimelineSnapshot | null;
@@ -158,6 +161,7 @@ export interface WorkbenchState {
   selectionMode: boolean;
   selectedElement: SelectedCanvasElement | null;
   selectedElements: SelectedCanvasElement[];
+  elementContextOptions: AcpElementContextOptions;
 
   comments: DesignComment[];
   checkedCommentIds: string[];
@@ -195,12 +199,13 @@ export interface WorkbenchState {
   toggleOrSelectElement: (anchor: SelectedCanvasElement, append?: boolean) => void;
   removeSelectedElement: (selector: string, frameId?: string) => void;
   clearSelectedElements: () => void;
+  setElementContextOptions: (patch: Partial<AcpElementContextOptions>) => void;
   setSelectedAdapterId: (adapterId: string) => void;
   switchAcpAdapter: (adapterId: string) => Promise<void>;
   toggleSkill: (skillId: MurasakiSkillId) => void;
 
-  openProjectWorkspace: (projectId: string, draftId?: string) => Promise<void>;
-  openDesignSystemWorkspace: (dsId: string, draftId?: string) => Promise<void>;
+  openProjectWorkspace: (projectId: string) => Promise<void>;
+  openDesignSystemWorkspace: (dsId: string) => Promise<void>;
   createFromHomePrompt: (input: {
     kind?: "auto" | "project" | "design-system";
     prompt: string;
@@ -267,6 +272,9 @@ export interface WorkbenchState {
     targetVersion: string,
     designSystemId?: string,
   ) => Promise<ProjectUpgradeResult | null>;
+  createProjectApp: (projectId: string, input: CreateAppInput) => Promise<boolean>;
+  updateProjectApp: (projectId: string, appId: string, patch: UpdateAppInput) => Promise<boolean>;
+  deleteProjectApp: (projectId: string, appId: string) => Promise<boolean>;
   setTimelineOpen: (open: boolean) => void;
   refreshTimeline: () => Promise<void>;
   commitTimelineMilestone: (
@@ -334,7 +342,6 @@ export interface WorkbenchState {
   refreshAcpThreads: (projectId?: string, draftId?: string) => Promise<void>;
   createAcpThread: (title?: string) => Promise<void>;
   switchAcpThread: (threadId: string) => Promise<void>;
-  switchThreadDraft: (draftId: string | null) => Promise<void>;
   deleteAcpThread: (threadId: string) => Promise<void>;
   addReferenceDir: (dir: string) => void;
   removeReferenceDir: (dir: string) => void;
@@ -342,7 +349,8 @@ export interface WorkbenchState {
   removeChatAttachment: (id: string) => void;
   clearChatAttachments: () => void;
   setAcpConfigOption: (configId: string, value: string | boolean) => Promise<void>;
-  sendAcpPrompt: (userText: string) => Promise<void>;
+  sendAcpPrompt: (userText: string, options?: { intent?: UserTurnIntent }) => Promise<void>;
+  dispatchAgentAction: (action: { intent: UserTurnIntent; text?: string }) => Promise<void>;
   removeQueuedPrompt: (queueId: string) => Promise<void>;
   promoteQueuedPrompt: (queueId: string) => Promise<void>;
   resolveAcpPermission: (
@@ -364,50 +372,31 @@ export interface ResolvedAcpTarget {
   projectId: string;
   draftId: string;
   draftKey: string;
-  readOnlyBaseline: boolean;
-}
-
-export function resolveProjectEditId(
-  state: Pick<WorkbenchState, "workspaceMode" | "activeDraftId">,
-): string | null {
-  return state.workspaceMode === "project" ? (state.activeDraftId ?? null) : null;
 }
 
 export function resolveActiveAcpTarget(
-  state: Pick<
-    WorkbenchState,
-    "workspaceMode" | "selectedProjectId" | "selectedDsId" | "activeDraftId"
-  >,
+  state: Pick<WorkbenchState, "workspaceMode" | "selectedProjectId" | "selectedDsId">,
 ): ResolvedAcpTarget | null {
   if (state.workspaceMode === "project" && state.selectedProjectId) {
-    const draftId = state.activeDraftId ?? BASELINE_DRAFT_ID;
     return {
       projectId: state.selectedProjectId,
-      draftId,
+      draftId: BASELINE_DRAFT_ID,
       draftKey: state.selectedProjectId,
-      readOnlyBaseline: !state.activeDraftId,
     };
   }
   if (state.workspaceMode === "design-system" && state.selectedDsId) {
     const projectId = makeDsBaselineProjectId(state.selectedDsId);
-    const draftId = state.activeDraftId ?? BASELINE_DRAFT_ID;
     return {
       projectId,
-      draftId,
+      draftId: BASELINE_DRAFT_ID,
       draftKey: projectId,
-      readOnlyBaseline: !state.activeDraftId,
     };
   }
   return null;
 }
 
-export function matchesProjectServer(
-  server: PreviewServerStatusItem,
-  projectId: string,
-  editRefId: string | undefined,
-): boolean {
-  if (!server.alive || server.projectId !== projectId) return false;
-  return server.draftId === (editRefId ?? null);
+export function matchesProjectServer(server: PreviewServerStatusItem, projectId: string): boolean {
+  return server.alive && server.projectId === projectId && server.draftId === null;
 }
 
 export function toErrMessage(err: unknown): string {

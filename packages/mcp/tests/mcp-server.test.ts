@@ -74,6 +74,8 @@ describe("Unified Murasaki MCP Server (Linear Studio: Commit + PageCheck + Previ
         "murasaki_ask_user",
         "murasaki_check_page",
         "murasaki_commit",
+        "murasaki_ds_publish",
+        "murasaki_ds_query",
         "murasaki_inspect",
         "murasaki_plan",
         "murasaki_timeline",
@@ -88,6 +90,7 @@ describe("Unified Murasaki MCP Server (Linear Studio: Commit + PageCheck + Previ
       expect(byName.get("murasaki_ask_user")?.annotations?.readOnlyHint).toBe(true);
       expect(byName.get("murasaki_plan")?.annotations?.readOnlyHint).toBe(true);
       expect(byName.get("murasaki_inspect")?.annotations?.readOnlyHint).toBe(true);
+      expect(byName.get("murasaki_ds_query")?.annotations?.readOnlyHint).toBe(true);
       expect(byName.get("murasaki_check_page")?.annotations?.readOnlyHint).toBe(true);
       expect(byName.get("murasaki_timeline")?.annotations?.readOnlyHint).toBe(true);
       expect(byName.get("comment_list")?.annotations?.readOnlyHint).toBe(true);
@@ -127,7 +130,7 @@ describe("Unified Murasaki MCP Server (Linear Studio: Commit + PageCheck + Previ
       const planText = (planRes.content as Array<{ text: string }>)[0]?.text ?? "";
       expect(JSON.parse(planText)).toMatchObject({ ok: true, stepCount: 3, cleared: false });
 
-      const pagePath = path.join(ctx.proj.sandboxPath, "src/pages/McpCreatedPage.tsx");
+      const pagePath = path.join(ctx.proj.sandboxPath, "apps/main/src/pages/McpCreatedPage.tsx");
       await mkdir(path.dirname(pagePath), { recursive: true });
       await writeFile(
         pagePath,
@@ -154,7 +157,7 @@ describe("Unified Murasaki MCP Server (Linear Studio: Commit + PageCheck + Previ
         };
       };
       expect(checkJson.report.floor.syntaxErrors).toEqual([]);
-      expect(checkJson.report.delta.changedPages).toContain("src/pages/McpCreatedPage.tsx");
+      expect(checkJson.report.delta.changedPages).toContain("apps/main/src/pages/McpCreatedPage.tsx");
     } finally {
       await ctx.close();
     }
@@ -305,7 +308,7 @@ describe("Unified Murasaki MCP Server (Linear Studio: Commit + PageCheck + Previ
 
     try {
       await writeFile(
-        path.join(proj.sandboxPath, "src", "pages", "StatusPage.tsx"),
+        path.join(proj.sandboxPath, "apps", "main", "src", "pages", "StatusPage.tsx"),
         "export function StatusPage() { return <main>Status</main>; }\n",
       );
 

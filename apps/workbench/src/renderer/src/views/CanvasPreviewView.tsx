@@ -3,7 +3,6 @@ import {
   ArrowRightIcon,
   CheckIcon,
   ChevronDownIcon,
-  ChevronsUpDownIcon,
   CrosshairIcon,
   FrameIcon,
   HandIcon,
@@ -13,15 +12,10 @@ import {
   MessageCirclePlusIcon,
   MessageSquareIcon,
   Minimize2Icon,
-  MonitorIcon,
+  MousePointer2Icon,
   PlayIcon,
-  PresentationIcon,
-  RefreshCwIcon,
-  RotateCwIcon,
   SendIcon,
-  SmartphoneIcon,
   SquareIcon,
-  TabletIcon,
   XIcon,
 } from "lucide-react";
 import {
@@ -36,7 +30,12 @@ import {
   useState,
 } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { CanvasCommentPin } from "@/components/canvas/CanvasCommentPin";
 import { CanvasCommentsDrawer } from "@/components/canvas/CanvasCommentsDrawer";
+import {
+  CanvasPageTreeMenu,
+  type CanvasTreePageItem,
+} from "@/components/canvas/CanvasPageTreeMenu";
 import {
   commentPinColorClass,
   commentRegionColorClass,
@@ -47,10 +46,20 @@ import {
 } from "@/components/canvas/canvas-geometry";
 import {
   DEFAULT_DEVICE_PRESET,
-  DEVICE_PRESETS,
   DeviceViewportFrame,
+  getCompatibleShellsForFrame,
+  getShellOuterDimensions,
+  resolveDefaultShellForTarget,
+  SHELL_LABELS,
 } from "@/components/DeviceViewportFrame";
 import {
+  DsFoundationPages,
+  flattenAndResolveTokens,
+} from "@/components/design-system/DsFoundationPages";
+import type { DsFoundationSection, DsNavTarget } from "@/components/design-system/ds-types";
+import { RightInspectorSidebar } from "@/components/RightInspectorSidebar";
+import {
+  type SandboxCommentAnchorRect,
   type SandboxCommentRegion,
   type SandboxHostKeyEvent,
   SandboxRenderer,
@@ -64,7 +73,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
 import {
   Select,
@@ -78,16 +86,23 @@ import { Textarea } from "@/components/ui/textarea";
 import { usePanZoomCanvas } from "@/hooks/usePanZoomCanvas";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { type CanvasTool, resolveProjectEditId, useWorkbenchStore } from "@/store/workbench-store";
-import type { CanvasFrame, CommentAnchor, RenderTarget } from "../../../shared/ipc-types";
+import { type CanvasTool, useWorkbenchStore } from "@/store/workbench-store";
+import type {
+  CanvasFrame,
+  CommentAnchor,
+  FrameShell,
+  RenderTarget,
+} from "../../../shared/ipc-types";
 
 export const CanvasPreviewView = memo(function CanvasPreviewView() {
   const { t } = useI18n();
   const {
     workspaceMode,
     selectedProjectId,
-    activeDraftId,
-    systemInfo,
+    selectedDsId,
+    projectInspection,
+    projectResolvedDs,
+    dsInspection,
     canvasDoc,
     activeCanvasPageId,
     selectedFrameId,
@@ -108,11 +123,11 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     setSidebarOpen,
     setSettingsOpen,
     setActiveTab,
-    loadCanvas,
     ensureProjectPreview,
     resolveSelectedElement,
     clearSelectedElements,
     ensureServerRunning,
+    ensureDesignSystemServerRunning,
     setActiveCommentId,
     toggleCommentChecked,
     addComment,
@@ -121,12 +136,15 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     toggleCommentStatus,
     deleteComment,
     sendAcpPrompt,
+    dispatchAgentAction,
   } = useWorkbenchStore(
     useShallow((s) => ({
       workspaceMode: s.workspaceMode,
       selectedProjectId: s.selectedProjectId,
-      activeDraftId: s.activeDraftId,
-      systemInfo: s.systemInfo,
+      selectedDsId: s.selectedDsId,
+      projectInspection: s.projectInspection,
+      projectResolvedDs: s.projectResolvedDs,
+      dsInspection: s.dsInspection,
       canvasDoc: s.canvasDoc,
       activeCanvasPageId: s.activeCanvasPageId,
       selectedFrameId: s.selectedFrameId,
@@ -147,11 +165,11 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
       setSidebarOpen: s.setSidebarOpen,
       setSettingsOpen: s.setSettingsOpen,
       setActiveTab: s.setActiveTab,
-      loadCanvas: s.loadCanvas,
       ensureProjectPreview: s.ensureProjectPreview,
       resolveSelectedElement: s.resolveSelectedElement,
       clearSelectedElements: s.clearSelectedElements,
       ensureServerRunning: s.ensureServerRunning,
+      ensureDesignSystemServerRunning: s.ensureDesignSystemServerRunning,
       setActiveCommentId: s.setActiveCommentId,
       toggleCommentChecked: s.toggleCommentChecked,
       addComment: s.addComment,
@@ -160,25 +178,42 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
       toggleCommentStatus: s.toggleCommentStatus,
       deleteComment: s.deleteComment,
       sendAcpPrompt: s.sendAcpPrompt,
+      dispatchAgentAction: s.dispatchAgentAction,
     })),
   );
 
   const frameHandlesRef = useRef<Map<string, SandboxRendererHandle>>(new Map());
   const presentFrameRef = useRef<SandboxRendererHandle | null>(null);
   const autoStartAttemptedRef = useRef<string>("");
-  const reloadTimersRef = useRef<number[]>([]);
-  const canvasReloadTimerRef = useRef<number | null>(null);
 
   // Dedicated full-viewport Present Mode with real multi-page router history & AI Walkthrough
   const [presentNav, setPresentNav] = useState<{
     entries: PresentHistoryEntry[];
     idx: number;
   }>({ entries: [], idx: -1 });
-  const [presentPresetId, setPresentPresetId] = useState<string>("responsive");
-  const [presentCustomW, setPresentCustomW] = useState<number>(393);
-  const [presentCustomH, setPresentCustomH] = useState<number>(852);
-  const [presentRotated, setPresentRotated] = useState(false);
-  const [presentShowFrame, setPresentShowFrame] = useState(true);
+  const [presentShellOverride, setPresentShellOverride] = useState<FrameShell>("none");
+  const [presentTool, setPresentTool] = useState<"interact" | "inspect" | "comment">("interact");
+  const [presentFrameHovered, setPresentFrameHovered] = useState(false);
+  const [presentStageEl, setPresentStageEl] = useState<HTMLDivElement | null>(null);
+  const [presentStageSize, setPresentStageSize] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
+  useEffect(() => {
+    if (!presentStageEl) return;
+    const measure = () => {
+      const rect = presentStageEl.getBoundingClientRect();
+      setPresentStageSize((prev) =>
+        prev.width === rect.width && prev.height === rect.height
+          ? prev
+          : { width: rect.width, height: rect.height },
+      );
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(presentStageEl);
+    return () => ro.disconnect();
+  }, [presentStageEl]);
   const [navIntentToast, setNavIntentToast] = useState<string | null>(null);
   const navIntentTimerRef = useRef<number | null>(null);
   const [activeFlowId, setActiveFlowId] = useState<string | null>(null);
@@ -197,7 +232,6 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
 
   // Comment composer, inline canvas popover & multi-turn reply state
   const [commentText, setCommentText] = useState("");
-  const [commentComposerMode, setCommentComposerMode] = useState<"general" | "element">("general");
   const [showClosedComments, setShowClosedComments] = useState(false);
   const [attachment, setAttachment] = useState<{
     label: string;
@@ -212,37 +246,60 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
   const [editingCommentBody, setEditingCommentBody] = useState("");
 
-  const editRefId = useMemo(
-    () => resolveProjectEditId({ workspaceMode, activeDraftId }),
-    [workspaceMode, activeDraftId],
+  // D17/D18/D19: Human-attention freeze, live element comment anchor rects, Portal click-through guard & DS fullscreen
+  const [hoveredFrameId, setHoveredFrameId] = useState<string | null>(null);
+  const [expandedCommentById, setExpandedCommentById] = useState<Record<string, string>>({});
+  const [commentAnchorRectsByFrame, setCommentAnchorRectsByFrame] = useState<
+    Record<string, Record<string, SandboxCommentAnchorRect>>
+  >({});
+  const menuClosedAtRef = useRef(0);
+  const [presentDsLangSection, setPresentDsLangSection] = useState<DsFoundationSection | null>(
+    null,
   );
 
-  const activeServer = servers.find(
-    (s) => s.alive && s.projectId === selectedProjectId && s.draftId === (editRefId ?? null),
+  const handleCommentExpandChange = useCallback(
+    (frameId: string, commentId: string, expanded: boolean) => {
+      setExpandedCommentById((prev) => {
+        if (expanded) {
+          if (prev[commentId] === frameId) return prev;
+          return { ...prev, [commentId]: frameId };
+        }
+        if (!(commentId in prev)) return prev;
+        const next = { ...prev };
+        delete next[commentId];
+        return next;
+      });
+    },
+    [],
   );
+
+  const isDsMode = workspaceMode === "design-system";
+  const activeAssetId = isDsMode ? selectedDsId : selectedProjectId;
+  const activeServer = isDsMode
+    ? servers.find((s) => s.alive && s.key === `ds::${selectedDsId ?? ""}`)
+    : servers.find((s) => s.alive && s.projectId === selectedProjectId && s.draftId === null);
 
   const currentPresentEntry =
     presentNav.idx >= 0 ? (presentNav.entries[presentNav.idx] ?? null) : null;
   const presentTargetId = currentPresentEntry?.frameId ?? null;
 
-  const resolveNavigationTargetFrameId = useCallback(
-    (to: string): string | null => {
-      if (!canvasDoc) return null;
-      if (canvasDoc.frames[to]) return to;
-      const clean = to.replace(/^\/+/, "");
-      if (canvasDoc.frames[clean]) return clean;
-      for (const [fid, frame] of Object.entries(canvasDoc.frames)) {
-        if (frame.file === to || frame.file === clean || frame.file.endsWith(`/${clean}`)) {
-          return fid;
-        }
+  const allFramesByIdRef = useRef<Map<string, CanvasFrame>>(new Map());
+
+  const resolveNavigationTargetFrameId = useCallback((to: string): string | null => {
+    const framesMap = allFramesByIdRef.current;
+    if (framesMap.has(to)) return to;
+    const clean = to.replace(/^\/+/, "");
+    if (framesMap.has(clean)) return clean;
+    for (const [fid, frame] of framesMap.entries()) {
+      if (frame.file === to || frame.file === clean || frame.file.endsWith(`/${clean}`)) {
+        return fid;
       }
-      for (const [fid, frame] of Object.entries(canvasDoc.frames)) {
-        if (frame.page === clean) return fid;
-      }
-      return null;
-    },
-    [canvasDoc],
-  );
+    }
+    for (const [fid, frame] of framesMap.entries()) {
+      if (frame.page === clean) return fid;
+    }
+    return null;
+  }, []);
 
   const navigatePresent = useCallback(
     (to: string, propsOverride?: Record<string, unknown>, replace = false) => {
@@ -356,93 +413,39 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     [canvasDoc, navigatePresent, presentationFlows, t],
   );
 
-  // Transparently auto-start the in-process preview compiler server when entering a Project/Change canvas
+  // Transparently auto-start the in-process preview compiler server when entering a Workspace canvas
   useEffect(() => {
-    if (!selectedProjectId || activeServer) return;
-    const contextKey = `${selectedProjectId}::${editRefId ?? "main"}`;
+    if (!activeAssetId || activeServer) return;
+    const contextKey = `${workspaceMode}::${activeAssetId}::main`;
     if (autoStartAttemptedRef.current === contextKey) return;
     autoStartAttemptedRef.current = contextKey;
-    void ensureServerRunning(undefined, { silent: true });
-  }, [selectedProjectId, editRefId, activeServer, ensureServerRunning]);
+    if (isDsMode && selectedDsId) {
+      void ensureDesignSystemServerRunning(selectedDsId);
+    } else if (selectedProjectId) {
+      void ensureServerRunning(undefined, { silent: true });
+    }
+  }, [
+    workspaceMode,
+    isDsMode,
+    activeAssetId,
+    selectedDsId,
+    selectedProjectId,
+    activeServer,
+    ensureServerRunning,
+    ensureDesignSystemServerRunning,
+  ]);
 
   const canvasDocRef = useRef(canvasDoc);
   canvasDocRef.current = canvasDoc;
 
-  const clearScheduledReloads = useCallback(() => {
-    for (const timer of reloadTimersRef.current) {
-      window.clearTimeout(timer);
-    }
-    reloadTimersRef.current = [];
-  }, []);
-
-  const reloadFrameIdsStaggered = useCallback(
-    (frameIds: string[]) => {
-      clearScheduledReloads();
-      const targets = frameIds.filter((id) => frameHandlesRef.current.has(id));
-      for (let i = 0; i < targets.length; i += 1) {
-        const frameId = targets[i];
-        if (!frameId) continue;
-        const delayMs = Math.floor(i / 2) * 180;
-        if (delayMs === 0) {
-          frameHandlesRef.current.get(frameId)?.reload();
-        } else {
-          const timer = window.setTimeout(() => {
-            frameHandlesRef.current.get(frameId)?.reload();
-          }, delayMs);
-          reloadTimersRef.current.push(timer);
-        }
-      }
-      presentFrameRef.current?.reload();
-    },
-    [clearScheduledReloads],
-  );
-
-  // Single host-level EventSource shared across all canvas frames to avoid Chromium's 6-connection-per-origin SSE starvation
+  // Single main-process WorkspaceWatcher delta listener (D13/M6 — replaces legacy SSE + staggered timers)
   useEffect(() => {
-    const serverUrl = activeServer?.url;
-    if (!serverUrl || typeof EventSource === "undefined") return;
+    if (!activeAssetId || typeof window.murasaki.workspace?.onDelta !== "function") return;
+    const expectedKind = isDsMode ? "design-system" : "project";
+    return window.murasaki.workspace.onDelta((ev) => {
+      if (ev.assetKind !== expectedKind || ev.assetId !== activeAssetId) return;
 
-    const es = new EventSource(`${serverUrl}/__murasaki/events`);
-    const onChange = (ev: MessageEvent) => {
-      let files: string[] = [];
-      try {
-        const parsed = JSON.parse(String(ev.data || "{}")) as { files?: unknown };
-        if (Array.isArray(parsed.files)) {
-          files = parsed.files.filter((f): f is string => typeof f === "string");
-        }
-      } catch {
-        files = [];
-      }
-
-      const hasCanvasMetadataChange = files.some(
-        (f) =>
-          f === "murasaki.canvas.json" ||
-          f === "murasaki.flows.json" ||
-          f.endsWith("/murasaki.canvas.json") ||
-          f.endsWith("/murasaki.flows.json"),
-      );
-      if (hasCanvasMetadataChange) {
-        if (canvasReloadTimerRef.current !== null) {
-          window.clearTimeout(canvasReloadTimerRef.current);
-        }
-        canvasReloadTimerRef.current = window.setTimeout(() => {
-          canvasReloadTimerRef.current = null;
-          void loadCanvas();
-        }, 150);
-      }
-
-      const codeOrStyleFiles = files.filter(
-        (f) =>
-          f !== "murasaki.canvas.json" &&
-          f !== "murasaki.flows.json" &&
-          !f.endsWith("/murasaki.canvas.json") &&
-          !f.endsWith("/murasaki.flows.json"),
-      );
-      if (files.length > 0 && codeOrStyleFiles.length === 0) {
-        return;
-      }
-
-      if (codeOrStyleFiles.length > 0 && codeOrStyleFiles.every((f) => f.endsWith(".css"))) {
+      if (ev.bucket === "css") {
         for (const handle of frameHandlesRef.current.values()) {
           handle.reloadCss();
         }
@@ -450,50 +453,256 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
         return;
       }
 
-      const framesMap = canvasDocRef.current?.frames ?? {};
-      const mountedIds = Array.from(frameHandlesRef.current.keys());
-      const allAreKnownFrameEntries =
-        codeOrStyleFiles.length > 0 &&
-        codeOrStyleFiles.every((f) =>
-          Object.values(framesMap).some((fr) => f === fr.file || f.endsWith(`/${fr.file}`)),
-        );
+      if (ev.bucket === "code") {
+        const framesMap = canvasDocRef.current?.frames ?? {};
+        const mountedIds = Array.from(frameHandlesRef.current.keys());
+        const allAreKnownFrameEntries =
+          ev.paths.length > 0 &&
+          ev.paths.every((f) =>
+            Object.values(framesMap).some((fr) => f === fr.file || f.endsWith(`/${fr.file}`)),
+          );
 
-      if (allAreKnownFrameEntries) {
-        const matchingIds = mountedIds.filter((id) => {
-          const fr = framesMap[id];
-          if (!fr) return false;
-          return codeOrStyleFiles.some((f) => f === fr.file || f.endsWith(`/${fr.file}`));
-        });
-        if (matchingIds.length > 0) {
-          reloadFrameIdsStaggered(matchingIds);
-          presentFrameRef.current?.reload();
-          return;
+        if (allAreKnownFrameEntries) {
+          const matchingIds = mountedIds.filter((id) => {
+            const fr = framesMap[id];
+            if (!fr) return false;
+            return ev.paths.some((f) => f === fr.file || f.endsWith(`/${fr.file}`));
+          });
+          if (matchingIds.length > 0) {
+            for (const id of matchingIds) {
+              frameHandlesRef.current.get(id)?.reload();
+            }
+            presentFrameRef.current?.reload();
+            return;
+          }
         }
-      }
 
-      reloadFrameIdsStaggered(mountedIds);
-      presentFrameRef.current?.reload();
+        for (const id of mountedIds) {
+          frameHandlesRef.current.get(id)?.reload();
+        }
+        presentFrameRef.current?.reload();
+      }
+    });
+  }, [isDsMode, activeAssetId]);
+
+  const projectApps = useMemo(
+    () => (isDsMode ? [] : (projectInspection?.manifest.apps ?? [])),
+    [isDsMode, projectInspection],
+  );
+
+  const resolveEffectiveAppId = useCallback(
+    (frame?: CanvasFrame | null): string | undefined => {
+      if (isDsMode || !frame) return undefined;
+      if (frame.appId) return frame.appId;
+      const match = /^apps\/([^/]+)\//.exec(frame.file);
+      if (match?.[1]) return match[1];
+      const page = canvasDoc?.pages.find((p) => p.id === frame.page);
+      if (page?.appId) return page.appId;
+      return projectApps[0]?.id;
+    },
+    [isDsMode, canvasDoc?.pages, projectApps],
+  );
+
+  const resolveAppTargetsForFrame = useCallback(
+    (frame?: CanvasFrame | null) => {
+      const appId = resolveEffectiveAppId(frame);
+      if (!appId) return projectApps[0]?.targets;
+      return projectApps.find((a) => a.id === appId)?.targets ?? projectApps[0]?.targets;
+    },
+    [resolveEffectiveAppId, projectApps],
+  );
+
+  const activeDsSnapshot = isDsMode
+    ? (dsInspection?.snapshot ?? null)
+    : (projectResolvedDs?.snapshot ?? null);
+
+  const resolvedDsComponents = useMemo(() => {
+    if (isDsMode) {
+      return (dsInspection?.snapshot.components ?? []).map((comp) => ({
+        ...comp,
+        sourceId: "local",
+        sourceLabel: "",
+        sourceKind: "local" as const,
+      }));
+    }
+    return projectResolvedDs?.components ?? [];
+  }, [isDsMode, dsInspection, projectResolvedDs]);
+
+  const resolvedDsAssets = useMemo(() => {
+    if (isDsMode) {
+      return (dsInspection?.snapshot.assets ?? []).map((item) => ({
+        ...item,
+        sourceId: "local",
+        sourceLabel: "",
+        sourceKind: "local" as const,
+      }));
+    }
+    return projectResolvedDs?.assets ?? [];
+  }, [isDsMode, dsInspection, projectResolvedDs]);
+
+  const flatDsTokens = useMemo(
+    () => (activeDsSnapshot ? flattenAndResolveTokens(activeDsSnapshot.tokens) : []),
+    [activeDsSnapshot],
+  );
+
+  const { treePages, synthesizedFramesByPage, frameSourceById, frameModeById } = useMemo(() => {
+    const items: CanvasTreePageItem[] = [];
+    const synthFrames = new Map<string, Array<[string, CanvasFrame]>>();
+    const sourceMap = new Map<string, string>();
+    const modeMap = new Map<string, "canvas" | "component">();
+
+    const explicitPages = canvasDoc?.pages ?? [];
+    const frameCountByPage = new Map<string, number>();
+    for (const frame of Object.values(canvasDoc?.frames ?? {})) {
+      frameCountByPage.set(frame.page, (frameCountByPage.get(frame.page) ?? 0) + 1);
+    }
+    for (const p of explicitPages) {
+      items.push({
+        id: p.id,
+        name: p.name,
+        kind: p.kind ?? "page",
+        ...(p.appId ? { appId: p.appId } : {}),
+        frameCount: frameCountByPage.get(p.id) ?? 0,
+      });
+    }
+
+    const existingIds = new Set(items.map((p) => p.id));
+
+    if (activeDsSnapshot) {
+      const langSections: Array<{ section: DsFoundationSection; name: string }> = [
+        { section: "colors", name: "色彩" },
+        { section: "typography", name: "排版与图标" },
+        { section: "spacing", name: "间距与形态" },
+        { section: "motion", name: "动效与交互" },
+      ];
+      for (const { section, name } of langSections) {
+        const pageId = `__ds_lang__:${section}`;
+        if (existingIds.has(pageId)) continue;
+        existingIds.add(pageId);
+        items.push({
+          id: pageId,
+          name,
+          kind: "ds-language",
+        });
+      }
+    }
+
+    const collectionNameById = new Map<string, string>([
+      ["components", "组件"],
+      ["patterns", "页面模式"],
+      ["exemplars", "参考页"],
+      ["motions", "动效"],
+    ]);
+    for (const col of activeDsSnapshot?.collections ?? []) {
+      collectionNameById.set(col.id, col.name);
+    }
+
+    const registerCollectionAsset = (asset: {
+      id: string;
+      collectionId: string;
+      name: string;
+      category?: string;
+      sourceId: string;
+      sourceLabel: string;
+      sourceKind: "local" | "upstream";
+      sourceFile?: string;
+      specimen?: { file: string; export?: string; props?: Record<string, unknown> };
+    }) => {
+      const entryFile = asset.specimen?.file ?? asset.sourceFile;
+      if (!entryFile) return;
+      const pageId = `__ds_col__:${asset.collectionId}:${asset.sourceId}:${asset.id}`;
+      if (existingIds.has(pageId)) return;
+      existingIds.add(pageId);
+      items.push({
+        id: pageId,
+        name: asset.name || asset.id,
+        kind: "ds-collection",
+        collectionId: asset.collectionId,
+        collectionName: collectionNameById.get(asset.collectionId) ?? asset.collectionId,
+        subtitle: asset.category,
+        sourceLabel: !isDsMode ? asset.sourceLabel : undefined,
+      });
+      const dims =
+        asset.collectionId === "exemplars"
+          ? { w: 1280, h: 820 }
+          : asset.collectionId === "motions"
+            ? { w: 960, h: 640 }
+            : { w: 1120, h: 760 };
+      const mode: "canvas" | "component" =
+        asset.collectionId === "exemplars" ? "canvas" : "component";
+      const frameId = `__ds_frame__:${pageId}`;
+      const frame: CanvasFrame = {
+        title: asset.name || asset.id,
+        page: pageId,
+        file: entryFile,
+        ...(asset.specimen?.export ? { export: asset.specimen.export } : {}),
+        ...(asset.specimen?.props ? { props: asset.specimen.props } : {}),
+        x: 0,
+        y: 0,
+        w: dims.w,
+        h: dims.h,
+      };
+      synthFrames.set(pageId, [[frameId, frame]]);
+      modeMap.set(frameId, mode);
+      if (!isDsMode) {
+        sourceMap.set(frameId, asset.sourceId);
+      }
     };
 
-    es.addEventListener("change", onChange);
-    return () => {
-      es.removeEventListener("change", onChange);
-      es.close();
-      clearScheduledReloads();
-      if (canvasReloadTimerRef.current !== null) {
-        window.clearTimeout(canvasReloadTimerRef.current);
-        canvasReloadTimerRef.current = null;
-      }
-    };
-  }, [activeServer?.url, loadCanvas, reloadFrameIdsStaggered, clearScheduledReloads]);
+    for (const asset of resolvedDsAssets) {
+      registerCollectionAsset(asset);
+    }
 
-  const currentPageId = activeCanvasPageId ?? canvasDoc?.pages[0]?.id ?? null;
-  const currentPage = canvasDoc?.pages.find((p) => p.id === currentPageId) ?? canvasDoc?.pages[0];
+    return {
+      treePages: items,
+      synthesizedFramesByPage: synthFrames,
+      frameSourceById: sourceMap,
+      frameModeById: modeMap,
+    };
+  }, [canvasDoc, activeDsSnapshot, resolvedDsAssets, isDsMode]);
+
+  const allFramesById = useMemo(() => {
+    const map = new Map<string, CanvasFrame>();
+    for (const [fid, f] of Object.entries(canvasDoc?.frames ?? {})) {
+      map.set(fid, f);
+    }
+    for (const entries of synthesizedFramesByPage.values()) {
+      for (const [fid, f] of entries) {
+        map.set(fid, f);
+      }
+    }
+    return map;
+  }, [canvasDoc, synthesizedFramesByPage]);
+  allFramesByIdRef.current = allFramesById;
+
+  const currentPageId =
+    activeCanvasPageId && treePages.some((p) => p.id === activeCanvasPageId)
+      ? activeCanvasPageId
+      : (treePages[0]?.id ?? null);
+  const currentPage = treePages.find((p) => p.id === currentPageId) ?? treePages[0] ?? null;
+  const activeDsLangSection: DsFoundationSection | null = currentPageId?.startsWith("__ds_lang__:")
+    ? (currentPageId.slice("__ds_lang__:".length) as DsFoundationSection)
+    : null;
+
+  const handleDsFoundationNavigate = useCallback(
+    (target: DsNavTarget) => {
+      if (target.kind === "foundation") {
+        setActiveCanvasPageId(`__ds_lang__:${target.section}`);
+      } else if (target.kind === "asset") {
+        setActiveCanvasPageId(`__ds_col__:${target.module}:${target.sourceId}:${target.id}`);
+      }
+    },
+    [setActiveCanvasPageId],
+  );
 
   const pageFrames = useMemo(() => {
-    if (!canvasDoc || !currentPageId) return [] as Array<[string, CanvasFrame]>;
-    return Object.entries(canvasDoc.frames).filter(([, f]) => f.page === currentPageId);
-  }, [canvasDoc, currentPageId]);
+    if (!currentPageId) return [] as Array<[string, CanvasFrame]>;
+    const docFrames = canvasDoc
+      ? Object.entries(canvasDoc.frames).filter(([, f]) => f.page === currentPageId)
+      : [];
+    const synth = synthesizedFramesByPage.get(currentPageId) ?? [];
+    return [...docFrames, ...synth];
+  }, [canvasDoc, currentPageId, synthesizedFramesByPage]);
 
   const pageGroups = useMemo(() => {
     if (!canvasDoc || !currentPageId) return [];
@@ -510,10 +719,12 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     return Object.entries(canvasDoc.notes).filter(([, n]) => n.page === currentPageId);
   }, [canvasDoc, currentPageId]);
 
-  const pageBounds = useMemo(
-    () => computePageBounds(pageFrames, pageNotes),
-    [pageFrames, pageNotes],
-  );
+  const pageBounds = useMemo(() => {
+    if (activeDsLangSection && activeDsSnapshot) {
+      return { minX: 0, minY: 0, maxX: 920, maxY: 780 };
+    }
+    return computePageBounds(pageFrames, pageNotes);
+  }, [activeDsLangSection, activeDsSnapshot, pageFrames, pageNotes]);
 
   const {
     viewportRef,
@@ -531,8 +742,8 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     handlers,
   } = usePanZoomCanvas({ handTool: canvasTool === "hand" });
 
-  // Fit canvas cleanly whenever page / project / change ref updates
-  const fitKey = `${selectedProjectId ?? ""}::${editRefId ?? ""}::${currentPageId ?? ""}::${pageFrames.length}`;
+  // Fit canvas cleanly whenever page / workspace / frame count updates
+  const fitKey = `${activeAssetId ?? ""}::${currentPageId ?? ""}::${pageFrames.length}`;
   const lastFittedKeyRef = useRef("");
   useEffect(() => {
     if (!pageBounds || fitKey === lastFittedKeyRef.current) return;
@@ -571,7 +782,6 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     if (
       workspaceMode !== "project" ||
       !selectedProjectId ||
-      activeDraftId ||
       !activeServer?.url ||
       pageFrames.length === 0 ||
       presentTargetId
@@ -588,7 +798,6 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
   }, [
     workspaceMode,
     selectedProjectId,
-    activeDraftId,
     activeServer?.url,
     currentPageId,
     pageFrames.length,
@@ -608,14 +817,16 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
       const lower = ev.key.toLowerCase();
       const code = ev.code;
       if (ev.key === "Escape") {
-        if (presentTargetId) {
+        if (presentDsLangSection) {
+          setPresentDsLangSection(null);
+        } else if (presentTargetId) {
           stopWalkthrough();
           setPresentNav({ entries: [], idx: -1 });
         } else if (inlineDraft) {
           setInlineDraft(null);
           setInlineCommentText("");
         } else if (selectedElements.length > 0) clearSelectedElements();
-        else if (canvasTool !== "hand") setCanvasTool("hand");
+        else if (canvasTool !== "interact") setCanvasTool("interact");
         return;
       }
       if (ev.metaKey || ev.ctrlKey) {
@@ -642,7 +853,9 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
         zoomBy(1.2);
       } else if (code === "Minus" || code === "NumpadSubtract" || ev.key === "-") {
         zoomBy(1 / 1.2);
-      } else if (lower === "h" || lower === "v" || code === "KeyH" || code === "KeyV") {
+      } else if (lower === "v" || code === "KeyV") {
+        setCanvasTool("interact");
+      } else if (lower === "h" || code === "KeyH") {
         setCanvasTool("hand");
       } else if (lower === "i" || code === "KeyI") {
         setCanvasTool("inspect");
@@ -651,6 +864,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
       }
     },
     [
+      presentDsLangSection,
       presentTargetId,
       inlineDraft,
       selectedElements.length,
@@ -681,14 +895,16 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
         return;
       }
       if (e.key === "Escape") {
-        if (presentTargetId) {
+        if (presentDsLangSection) {
+          setPresentDsLangSection(null);
+        } else if (presentTargetId) {
           stopWalkthrough();
           setPresentNav({ entries: [], idx: -1 });
         } else if (inlineDraft) {
           setInlineDraft(null);
           setInlineCommentText("");
         } else if (selectedElements.length > 0) clearSelectedElements();
-        else if (canvasTool !== "hand") setCanvasTool("hand");
+        else if (canvasTool !== "interact") setCanvasTool("interact");
         return;
       }
       const code = e.code;
@@ -722,7 +938,9 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
       } else if (code === "Minus" || code === "NumpadSubtract" || e.key === "-") {
         e.preventDefault();
         zoomBy(1 / 1.2);
-      } else if (lower === "h" || lower === "v" || code === "KeyH" || code === "KeyV") {
+      } else if (lower === "v" || code === "KeyV") {
+        setCanvasTool("interact");
+      } else if (lower === "h" || code === "KeyH") {
         setCanvasTool("hand");
       } else if (lower === "i" || code === "KeyI") {
         setCanvasTool("inspect");
@@ -733,6 +951,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    presentDsLangSection,
     presentTargetId,
     inlineDraft,
     selectedElements.length,
@@ -784,7 +1003,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     const trimmed = commentText.trim();
     if (!trimmed) return;
     const primaryEl = selectedElements[selectedElements.length - 1];
-    const useElementAnchor = commentComposerMode === "element" && Boolean(primaryEl);
+    const useElementAnchor = Boolean(primaryEl);
     const anchor: CommentAnchor =
       useElementAnchor && primaryEl
         ? {
@@ -831,17 +1050,13 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
       label: string,
       cropRect: { x: number; y: number; width: number; height: number },
     ) => {
-      if (
-        !selectedProjectId ||
-        !editRefId ||
-        typeof window.murasaki.canvas.captureCrop !== "function"
-      ) {
+      if (!selectedProjectId || typeof window.murasaki.canvas.captureCrop !== "function") {
         return;
       }
       const captured = await window.murasaki.canvas
         .captureCrop({
           projectId: selectedProjectId,
-          draftId: editRefId,
+          draftId: "main",
           label,
           rect: {
             x: Math.max(0, Math.floor(cropRect.x)),
@@ -865,7 +1080,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
           : prev,
       );
     },
-    [editRefId, selectedProjectId],
+    [selectedProjectId],
   );
 
   const handleFrameCommentElement = useCallback(
@@ -879,15 +1094,11 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
         | { sourceFile?: string; sourceLine?: number; componentName?: string }
         | null
         | undefined;
-      if (
-        selectedProjectId &&
-        editRefId &&
-        typeof window.murasaki.canvas.resolveElement === "function"
-      ) {
+      if (selectedProjectId && typeof window.murasaki.canvas.resolveElement === "function") {
         resolved = await window.murasaki.canvas
           .resolveElement({
             projectId: selectedProjectId,
-            draftId: editRefId,
+            draftId: "main",
             selector: payload.selector,
             componentName: payload.componentName,
             productComponentId: payload.productComponentId,
@@ -932,7 +1143,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
         });
       }
     },
-    [editRefId, attachInlineCaptureCrop, selectedProjectId],
+    [attachInlineCaptureCrop, selectedProjectId],
   );
 
   const handleFrameCommentRegion = useCallback(
@@ -1136,54 +1347,46 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
   };
 
   const openPresentMode = (targetId?: string) => {
+    if (!targetId && activeDsLangSection && activeDsSnapshot) {
+      setPresentNav({ entries: [], idx: -1 });
+      setPresentDsLangSection(activeDsLangSection);
+      setPresentTool("interact");
+      return;
+    }
     const chosen =
       targetId ??
       selectedFrameId ??
       pageFrames[0]?.[0] ??
-      Object.keys(canvasDoc?.frames ?? {})[0] ??
+      Array.from(allFramesById.keys())[0] ??
       null;
     if (!chosen) return;
-    const frame = canvasDoc?.frames[chosen];
-    if (frame && frame.w <= 480) {
-      setPresentPresetId("iphone-16-pro");
-      setPresentCustomW(frame.w || 393);
-      setPresentCustomH(frame.h || 852);
-      setPresentShowFrame(true);
-    } else if (
-      frame &&
-      frame.w > 480 &&
-      frame.h > 0 &&
-      frame.w / frame.h >= 1.65 &&
-      frame.w / frame.h <= 1.9 &&
-      frame.h <= 1080
-    ) {
-      setPresentPresetId("slide-16-9");
-      setPresentCustomW(frame.w);
-      setPresentCustomH(frame.h);
-      setPresentShowFrame(false);
-    } else if (frame && frame.w > 480 && frame.w <= 1080 && frame.h > frame.w) {
-      setPresentPresetId("poster-3-4");
-      setPresentCustomW(frame.w);
-      setPresentCustomH(frame.h);
-      setPresentShowFrame(false);
-    } else {
-      setPresentPresetId("responsive");
-      setPresentCustomW(1440);
-      setPresentCustomH(900);
-      setPresentShowFrame(true);
-    }
-    setPresentRotated(false);
+    const frame = allFramesById.get(chosen);
+    const isDsFrame = isDsMode || Boolean(frame?.page.startsWith("__ds_"));
+    setPresentDsLangSection(null);
+    setPresentTool("interact");
+    const frameTargets = resolveAppTargetsForFrame(frame);
+    const defaultShell: FrameShell = isDsFrame
+      ? "none"
+      : (frame?.shell ??
+        (frame && frame.w <= 260
+          ? "watchos"
+          : frame && frame.w <= 480
+            ? "ios-iphone"
+            : frameTargets?.[0]
+              ? resolveDefaultShellForTarget(frameTargets[0])
+              : "none"));
+    setPresentShellOverride(defaultShell);
     setPresentNav({ entries: [{ frameId: chosen }], idx: 0 });
   };
 
   const orderedPresentFrames = useMemo(() => {
-    if (!canvasDoc || !presentTargetId) return [] as Array<[string, CanvasFrame]>;
-    const currentFrame = canvasDoc.frames[presentTargetId];
+    if (!presentTargetId) return [] as Array<[string, CanvasFrame]>;
+    const currentFrame = allFramesById.get(presentTargetId);
     const targetPage = currentFrame?.page ?? currentPageId;
-    return Object.entries(canvasDoc.frames)
+    return Array.from(allFramesById.entries())
       .filter(([, f]) => !targetPage || f.page === targetPage)
       .sort(([, a], [, b]) => Math.round(a.y / 120) - Math.round(b.y / 120) || a.x - b.x);
-  }, [canvasDoc, presentTargetId, currentPageId]);
+  }, [allFramesById, presentTargetId, currentPageId]);
 
   const currentSlideIndex = useMemo(
     () => orderedPresentFrames.findIndex(([fid]) => fid === presentTargetId),
@@ -1231,17 +1434,92 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     return () => window.removeEventListener("keydown", onPresentSlideKey);
   }, [presentTargetId, stepPresentFrame]);
 
-  const activePreset = useMemo(
-    () => DEVICE_PRESETS.find((p) => p.id === presentPresetId) ?? DEFAULT_DEVICE_PRESET,
-    [presentPresetId],
+  const presentFrame = presentTargetId ? allFramesById.get(presentTargetId) : undefined;
+  const isPresentDsFrame = isDsMode || Boolean(presentFrame?.page.startsWith("__ds_"));
+  const effectivePresentShell: FrameShell = isPresentDsFrame ? "none" : presentShellOverride;
+  const presentFrameTargets = useMemo(
+    () => resolveAppTargetsForFrame(presentFrame),
+    [resolveAppTargetsForFrame, presentFrame],
   );
-  const resolvedPresentW = presentPresetId === "custom" ? presentCustomW : activePreset.width;
-  const resolvedPresentH = presentPresetId === "custom" ? presentCustomH : activePreset.height;
-  const isPresentResponsive = resolvedPresentW === null || resolvedPresentH === null;
+  const compatibleShells = useMemo(
+    () =>
+      isPresentDsFrame
+        ? ["none" as FrameShell]
+        : getCompatibleShellsForFrame(presentFrame, presentFrameTargets),
+    [isPresentDsFrame, presentFrame, presentFrameTargets],
+  );
+  useEffect(() => {
+    if (!compatibleShells.includes(presentShellOverride)) {
+      setPresentShellOverride(compatibleShells[0] ?? "none");
+    }
+  }, [compatibleShells, presentShellOverride]);
+
+  const presentTreePages = useMemo<CanvasTreePageItem[]>(() => {
+    const docFrames = Object.entries(canvasDoc?.frames ?? {});
+    return treePages.map((page) => {
+      if (page.kind && page.kind !== "page") return page;
+      const children = docFrames
+        .filter(([, f]) => f.page === page.id)
+        .sort(([, a], [, b]) => Math.round(a.y / 120) - Math.round(b.y / 120) || a.x - b.x)
+        .map(([fid, f]) => ({ id: fid, name: f.title }));
+      return children.length > 0 ? { ...page, children } : page;
+    });
+  }, [treePages, canvasDoc?.frames]);
+
+  const handleSelectPresentMenuItem = useCallback(
+    (itemId: string) => {
+      if (itemId.startsWith("__ds_lang__:")) {
+        const sec = itemId.slice("__ds_lang__:".length) as DsFoundationSection;
+        setPresentNav({ entries: [], idx: -1 });
+        setPresentDsLangSection(sec);
+        setActiveCanvasPageId(itemId);
+        setPresentTool("interact");
+        return;
+      }
+      const synthEntries = synthesizedFramesByPage.get(itemId);
+      if (synthEntries && synthEntries.length > 0) {
+        const firstFrameId = synthEntries[0]?.[0];
+        if (firstFrameId) {
+          setPresentDsLangSection(null);
+          navigatePresent(firstFrameId, undefined, false);
+        }
+        return;
+      }
+      if (allFramesById.has(itemId)) {
+        setPresentDsLangSection(null);
+        navigatePresent(itemId, undefined, false);
+        return;
+      }
+      const firstOnPage = Object.entries(canvasDoc?.frames ?? {}).find(
+        ([, f]) => f.page === itemId,
+      )?.[0];
+      if (firstOnPage) {
+        setPresentDsLangSection(null);
+        navigatePresent(firstOnPage, undefined, false);
+      }
+    },
+    [
+      synthesizedFramesByPage,
+      allFramesById,
+      canvasDoc?.frames,
+      navigatePresent,
+      setActiveCanvasPageId,
+    ],
+  );
+
+  const presentActiveTreeId = presentDsLangSection
+    ? `__ds_lang__:${presentDsLangSection}`
+    : presentFrame?.page.startsWith("__ds_")
+      ? presentFrame.page
+      : presentTargetId;
 
   const closePresentMode = () => {
     stopWalkthrough();
     setPresentNav({ entries: [], idx: -1 });
+    setPresentDsLangSection(null);
+    setPresentTool("interact");
+    setInlineDraft(null);
+    setInlineCommentText("");
   };
 
   const activeComments = comments.filter((c) => c.status !== "closed");
@@ -1317,7 +1595,6 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     setSidebarOpen,
   ]);
 
-  const presentFrame = presentTargetId ? canvasDoc?.frames[presentTargetId] : undefined;
   const presentRenderTarget: RenderTarget | null = presentFrame
     ? {
         file: presentFrame.file,
@@ -1331,10 +1608,126 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
   const canPresentBack = presentNav.idx > 0;
   const canPresentForward = presentNav.idx >= 0 && presentNav.idx < presentNav.entries.length - 1;
   const showGestureShield = isHandActive || gesturing;
-  const isMac =
-    systemInfo?.platform === "darwin" || navigator.platform.toLowerCase().includes("mac");
+  const isPresentIframe = Boolean(presentTargetId && activeServer && presentRenderTarget);
+  const isPresentDsLang = Boolean(presentDsLangSection && activeDsSnapshot);
+  const isPresentOpen = isPresentIframe || isPresentDsLang;
 
-  if (!selectedProjectId) {
+  const rightDrawerNode = rightDrawer ? (
+    <aside
+      data-canvas-chrome
+      data-floating-inspector-panel
+      onPointerDown={(e) => e.stopPropagation()}
+      onWheel={(e) => e.stopPropagation()}
+      className="absolute top-16 right-3 z-50 flex max-h-[calc(100%-5rem)] w-84 flex-col overflow-hidden rounded-2xl border border-border/70 bg-card/96 shadow-xl backdrop-blur-md"
+    >
+      <div className="flex h-11 shrink-0 items-center justify-between border-b border-border/60 px-2.5">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setRightDrawer("comments")}
+            className={cn(
+              "flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs transition-colors",
+              rightDrawer === "comments"
+                ? "bg-accent font-medium text-foreground"
+                : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
+            )}
+          >
+            <span>{t("canvas.commentsPill")}</span>
+            {activeComments.length > 0 && (
+              <span className="font-mono text-[11px] tabular-nums opacity-75">
+                {activeComments.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setRightDrawer("inspect")}
+            className={cn(
+              "flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs transition-colors",
+              rightDrawer === "inspect"
+                ? "bg-accent font-medium text-foreground"
+                : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
+            )}
+          >
+            <span>检查器</span>
+            {selectedElements.length > 0 && (
+              <span className="font-mono text-[11px] tabular-nums opacity-75">
+                {selectedElements.length}
+              </span>
+            )}
+          </button>
+        </div>
+        <button
+          type="button"
+          onClick={() => setRightDrawer(null)}
+          className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          aria-label={t("common.close")}
+        >
+          <XIcon className="size-3.5" />
+        </button>
+      </div>
+
+      {rightDrawer === "inspect" ? (
+        <RightInspectorSidebar embedded onClose={() => setRightDrawer(null)} />
+      ) : (
+        <CanvasCommentsDrawer
+          embedded
+          activeComments={activeComments}
+          closedComments={closedComments}
+          visibleDrawerComments={visibleDrawerComments}
+          showClosedComments={showClosedComments}
+          onToggleShowClosed={() => setShowClosedComments((prev) => !prev)}
+          onClose={() => setRightDrawer(null)}
+          selectedElementsCount={selectedElements.length}
+          commentText={commentText}
+          onCommentTextChange={setCommentText}
+          attachment={attachment}
+          onClearAttachment={() => setAttachment(null)}
+          onFileAttach={handleFileAttach}
+          onSubmitDrawerComment={handleSubmitDrawerComment}
+          checkedCommentIds={checkedCommentIds}
+          activeCommentId={activeCommentId}
+          onToggleCommentChecked={toggleCommentChecked}
+          onSelectComment={setActiveCommentId}
+          onRunEditComment={(prompt) => {
+            void sendAcpPrompt(prompt);
+          }}
+          onToggleCommentStatus={toggleCommentStatus}
+          onDeleteComment={deleteComment}
+          editingCommentId={editingCommentId}
+          editingCommentBody={editingCommentBody}
+          onStartEditComment={(id, body) => {
+            setEditingCommentId(id);
+            setEditingCommentBody(body);
+          }}
+          onEditingCommentBodyChange={setEditingCommentBody}
+          onCancelEditComment={() => setEditingCommentId(null)}
+          onSaveEditComment={async (id, body) => {
+            await editComment(id, body);
+            setEditingCommentId(null);
+          }}
+          replyDraftByCommentId={replyDraftByCommentId}
+          onReplyDraftChange={(id, value) =>
+            setReplyDraftByCommentId((prev) => ({ ...prev, [id]: value }))
+          }
+          onReplySubmit={(id, body) => {
+            setReplyDraftByCommentId((prev) => ({ ...prev, [id]: "" }));
+            void replyComment(id, { body });
+          }}
+          onFocusChat={() => {
+            setSidebarOpen(true);
+            if (checkedCommentIds.length > 0) {
+              void dispatchAgentAction({
+                intent: { type: "review-comments", commentIds: [...checkedCommentIds] },
+              });
+            }
+          }}
+        />
+      )}
+    </aside>
+  ) : null;
+
+  if (!activeAssetId) {
     return (
       <div className="canvas-dot-grid flex h-full flex-1 flex-col items-center justify-center p-8">
         <div className="flex max-w-sm flex-col items-center gap-3 rounded-xl border bg-card p-6 text-center shadow-xs">
@@ -1351,7 +1744,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     );
   }
 
-  if (!canvasDoc) {
+  if ((!isDsMode && !canvasDoc) || (isDsMode && !dsInspection)) {
     return (
       <div className="canvas-dot-grid flex h-full flex-1 flex-col items-center justify-center p-8">
         <div className="flex items-center gap-2 rounded-xl border bg-card px-4 py-2.5 text-xs text-muted-foreground shadow-xs">
@@ -1369,6 +1762,13 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
         ref={viewportRef}
         {...handlers}
         onPointerDown={(e) => {
+          // D18 Portal click-through guard: ignore events originating from outside viewport (e.g. Radix Popover Portal) or within 220ms of menu close
+          if (e.target instanceof Node && !e.currentTarget.contains(e.target)) {
+            return;
+          }
+          if (Date.now() - menuClosedAtRef.current < 220) {
+            return;
+          }
           if (
             canvasTool === "comment" &&
             !isHandActive &&
@@ -1408,46 +1808,28 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
               : "cursor-default",
         )}
       >
-        {/* Top-Left Floating Studio Chrome Pill (Page + 3 Clean Tools + Undo/Redo) */}
+        {/* Top-Left Floating Studio Chrome Pill */}
         <div
           data-canvas-chrome
+          onPointerDown={(e) => e.stopPropagation()}
           className="studio-pill absolute top-3 left-3 z-20 flex h-10 items-center gap-1 rounded-xl px-1.5"
         >
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                className="flex h-7 items-center gap-1.5 rounded-lg px-2 text-[13px] font-medium text-foreground transition-colors hover:bg-accent"
-              >
-                <LayersIcon className="size-3.5 text-muted-foreground" />
-                <span className="max-w-44 truncate">
-                  {currentPage?.name ?? t("canvas.overviewFallback")}
-                </span>
-                <ChevronsUpDownIcon className="size-3 text-muted-foreground" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent
-              align="start"
-              className="w-56"
-              onCloseAutoFocus={(e) => e.preventDefault()}
-            >
-              {(canvasDoc?.pages ?? []).map((page) => (
-                <DropdownMenuItem
-                  key={page.id}
-                  onClick={() => setActiveCanvasPageId(page.id)}
-                  className="justify-between"
-                >
-                  <span className="truncate">{page.name}</span>
-                  {page.id === currentPageId && <CheckIcon className="size-3.5" />}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <CanvasPageTreeMenu
+            pages={treePages}
+            apps={projectApps}
+            currentPageId={currentPageId}
+            onSelectPage={setActiveCanvasPageId}
+            onMenuOpenChange={(open) => {
+              if (!open) menuClosedAtRef.current = Date.now();
+            }}
+            fallbackLabel={t("canvas.overviewFallback")}
+          />
 
           <span className="mx-0.5 h-4 w-px bg-border" />
 
           {(
             [
+              { id: "interact", icon: MousePointer2Icon, label: "交互 (V)" },
               { id: "hand", icon: HandIcon, label: t("canvas.toolHand") },
               { id: "inspect", icon: CrosshairIcon, label: t("canvas.toolInspect") },
               { id: "comment", icon: MessageCirclePlusIcon, label: t("canvas.toolComment") },
@@ -1479,9 +1861,10 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
           })}
         </div>
 
-        {/* Top-Right Floating Zoom, Refresh, Comments & Present Pill */}
+        {/* Top-Right Floating Zoom, Inspect, Comments & Present Pill */}
         <div
           data-canvas-chrome
+          onPointerDown={(e) => e.stopPropagation()}
           className="studio-pill absolute top-3 right-3 z-20 flex h-10 items-center gap-1 rounded-xl px-1.5"
         >
           {/* Zoom Dropdown */}
@@ -1520,6 +1903,29 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
 
           <span className="h-4 w-px bg-border" />
 
+          {/* Collapsible Right Inspector Sidebar Toggle (D11/D12) */}
+          <button
+            type="button"
+            data-inspect-drawer-toggle
+            onClick={() => setRightDrawer(rightDrawer === "inspect" ? null : "inspect")}
+            title="元素检视与 AI 上下文"
+            aria-pressed={rightDrawer === "inspect"}
+            className={cn(
+              "relative flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs transition-colors",
+              rightDrawer === "inspect"
+                ? "bg-accent font-medium text-foreground"
+                : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+            )}
+          >
+            <CrosshairIcon className="size-3.5" />
+            <span>检视</span>
+            {selectedElements.length > 0 && (
+              <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-[#0D99FF] px-1 text-[10px] font-semibold tabular-nums text-white">
+                {selectedElements.length}
+              </span>
+            )}
+          </button>
+
           {/* Focused Comments Drawer Toggle with Active Count Badge */}
           <button
             type="button"
@@ -1548,7 +1954,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
           {/* Figma-style Dedicated Present Button (Interactive Prototype Mode) */}
           <Button
             size="xs"
-            disabled={!activeServer}
+            disabled={!activeServer && !(activeDsLangSection && activeDsSnapshot)}
             onClick={() => openPresentMode()}
             title={t("canvas.presentTooltip")}
             className="h-7 gap-1 rounded-lg px-2.5"
@@ -1674,6 +2080,66 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
             </svg>
           )}
 
+          {/* Live Canvas Design Language Boards — unified frame chrome (D17) */}
+          {activeDsLangSection && activeDsSnapshot && (
+            <div
+              data-canvas-frame={`__ds_lang__:${activeDsLangSection}`}
+              data-ds-language-board={activeDsLangSection}
+              className="relative w-[920px]"
+              onPointerDown={(e) => {
+                if (!isHandActive) e.stopPropagation();
+              }}
+            >
+              <div
+                data-frame-interactive
+                className="absolute right-0 -top-11 left-0 flex h-9 items-center justify-between gap-2"
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span className="truncate text-[16px] font-medium text-foreground">
+                    {currentPage?.name ?? "设计语言"}
+                  </span>
+                  <span className="truncate font-mono text-[13px] text-muted-foreground/75">
+                    tokens.json
+                  </span>
+                </div>
+                <div
+                  className="pointer-events-auto flex shrink-0 items-center gap-1"
+                  style={
+                    view.k < 0.75
+                      ? {
+                          transform: `scale(${Math.min(2.2, 1 / Math.max(view.k, 0.35))})`,
+                          transformOrigin: "right center",
+                        }
+                      : undefined
+                  }
+                  onPointerDown={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    onClick={() => openPresentMode()}
+                    title={t("canvas.openPresentTooltip")}
+                    className="flex size-6 cursor-pointer items-center justify-center rounded-md border bg-card text-muted-foreground transition-colors hover:text-foreground"
+                  >
+                    <Maximize2Icon className="size-3" />
+                  </button>
+                </div>
+              </div>
+              <div className="rounded-2xl border border-border/70 bg-card px-12 py-10 shadow-sm">
+                <DsFoundationPages
+                  section={activeDsLangSection}
+                  snapshot={activeDsSnapshot}
+                  flatTokens={flatDsTokens}
+                  tokenSources={projectResolvedDs?.tokenSources ?? {}}
+                  showSourceBadges={!isDsMode}
+                  components={resolvedDsComponents}
+                  hideNavigation
+                  onNavigate={handleDsFoundationNavigate}
+                  onOpenExport={() => undefined}
+                />
+              </div>
+            </div>
+          )}
+
           {/* Live Preview Frames (Unified SandboxRenderer: UI = f(props), isolated per frame) */}
           {pageFrames.map(([frameId, frame]) => {
             const rect = effectiveFrameRect(frameId, frame);
@@ -1687,10 +2153,27 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
             const frameSelectedSelectors = selectedElements
               .filter((el) => el.frameId === frameId)
               .map((el) => el.selector);
+            const hasExpandedComment = Object.values(expandedCommentById).includes(frameId);
+            const isFrameFrozen =
+              ((canvasTool === "inspect" || canvasTool === "comment") &&
+                hoveredFrameId === frameId) ||
+              frameSelectedSelectors.length > 0 ||
+              inlineDraft?.frameId === frameId ||
+              hasExpandedComment;
+            const frameCommentAnchors = activeComments
+              .filter(
+                (c): c is typeof c & { anchor: Extract<CommentAnchor, { kind: "element" }> } =>
+                  c.anchor.kind === "element" &&
+                  Boolean(c.anchor.selector) &&
+                  (c.anchor.frameId === frameId || !c.anchor.frameId),
+              )
+              .map((c) => ({ id: c.id, selector: c.anchor.selector }));
+            const liveRectsForFrame = commentAnchorRectsByFrame[frameId] ?? {};
 
             return (
-              <div
+              <section
                 key={frameId}
+                aria-label={frame.title}
                 data-canvas-frame={frameId}
                 className="absolute"
                 style={{
@@ -1698,8 +2181,9 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                   top: rect.y,
                   width: rect.w,
                   height: rect.h,
-                  contain: "layout style",
                 }}
+                onMouseEnter={() => setHoveredFrameId(frameId)}
+                onMouseLeave={() => setHoveredFrameId((prev) => (prev === frameId ? null : prev))}
                 onPointerDown={() => {
                   if (!isHandActive) setSelectedFrameId(frameId);
                 }}
@@ -1790,199 +2274,112 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                         <Maximize2Icon className="size-3" />
                       </button>
                     )}
-                    {activeServer && (
-                      <button
-                        type="button"
-                        onClick={() => frameHandlesRef.current.get(frameId)?.reload()}
-                        title={t("canvas.reloadFrameTooltip")}
-                        className="flex size-6 cursor-pointer items-center justify-center rounded-md border bg-card text-muted-foreground transition-colors hover:text-foreground"
-                      >
-                        <RefreshCwIcon className="size-3" />
-                      </button>
-                    )}
                   </div>
                 </div>
 
-                {/* Frame Surface */}
+                {/* Frame Surface (M4: wraps in DeviceViewportFrame when frame.shell is declared) */}
                 <div
                   className={cn(
-                    "relative h-full w-full overflow-hidden rounded-[6px] bg-card shadow-sm transition-shadow",
+                    "relative h-full w-full transition-shadow",
+                    frame.shell && frame.shell !== "none"
+                      ? "rounded-[12px]"
+                      : "overflow-hidden rounded-[6px] bg-card shadow-sm",
                     isChosenOption
                       ? "ring-[3px] ring-[#c65d3b] shadow-lg"
                       : frameSelectedSelectors.length > 0
                         ? "ring-2 ring-selection/60 shadow-md"
                         : isSelected
                           ? "ring-1 ring-foreground/25 shadow-md"
-                          : "ring-1 ring-border",
+                          : frame.shell && frame.shell !== "none"
+                            ? ""
+                            : "ring-1 ring-border",
                   )}
                 >
                   {activeServer && visible ? (
                     <>
-                      <SandboxRenderer
-                        ref={(handle) => {
-                          if (handle) frameHandlesRef.current.set(frameId, handle);
-                          else frameHandlesRef.current.delete(frameId);
-                        }}
-                        serverUrl={activeServer.url}
-                        target={frame}
-                        mode="canvas"
-                        title={frame.title}
-                        selectionMode={canvasTool === "inspect"}
-                        interactionMode={
-                          canvasTool === "inspect"
-                            ? "inspect"
-                            : canvasTool === "comment"
-                              ? "comment"
-                              : "off"
+                      {(() => {
+                        const sandboxNode = (
+                          <SandboxRenderer
+                            ref={(handle) => {
+                              if (handle) frameHandlesRef.current.set(frameId, handle);
+                              else frameHandlesRef.current.delete(frameId);
+                            }}
+                            serverUrl={activeServer.url}
+                            target={frame}
+                            source={frameSourceById.get(frameId)}
+                            appId={resolveEffectiveAppId(frame)}
+                            mode={frameModeById.get(frameId) ?? "canvas"}
+                            title={frame.title}
+                            selectionMode={canvasTool === "inspect"}
+                            interactionMode={
+                              canvasTool === "inspect"
+                                ? "inspect"
+                                : canvasTool === "comment"
+                                  ? "comment"
+                                  : "off"
+                            }
+                            selectedSelectors={frameSelectedSelectors}
+                            commentSelectedSelector={
+                              inlineDraft?.frameId === frameId &&
+                              inlineDraft.anchor.kind === "element"
+                                ? inlineDraft.anchor.selector
+                                : null
+                            }
+                            frozen={isFrameFrozen}
+                            commentAnchors={frameCommentAnchors}
+                            interactive={!showGestureShield}
+                            className="h-full w-full border-0 bg-white"
+                            onSelectElement={(payload) => {
+                              if (canvasTool !== "inspect") return;
+                              setSelectedFrameId(frameId);
+                              setRightDrawer("inspect");
+                              void resolveSelectedElement({ ...payload, frameId });
+                            }}
+                            onCommentElement={(payload) => {
+                              if (canvasTool !== "comment") return;
+                              setSelectedFrameId(frameId);
+                              void handleFrameCommentElement(frameId, rect, payload);
+                            }}
+                            onCommentRegion={(payload) => {
+                              if (canvasTool !== "comment") return;
+                              setSelectedFrameId(frameId);
+                              void handleFrameCommentRegion(frameId, rect, payload);
+                            }}
+                            onCommentAnchorRects={(rects) => {
+                              setCommentAnchorRectsByFrame((prev) => ({
+                                ...prev,
+                                [frameId]: rects,
+                              }));
+                            }}
+                            onNavigateIntent={handleCanvasNavigateIntent}
+                            onRequestAgentFix={handleRequestAgentFix}
+                            onHostKey={handleHostKey}
+                            onHostWheel={handleForwardedWheel}
+                          />
+                        );
+                        if (frame.shell && frame.shell !== "none") {
+                          const isMobileShell =
+                            frame.shell === "ios-iphone" ||
+                            frame.shell === "ipados" ||
+                            frame.shell === "android" ||
+                            frame.shell === "harmony" ||
+                            frame.shell === "watchos";
+                          return (
+                            <DeviceViewportFrame
+                              preset={DEFAULT_DEVICE_PRESET}
+                              shellOverride={frame.shell}
+                              width={isMobileShell ? rect.w : null}
+                              height={isMobileShell ? rect.h : null}
+                              rotated={false}
+                              showFrame
+                              urlLabel={frame.title}
+                            >
+                              {sandboxNode}
+                            </DeviceViewportFrame>
+                          );
                         }
-                        selectedSelectors={frameSelectedSelectors}
-                        commentSelectedSelector={
-                          inlineDraft?.frameId === frameId && inlineDraft.anchor.kind === "element"
-                            ? inlineDraft.anchor.selector
-                            : null
-                        }
-                        interactive={!showGestureShield}
-                        className="h-full w-full border-0 bg-white"
-                        onSelectElement={(payload) => {
-                          if (canvasTool !== "inspect") return;
-                          setSelectedFrameId(frameId);
-                          void resolveSelectedElement({ ...payload, frameId });
-                        }}
-                        onCommentElement={(payload) => {
-                          if (canvasTool !== "comment") return;
-                          setSelectedFrameId(frameId);
-                          void handleFrameCommentElement(frameId, rect, payload);
-                        }}
-                        onCommentRegion={(payload) => {
-                          if (canvasTool !== "comment") return;
-                          setSelectedFrameId(frameId);
-                          void handleFrameCommentRegion(frameId, rect, payload);
-                        }}
-                        onNavigateIntent={handleCanvasNavigateIntent}
-                        onRequestAgentFix={handleRequestAgentFix}
-                        onHostKey={handleHostKey}
-                        onHostWheel={handleForwardedWheel}
-                      />
-
-                      {/* Active (non-closed) Canvas Comment Pins & Region Boxes */}
-                      <div className="pointer-events-none absolute inset-0 z-15">
-                        {activeComments.map((c, idx) => {
-                          const pinNum = idx + 1;
-                          const isFocused = activeCommentId === c.id;
-                          if (
-                            c.anchor.kind === "point" &&
-                            "frameId" in c.anchor &&
-                            c.anchor.frameId === frameId
-                          ) {
-                            return (
-                              <button
-                                key={c.id}
-                                type="button"
-                                data-comment-pin={c.id}
-                                onPointerDown={(e) => e.stopPropagation()}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setRightDrawer("comments");
-                                  setActiveCommentId(c.id);
-                                }}
-                                style={{
-                                  left: `${c.anchor.xPercent}%`,
-                                  top: `${c.anchor.yPercent}%`,
-                                  transform: `translate(-50%, -50%) scale(${Math.max(0.8, Math.min(1.6, 1 / Math.max(0.35, view.k)))})`,
-                                }}
-                                className={cn(
-                                  "pointer-events-auto absolute flex size-6 items-center justify-center rounded-full border-2 border-white text-[11px] font-semibold shadow-md transition-transform hover:scale-110",
-                                  commentPinColorClass(c.status),
-                                  isFocused && "ring-2 ring-foreground",
-                                )}
-                              >
-                                {pinNum}
-                              </button>
-                            );
-                          }
-                          if (
-                            c.anchor.kind === "region" &&
-                            "frameId" in c.anchor &&
-                            c.anchor.frameId === frameId
-                          ) {
-                            return (
-                              <div
-                                key={c.id}
-                                data-comment-region={c.id}
-                                style={{
-                                  left: `${c.anchor.xPercent}%`,
-                                  top: `${c.anchor.yPercent}%`,
-                                  width: `${c.anchor.widthPercent}%`,
-                                  height: `${c.anchor.heightPercent}%`,
-                                }}
-                                className={cn(
-                                  "pointer-events-none absolute rounded border-2 border-dashed",
-                                  commentRegionColorClass(c.status),
-                                  isFocused && "ring-2 ring-foreground/60",
-                                )}
-                              >
-                                <button
-                                  type="button"
-                                  data-comment-pin={c.id}
-                                  onPointerDown={(e) => e.stopPropagation()}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setRightDrawer("comments");
-                                    setActiveCommentId(c.id);
-                                  }}
-                                  style={{
-                                    transform: `scale(${Math.max(0.8, Math.min(1.6, 1 / Math.max(0.35, view.k)))})`,
-                                    transformOrigin: "top left",
-                                  }}
-                                  className={cn(
-                                    "pointer-events-auto absolute -top-3 -left-3 flex size-6 items-center justify-center rounded-full border-2 border-white text-[11px] font-semibold shadow-md",
-                                    commentPinColorClass(c.status),
-                                  )}
-                                >
-                                  {pinNum}
-                                </button>
-                              </div>
-                            );
-                          }
-                          if (
-                            c.anchor.kind === "element" &&
-                            c.anchor.bounds &&
-                            (c.anchor.frameId === frameId || !c.anchor.frameId)
-                          ) {
-                            const leftPx = Math.max(
-                              12,
-                              Math.min(rect.w - 16, c.anchor.bounds.x + c.anchor.bounds.width),
-                            );
-                            const topPx = Math.max(12, Math.min(rect.h - 16, c.anchor.bounds.y));
-                            return (
-                              <button
-                                key={c.id}
-                                type="button"
-                                data-comment-pin={c.id}
-                                onPointerDown={(e) => e.stopPropagation()}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setRightDrawer("comments");
-                                  setActiveCommentId(c.id);
-                                }}
-                                style={{
-                                  left: leftPx,
-                                  top: topPx,
-                                  transform: `translate(-50%, -50%) scale(${Math.max(0.8, Math.min(1.6, 1 / Math.max(0.35, view.k)))})`,
-                                }}
-                                className={cn(
-                                  "pointer-events-auto absolute flex size-6 items-center justify-center rounded-full border-2 border-white text-[11px] font-semibold shadow-md",
-                                  commentPinColorClass(c.status),
-                                  isFocused && "ring-2 ring-foreground",
-                                )}
-                              >
-                                {pinNum}
-                              </button>
-                            );
-                          }
-                          return null;
-                        })}
-                      </div>
+                        return sandboxNode;
+                      })()}
 
                       {/* Transparent gesture shield during Space+Drag, Hand tool, or Wheel gestures so iframes never block panning */}
                       {showGestureShield && (
@@ -2010,7 +2407,161 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                     </div>
                   )}
                 </div>
-              </div>
+
+                {/* Active (non-closed) Canvas Comment Pins & Region Boxes (outside overflow-hidden so right-edge docked pins & inline cards never clip — D18) */}
+                {activeServer && visible && (
+                  <div className="pointer-events-none absolute inset-0 z-25 overflow-visible">
+                    {(() => {
+                      let dockIdx = 0;
+                      return activeComments.map((c, idx) => {
+                        const pinNum = idx + 1;
+                        const isFocused = activeCommentId === c.id;
+                        if (
+                          c.anchor.kind === "point" &&
+                          "frameId" in c.anchor &&
+                          c.anchor.frameId === frameId
+                        ) {
+                          const px = (c.anchor.xPercent / 100) * rect.w;
+                          const py = (c.anchor.yPercent / 100) * rect.h;
+                          return (
+                            <CanvasCommentPin
+                              key={c.id}
+                              comment={c}
+                              badgeNumber={pinNum}
+                              x={px}
+                              y={py}
+                              isDocked={false}
+                              isActive={isFocused}
+                              pinScale={Math.max(0.8, Math.min(1.6, 1 / Math.max(0.35, view.k)))}
+                              onSelect={(cid) => {
+                                setActiveCommentId(cid);
+                              }}
+                              onExpandChange={(cid, expanded) =>
+                                handleCommentExpandChange(frameId, cid, expanded)
+                              }
+                              onReply={(cid, body) => {
+                                void replyComment(cid, { body });
+                              }}
+                              onRunEdit={(prompt) => {
+                                setSidebarOpen(true);
+                                void sendAcpPrompt(prompt);
+                              }}
+                              onToggleStatus={toggleCommentStatus}
+                              onDelete={deleteComment}
+                            />
+                          );
+                        }
+                        if (
+                          c.anchor.kind === "region" &&
+                          "frameId" in c.anchor &&
+                          c.anchor.frameId === frameId
+                        ) {
+                          return (
+                            <div
+                              key={c.id}
+                              data-comment-region={c.id}
+                              style={{
+                                left: `${c.anchor.xPercent}%`,
+                                top: `${c.anchor.yPercent}%`,
+                                width: `${c.anchor.widthPercent}%`,
+                                height: `${c.anchor.heightPercent}%`,
+                              }}
+                              className={cn(
+                                "pointer-events-none absolute rounded border-2 border-dashed",
+                                commentRegionColorClass(c.status),
+                                isFocused && "ring-2 ring-foreground/60",
+                              )}
+                            >
+                              <button
+                                type="button"
+                                data-comment-pin={c.id}
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setRightDrawer("comments");
+                                  setActiveCommentId(c.id);
+                                }}
+                                style={{
+                                  transform: `scale(${Math.max(0.8, Math.min(1.6, 1 / Math.max(0.35, view.k)))})`,
+                                  transformOrigin: "top left",
+                                }}
+                                className={cn(
+                                  "pointer-events-auto absolute -top-3 -left-3 flex size-6 items-center justify-center rounded-full border-2 border-white text-[11px] font-semibold shadow-md",
+                                  commentPinColorClass(c.status),
+                                )}
+                              >
+                                {pinNum}
+                              </button>
+                            </div>
+                          );
+                        }
+                        if (
+                          c.anchor.kind === "element" &&
+                          (c.anchor.frameId === frameId || !c.anchor.frameId)
+                        ) {
+                          const live = liveRectsForFrame[c.id];
+                          let pinX: number;
+                          let pinY: number;
+                          let isDocked = false;
+
+                          if (live && (!live.visible || !live.inViewport || !live.rect)) {
+                            isDocked = true;
+                            pinX = rect.w + 18;
+                            pinY = 24 + dockIdx * 34;
+                            dockIdx += 1;
+                          } else if (live?.rect) {
+                            pinX = Math.max(
+                              12,
+                              Math.min(rect.w - 16, live.rect.x + live.rect.width),
+                            );
+                            pinY = Math.max(12, Math.min(rect.h - 16, live.rect.y));
+                          } else if (c.anchor.bounds) {
+                            pinX = Math.max(
+                              12,
+                              Math.min(rect.w - 16, c.anchor.bounds.x + c.anchor.bounds.width),
+                            );
+                            pinY = Math.max(12, Math.min(rect.h - 16, c.anchor.bounds.y));
+                          } else {
+                            isDocked = true;
+                            pinX = rect.w + 18;
+                            pinY = 24 + dockIdx * 34;
+                            dockIdx += 1;
+                          }
+
+                          return (
+                            <CanvasCommentPin
+                              key={c.id}
+                              comment={c}
+                              badgeNumber={pinNum}
+                              x={pinX}
+                              y={pinY}
+                              isDocked={isDocked}
+                              isActive={isFocused}
+                              pinScale={Math.max(0.8, Math.min(1.6, 1 / Math.max(0.35, view.k)))}
+                              onSelect={(cid) => {
+                                setActiveCommentId(cid);
+                              }}
+                              onExpandChange={(cid, expanded) =>
+                                handleCommentExpandChange(frameId, cid, expanded)
+                              }
+                              onReply={(cid, body) => {
+                                void replyComment(cid, { body });
+                              }}
+                              onRunEdit={(prompt) => {
+                                setSidebarOpen(true);
+                                void sendAcpPrompt(prompt);
+                              }}
+                              onToggleStatus={toggleCommentStatus}
+                              onDelete={deleteComment}
+                            />
+                          );
+                        }
+                        return null;
+                      });
+                    })()}
+                  </div>
+                )}
+              </section>
             );
           })}
 
@@ -2200,400 +2751,679 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
           </div>
         )}
 
-        {/* Full-Viewport Present Prototype Mode Overlay (Multi-page @murasaki/runtime Router + History + AI Walkthrough) */}
-        {presentTargetId && activeServer && presentRenderTarget && (
-          <div
+        {/* In-Panel Focused Preview Overlay: keeps outer App topbar & single left AcpSidebar intact */}
+        {isPresentOpen && (
+          <section
             data-canvas-chrome
-            role="dialog"
-            aria-modal="true"
-            aria-label={t("canvas.presentAria")}
-            className="fixed inset-0 z-40 flex flex-col bg-background"
+            aria-label={isPresentDsLang ? "设计语言聚焦预览" : t("canvas.presentAria")}
+            className="absolute inset-0 z-30 flex flex-col bg-background"
           >
+            {/* Top-Left Focused Preview Pill (Unified CanvasPageTreeMenu + Tools + Shell-Only Switcher) */}
             <div
-              className={cn(
-                "app-drag-region flex h-11 shrink-0 items-center justify-between gap-3 border-b bg-card pr-4",
-                isMac ? "pl-[92px]" : "pl-4",
-              )}
+              data-canvas-chrome
+              onPointerDown={(e) => e.stopPropagation()}
+              className="studio-pill absolute top-3 left-3 z-40 flex h-10 items-center gap-1.5 rounded-xl px-2"
             >
-              <div className="app-no-drag flex min-w-0 items-center gap-2 text-xs">
-                <span className="inline-flex items-center gap-1.5 rounded-md bg-live/12 px-2 py-0.5 font-medium text-live">
-                  <span className="size-1.5 rounded-full bg-live" />
-                  {t("canvas.livePrototype")}
-                </span>
-                <div className="flex items-center gap-0.5">
-                  <button
-                    type="button"
-                    disabled={!canPresentBack}
-                    onClick={() => setPresentNav((p) => ({ ...p, idx: Math.max(0, p.idx - 1) }))}
-                    title={t("canvas.presentBack")}
-                    className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
-                  >
-                    <ArrowLeftIcon className="size-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!canPresentForward}
-                    onClick={() =>
-                      setPresentNav((p) => ({
-                        ...p,
-                        idx: Math.min(p.entries.length - 1, p.idx + 1),
-                      }))
-                    }
-                    title={t("canvas.presentForward")}
-                    className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
-                  >
-                    <ArrowRightIcon className="size-3.5" />
-                  </button>
-                </div>
-                <Select
-                  value={presentTargetId}
-                  onValueChange={(fid) => navigatePresent(fid, undefined, false)}
-                >
-                  <SelectTrigger size="sm" className="h-7 w-56 text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      {Object.entries(canvasDoc?.frames ?? {}).map(([fid, f]) => (
-                        <SelectItem key={fid} value={fid}>
-                          {f.title}
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-              </div>
+              <CanvasPageTreeMenu
+                pages={presentTreePages}
+                apps={projectApps}
+                currentPageId={presentActiveTreeId}
+                onSelectPage={handleSelectPresentMenuItem}
+                onMenuOpenChange={(open) => {
+                  if (!open) menuClosedAtRef.current = Date.now();
+                }}
+                fallbackLabel={t("canvas.livePrototype")}
+              />
 
-              <div className="app-no-drag flex items-center gap-1.5 text-xs">
-                <Select
-                  value={presentPresetId}
-                  onValueChange={(nextId) => {
-                    const found = DEVICE_PRESETS.find((p) => p.id === nextId);
-                    setPresentPresetId(nextId);
-                    if (found && found.width !== null && found.height !== null) {
-                      setPresentCustomW(found.width);
-                      setPresentCustomH(found.height);
-                    }
-                    setPresentRotated(false);
-                  }}
-                >
-                  <SelectTrigger size="sm" className="h-7 w-44 text-xs">
-                    {activePreset.category === "mobile" ? (
-                      <SmartphoneIcon className="size-3 text-muted-foreground" />
-                    ) : activePreset.category === "tablet" ? (
-                      <TabletIcon className="size-3 text-muted-foreground" />
-                    ) : activePreset.category === "presentation" ? (
-                      <PresentationIcon className="size-3 text-muted-foreground" />
-                    ) : (
-                      <MonitorIcon className="size-3 text-muted-foreground" />
-                    )}
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      {DEVICE_PRESETS.map((preset) => (
-                        <SelectItem key={preset.id} value={preset.id}>
-                          {t(preset.labelKey)}
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
+              {isPresentIframe && presentTargetId && (
+                <>
+                  <span className="h-4 w-px bg-border" />
 
-                {resolvedPresentW !== null && resolvedPresentH !== null && (
-                  <div className="flex items-center gap-1 rounded-md border bg-background px-1.5 py-0.5 font-mono text-[11px]">
-                    <Input
-                      type="number"
-                      min={240}
-                      max={2560}
-                      value={presentRotated ? resolvedPresentH : resolvedPresentW}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        if (!Number.isFinite(val) || val < 200) return;
-                        setPresentPresetId("custom");
-                        if (presentRotated) setPresentCustomH(val);
-                        else setPresentCustomW(val);
-                      }}
-                      aria-label={t("canvas.viewportWidthAria")}
-                      className="h-5 w-12 border-0 bg-transparent px-0.5 text-center font-mono text-[11px] shadow-none focus-visible:ring-0"
-                    />
-                    <span className="text-muted-foreground">×</span>
-                    <Input
-                      type="number"
-                      min={320}
-                      max={2560}
-                      value={presentRotated ? resolvedPresentW : resolvedPresentH}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        if (!Number.isFinite(val) || val < 200) return;
-                        setPresentPresetId("custom");
-                        if (presentRotated) setPresentCustomW(val);
-                        else setPresentCustomH(val);
-                      }}
-                      aria-label={t("canvas.viewportHeightAria")}
-                      className="h-5 w-12 border-0 bg-transparent px-0.5 text-center font-mono text-[11px] shadow-none focus-visible:ring-0"
-                    />
-                  </div>
-                )}
-
-                {activePreset.rotatable && (
-                  <button
-                    type="button"
-                    onClick={() => setPresentRotated((r) => !r)}
-                    title={t("canvas.rotateViewport")}
-                    aria-label={t("canvas.rotateViewport")}
-                    className={cn(
-                      "flex size-7 items-center justify-center rounded-md border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
-                      presentRotated && "bg-accent text-foreground",
-                    )}
-                  >
-                    <RotateCwIcon className="size-3.5" />
-                  </button>
-                )}
-
-                {activePreset.shell !== "none" && (
-                  <button
-                    type="button"
-                    onClick={() => setPresentShowFrame((s) => !s)}
-                    title={t("canvas.toggleDeviceFrame")}
-                    aria-label={t("canvas.toggleDeviceFrame")}
-                    aria-pressed={presentShowFrame}
-                    className={cn(
-                      "inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs transition-colors hover:bg-accent hover:text-foreground",
-                      presentShowFrame
-                        ? "bg-accent font-medium text-foreground"
-                        : "text-muted-foreground",
-                    )}
-                  >
-                    <FrameIcon className="size-3.5" />
-                    <span className="hidden xl:inline">{t("canvas.deviceFrame")}</span>
-                  </button>
-                )}
-              </div>
-
-              <div className="app-no-drag flex shrink-0 items-center gap-1.5">
-                {presentationFlows.length > 0 &&
-                  (activeFlowId ? (
-                    <Button size="xs" variant="destructive" onClick={stopWalkthrough}>
-                      <SquareIcon data-icon="inline-start" /> {t("canvas.stopWalkthrough")}
-                    </Button>
-                  ) : presentationFlows.length === 1 ? (
-                    <Button
-                      size="xs"
-                      onClick={() => {
-                        const first = presentationFlows[0];
-                        if (first) void runWalkthrough(first.id);
-                      }}
+                  <div className="flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      disabled={!canPresentBack}
+                      onClick={() => setPresentNav((p) => ({ ...p, idx: Math.max(0, p.idx - 1) }))}
+                      title={t("canvas.presentBack")}
+                      className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
                     >
-                      <PlayIcon data-icon="inline-start" /> {t("canvas.playWalkthrough")}
-                    </Button>
-                  ) : (
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button size="xs">
-                          <PlayIcon data-icon="inline-start" /> {t("canvas.walkthroughs")}
-                          <ChevronDownIcon className="size-3" />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" className="w-60">
-                        {presentationFlows.map((flow) => (
-                          <DropdownMenuItem
-                            key={flow.id}
-                            onClick={() => void runWalkthrough(flow.id)}
-                          >
-                            <PlayIcon className="size-3.5" />
-                            <span className="truncate">{flow.title}</span>
-                          </DropdownMenuItem>
-                        ))}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  ))}
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => {
-                    stopWalkthrough();
-                    presentFrameRef.current?.reload();
-                  }}
-                  title={t("canvas.reloadPrototypeTooltip")}
-                >
-                  <RefreshCwIcon data-icon="inline-start" /> {t("canvas.reload")}
-                </Button>
-                <Button size="xs" variant="outline" onClick={closePresentMode}>
-                  <Minimize2Icon data-icon="inline-start" /> {t("canvas.exitPresent")}
-                </Button>
-              </div>
+                      <ArrowLeftIcon className="size-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canPresentForward}
+                      onClick={() =>
+                        setPresentNav((p) => ({
+                          ...p,
+                          idx: Math.min(p.entries.length - 1, p.idx + 1),
+                        }))
+                      }
+                      title={t("canvas.presentForward")}
+                      className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+                    >
+                      <ArrowRightIcon className="size-3.5" />
+                    </button>
+                  </div>
+
+                  <span className="h-4 w-px bg-border" />
+
+                  <div className="flex items-center gap-0.5">
+                    {(
+                      [
+                        { id: "interact", icon: MousePointer2Icon, label: "交互 (V)" },
+                        { id: "inspect", icon: CrosshairIcon, label: t("canvas.toolInspect") },
+                        {
+                          id: "comment",
+                          icon: MessageCirclePlusIcon,
+                          label: t("canvas.toolComment"),
+                        },
+                      ] as const
+                    ).map((tool) => {
+                      const Icon = tool.icon;
+                      const active = presentTool === tool.id;
+                      return (
+                        <button
+                          key={tool.id}
+                          type="button"
+                          data-present-tool={tool.id}
+                          title={tool.label}
+                          aria-label={tool.label}
+                          aria-pressed={active}
+                          onClick={() => setPresentTool(tool.id)}
+                          className={cn(
+                            "flex size-7 items-center justify-center rounded-md transition-colors",
+                            active
+                              ? "bg-accent text-foreground"
+                              : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+                          )}
+                        >
+                          <Icon className="size-3.5" />
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {!isPresentDsFrame && compatibleShells.length > 1 && (
+                    <>
+                      <span className="h-4 w-px bg-border" />
+                      <Select
+                        value={effectivePresentShell}
+                        onValueChange={(nextShell) =>
+                          setPresentShellOverride(nextShell as FrameShell)
+                        }
+                      >
+                        <SelectTrigger
+                          size="sm"
+                          className="h-7 w-32 text-xs"
+                          title="窗口外观 / 设备壳"
+                        >
+                          <FrameIcon className="size-3 text-muted-foreground" />
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectGroup>
+                            {compatibleShells.map((shell) => (
+                              <SelectItem key={shell} value={shell}>
+                                {SHELL_LABELS[shell]}
+                              </SelectItem>
+                            ))}
+                          </SelectGroup>
+                        </SelectContent>
+                      </Select>
+                    </>
+                  )}
+                </>
+              )}
+
+              {isPresentDsLang && (
+                <span className="font-mono text-[11px] text-muted-foreground">tokens.json</span>
+              )}
             </div>
 
+            {/* Top-Right Focused Preview Pill */}
             <div
-              className={cn(
-                "canvas-dot-grid relative flex min-h-0 flex-1",
-                isPresentResponsive ? "overflow-hidden p-4" : "overflow-auto p-6",
-              )}
+              data-canvas-chrome
+              onPointerDown={(e) => e.stopPropagation()}
+              className="studio-pill absolute top-3 right-3 z-40 flex h-10 items-center gap-1.5 rounded-xl px-2"
             >
-              <div
+              {isPresentIframe && (
+                <button
+                  type="button"
+                  onClick={() => setRightDrawer(rightDrawer === "inspect" ? null : "inspect")}
+                  title="元素检视与 AI 上下文"
+                  aria-pressed={rightDrawer === "inspect"}
+                  className={cn(
+                    "relative flex h-7 items-center gap-1 rounded-md px-2 text-xs transition-colors",
+                    rightDrawer === "inspect"
+                      ? "bg-accent font-medium text-foreground"
+                      : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+                  )}
+                >
+                  <CrosshairIcon className="size-3.5" />
+                  <span>检视</span>
+                  {selectedElements.length > 0 && (
+                    <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-[#0D99FF] px-1 text-[10px] font-semibold tabular-nums text-white">
+                      {selectedElements.length}
+                    </span>
+                  )}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setRightDrawer(rightDrawer === "comments" ? null : "comments")}
+                title={t("canvas.toggleInspector")}
+                aria-pressed={rightDrawer === "comments"}
                 className={cn(
-                  "flex items-center justify-center",
-                  isPresentResponsive ? "h-full w-full" : "m-auto max-w-full",
+                  "relative flex h-7 items-center gap-1 rounded-md px-2 text-xs transition-colors",
+                  rightDrawer === "comments"
+                    ? "bg-accent font-medium text-foreground"
+                    : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
                 )}
               >
-                <DeviceViewportFrame
-                  preset={activePreset}
-                  width={resolvedPresentW}
-                  height={resolvedPresentH}
-                  rotated={presentRotated}
-                  showFrame={presentShowFrame}
-                  urlLabel={`murasaki.local/${presentTargetId}`}
-                >
-                  <SandboxRenderer
-                    key={`${presentTargetId}::${presentRenderTarget.file}::${presentRenderTarget.export ?? ""}`}
-                    ref={presentFrameRef}
-                    serverUrl={activeServer.url}
-                    target={presentRenderTarget}
-                    mode="present"
-                    title={
-                      presentFrame
-                        ? `${presentFrame.title} (${t("canvas.present")})`
-                        : t("canvas.livePrototype")
-                    }
-                    selectionMode={false}
-                    interactive
-                    onNavigate={({ to, props, replace }) => navigatePresent(to, props, replace)}
-                    onNavigateBack={() =>
-                      setPresentNav((p) => ({ ...p, idx: Math.max(0, p.idx - 1) }))
-                    }
-                    onHostKey={(ev) => {
-                      if (ev.phase !== "down") return;
-                      if (ev.key === "Escape") {
-                        closePresentMode();
-                      } else if (ev.key === "ArrowRight" || ev.key === "PageDown") {
-                        stepPresentFrame(1);
-                      } else if (ev.key === "ArrowLeft" || ev.key === "PageUp") {
-                        stepPresentFrame(-1);
-                      }
+                <MessageSquareIcon className="size-3.5" />
+                <span>{t("canvas.commentsPill")}</span>
+                {activeComments.length > 0 && (
+                  <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold tabular-nums text-primary-foreground">
+                    {activeComments.length}
+                  </span>
+                )}
+              </button>
+
+              {isPresentIframe &&
+                presentationFlows.length > 0 &&
+                (activeFlowId ? (
+                  <Button size="xs" variant="destructive" onClick={stopWalkthrough}>
+                    <SquareIcon data-icon="inline-start" /> {t("canvas.stopWalkthrough")}
+                  </Button>
+                ) : presentationFlows.length === 1 ? (
+                  <Button
+                    size="xs"
+                    onClick={() => {
+                      const first = presentationFlows[0];
+                      if (first) void runWalkthrough(first.id);
                     }}
-                    onRequestAgentFix={handleRequestAgentFix}
-                    className="h-full w-full border-0"
-                  />
-                </DeviceViewportFrame>
-              </div>
+                  >
+                    <PlayIcon data-icon="inline-start" /> {t("canvas.playWalkthrough")}
+                  </Button>
+                ) : (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button size="xs">
+                        <PlayIcon data-icon="inline-start" /> {t("canvas.walkthroughs")}
+                        <ChevronDownIcon className="size-3" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-60">
+                      {presentationFlows.map((flow) => (
+                        <DropdownMenuItem
+                          key={flow.id}
+                          onClick={() => void runWalkthrough(flow.id)}
+                        >
+                          <PlayIcon className="size-3.5" />
+                          <span className="truncate">{flow.title}</span>
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                ))}
 
-              {orderedPresentFrames.length > 1 && !flowStepState && (
-                <div className="pointer-events-auto fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border/70 bg-card/92 px-2 py-1 text-xs shadow-lg backdrop-blur-md">
-                  <button
-                    type="button"
-                    disabled={currentSlideIndex <= 0}
-                    onClick={() => stepPresentFrame(-1)}
-                    title={t("canvas.presentPrevSlide")}
-                    aria-label={t("canvas.presentPrevSlide")}
-                    className="flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
-                  >
-                    <ArrowLeftIcon className="size-3.5" />
-                  </button>
-                  <span className="min-w-[44px] text-center font-mono text-[11px] tabular-nums text-muted-foreground">
-                    {currentSlideIndex + 1} / {orderedPresentFrames.length}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={
-                      currentSlideIndex < 0 || currentSlideIndex >= orderedPresentFrames.length - 1
-                    }
-                    onClick={() => stepPresentFrame(1)}
-                    title={t("canvas.presentNextSlide")}
-                    aria-label={t("canvas.presentNextSlide")}
-                    className="flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
-                  >
-                    <ArrowRightIcon className="size-3.5" />
-                  </button>
-                </div>
-              )}
+              <span className="h-4 w-px bg-border" />
 
-              {flowStepState && (
-                <div className="pointer-events-auto fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-xl bg-dock px-4 py-2.5 text-xs text-dock-foreground shadow-xl">
-                  <span
-                    className={cn(
-                      "size-2 shrink-0 rounded-full",
-                      flowStepState.status === "error"
-                        ? "bg-destructive"
-                        : flowStepState.status === "done"
-                          ? "bg-live"
-                          : "animate-pulse bg-primary",
-                    )}
-                  />
-                  <span className="font-mono tabular-nums text-white/70">
-                    {flowStepState.index}/{flowStepState.total}
-                  </span>
-                  <span className="max-w-md truncate font-medium">
-                    {flowStepState.error
-                      ? `${flowStepState.narrate} — ${flowStepState.error}`
-                      : flowStepState.narrate}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setFlowStepState(null)}
-                    className="rounded p-0.5 text-white/60 hover:bg-white/10 hover:text-white"
-                    aria-label={t("canvas.dismissWalkthrough")}
-                  >
-                    <XIcon className="size-3.5" />
-                  </button>
-                </div>
-              )}
+              <Button size="xs" variant="outline" onClick={closePresentMode}>
+                <Minimize2Icon data-icon="inline-start" /> {t("canvas.exitPresent")}
+              </Button>
             </div>
-          </div>
+
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+              {isPresentDsLang && presentDsLangSection && activeDsSnapshot ? (
+                <div className="canvas-dot-grid min-h-0 flex-1 overflow-y-auto px-8 pt-16 pb-8">
+                  <div className="mx-auto max-w-[960px] rounded-2xl border border-border/70 bg-card px-12 py-10 shadow-sm">
+                    <DsFoundationPages
+                      section={presentDsLangSection}
+                      snapshot={activeDsSnapshot}
+                      flatTokens={flatDsTokens}
+                      tokenSources={projectResolvedDs?.tokenSources ?? {}}
+                      showSourceBadges={!isDsMode}
+                      components={resolvedDsComponents}
+                      hideNavigation
+                      onNavigate={handleDsFoundationNavigate}
+                      onOpenExport={() => undefined}
+                    />
+                  </div>
+                </div>
+              ) : isPresentIframe && presentTargetId && activeServer && presentRenderTarget ? (
+                <div
+                  ref={setPresentStageEl}
+                  className={cn(
+                    "canvas-dot-grid relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-6 pt-16",
+                    orderedPresentFrames.length > 1 ? "pb-16" : "pb-6",
+                  )}
+                >
+                  {(() => {
+                    const presentFrameW = presentFrame?.w ?? 1440;
+                    const presentFrameH = presentFrame?.h ?? 900;
+                    const shellOuter = getShellOuterDimensions(
+                      presentFrameW,
+                      presentFrameH,
+                      effectivePresentShell,
+                    );
+                    const padX = 48;
+                    const padTop = 64;
+                    const padBottom = orderedPresentFrames.length > 1 ? 64 : 24;
+                    const availW = Math.max(160, presentStageSize.width - padX);
+                    const availH = Math.max(160, presentStageSize.height - padTop - padBottom);
+                    const presentScale =
+                      presentStageSize.width > 0 && presentStageSize.height > 0
+                        ? Math.min(availW / shellOuter.width, availH / shellOuter.height)
+                        : 1;
+                    const presentPinScale = Math.max(
+                      0.8,
+                      Math.min(1.6, 1 / Math.max(0.35, presentScale)),
+                    );
+                    const presentRect = { x: 0, y: 0, w: presentFrameW, h: presentFrameH };
+                    const presentSelectedSelectors = selectedElements
+                      .filter((el) => el.frameId === presentTargetId)
+                      .map((el) => el.selector);
+                    const hasExpandedPresentComment =
+                      Object.values(expandedCommentById).includes(presentTargetId);
+                    const isPresentFrozen =
+                      ((presentTool === "inspect" || presentTool === "comment") &&
+                        presentFrameHovered) ||
+                      presentSelectedSelectors.length > 0 ||
+                      inlineDraft?.frameId === presentTargetId ||
+                      hasExpandedPresentComment;
+                    const presentCommentAnchors = activeComments
+                      .filter(
+                        (
+                          c,
+                        ): c is typeof c & {
+                          anchor: Extract<CommentAnchor, { kind: "element" }>;
+                        } =>
+                          c.anchor.kind === "element" &&
+                          Boolean(c.anchor.selector) &&
+                          (c.anchor.frameId === presentTargetId || !c.anchor.frameId),
+                      )
+                      .map((c) => ({ id: c.id, selector: c.anchor.selector }));
+                    const presentLiveRects = commentAnchorRectsByFrame[presentTargetId] ?? {};
+
+                    return (
+                      <div
+                        className="relative shrink-0"
+                        style={{
+                          width: shellOuter.width * presentScale,
+                          height: shellOuter.height * presentScale,
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: shellOuter.width,
+                            height: shellOuter.height,
+                            transform: `scale(${presentScale})`,
+                            transformOrigin: "top left",
+                          }}
+                        >
+                          <DeviceViewportFrame
+                            preset={DEFAULT_DEVICE_PRESET}
+                            shellOverride={effectivePresentShell}
+                            width={presentFrameW}
+                            height={presentFrameH}
+                            rotated={false}
+                            showFrame={effectivePresentShell !== "none"}
+                            urlLabel={presentFrame?.title ?? presentTargetId}
+                          >
+                            <section
+                              aria-label={presentFrame?.title ?? t("canvas.livePrototype")}
+                              className="relative h-full w-full"
+                              onMouseEnter={() => setPresentFrameHovered(true)}
+                              onMouseLeave={() => setPresentFrameHovered(false)}
+                            >
+                              <SandboxRenderer
+                                key={`${presentTargetId}::${presentRenderTarget.file}::${presentRenderTarget.export ?? ""}`}
+                                ref={presentFrameRef}
+                                serverUrl={activeServer.url}
+                                target={presentRenderTarget}
+                                source={frameSourceById.get(presentTargetId)}
+                                appId={resolveEffectiveAppId(presentFrame)}
+                                mode="present"
+                                title={
+                                  presentFrame
+                                    ? `${presentFrame.title} (${t("canvas.present")})`
+                                    : t("canvas.livePrototype")
+                                }
+                                selectionMode={presentTool === "inspect"}
+                                interactionMode={
+                                  presentTool === "inspect"
+                                    ? "inspect"
+                                    : presentTool === "comment"
+                                      ? "comment"
+                                      : "off"
+                                }
+                                selectedSelectors={presentSelectedSelectors}
+                                commentSelectedSelector={
+                                  inlineDraft?.frameId === presentTargetId &&
+                                  inlineDraft.anchor.kind === "element"
+                                    ? inlineDraft.anchor.selector
+                                    : null
+                                }
+                                frozen={isPresentFrozen}
+                                commentAnchors={presentCommentAnchors}
+                                interactive
+                                onSelectElement={(payload) => {
+                                  if (presentTool !== "inspect") return;
+                                  setSelectedFrameId(presentTargetId);
+                                  setRightDrawer("inspect");
+                                  void resolveSelectedElement({
+                                    ...payload,
+                                    frameId: presentTargetId,
+                                  });
+                                }}
+                                onCommentElement={(payload) => {
+                                  if (presentTool !== "comment") return;
+                                  setSelectedFrameId(presentTargetId);
+                                  void handleFrameCommentElement(
+                                    presentTargetId,
+                                    presentRect,
+                                    payload,
+                                  );
+                                }}
+                                onCommentRegion={(payload) => {
+                                  if (presentTool !== "comment") return;
+                                  setSelectedFrameId(presentTargetId);
+                                  void handleFrameCommentRegion(
+                                    presentTargetId,
+                                    presentRect,
+                                    payload,
+                                  );
+                                }}
+                                onCommentAnchorRects={(rects) => {
+                                  setCommentAnchorRectsByFrame((prev) => ({
+                                    ...prev,
+                                    [presentTargetId]: rects,
+                                  }));
+                                }}
+                                onNavigate={({ to, props, replace }) =>
+                                  navigatePresent(to, props, replace)
+                                }
+                                onNavigateBack={() =>
+                                  setPresentNav((p) => ({ ...p, idx: Math.max(0, p.idx - 1) }))
+                                }
+                                onHostKey={(ev) => {
+                                  if (ev.phase !== "down") return;
+                                  const lower = ev.key.toLowerCase();
+                                  if (ev.key === "Escape") {
+                                    if (inlineDraft) {
+                                      setInlineDraft(null);
+                                      setInlineCommentText("");
+                                    } else if (presentTool !== "interact") {
+                                      setPresentTool("interact");
+                                    } else {
+                                      closePresentMode();
+                                    }
+                                  } else if (lower === "v" || ev.code === "KeyV") {
+                                    setPresentTool("interact");
+                                  } else if (lower === "i" || ev.code === "KeyI") {
+                                    setPresentTool("inspect");
+                                  } else if (lower === "c" || ev.code === "KeyC") {
+                                    setPresentTool("comment");
+                                  } else if (ev.key === "ArrowRight" || ev.key === "PageDown") {
+                                    stepPresentFrame(1);
+                                  } else if (ev.key === "ArrowLeft" || ev.key === "PageUp") {
+                                    stepPresentFrame(-1);
+                                  }
+                                }}
+                                onRequestAgentFix={handleRequestAgentFix}
+                                className="h-full w-full border-0"
+                              />
+
+                              {/* Fullscreen Comment Pins & Region Boxes */}
+                              <div className="pointer-events-none absolute inset-0 z-25 overflow-visible">
+                                {(() => {
+                                  let dockIdx = 0;
+                                  return activeComments.map((c, idx) => {
+                                    const pinNum = idx + 1;
+                                    const isFocused = activeCommentId === c.id;
+                                    if (
+                                      c.anchor.kind === "point" &&
+                                      "frameId" in c.anchor &&
+                                      c.anchor.frameId === presentTargetId
+                                    ) {
+                                      const px = (c.anchor.xPercent / 100) * presentFrameW;
+                                      const py = (c.anchor.yPercent / 100) * presentFrameH;
+                                      return (
+                                        <CanvasCommentPin
+                                          key={c.id}
+                                          comment={c}
+                                          badgeNumber={pinNum}
+                                          x={px}
+                                          y={py}
+                                          isDocked={false}
+                                          isActive={isFocused}
+                                          pinScale={presentPinScale}
+                                          onSelect={(cid) => setActiveCommentId(cid)}
+                                          onExpandChange={(cid, expanded) =>
+                                            handleCommentExpandChange(
+                                              presentTargetId,
+                                              cid,
+                                              expanded,
+                                            )
+                                          }
+                                          onReply={(cid, body) => {
+                                            void replyComment(cid, { body });
+                                          }}
+                                          onRunEdit={(prompt) => {
+                                            setSidebarOpen(true);
+                                            void sendAcpPrompt(prompt);
+                                          }}
+                                          onToggleStatus={toggleCommentStatus}
+                                          onDelete={deleteComment}
+                                        />
+                                      );
+                                    }
+                                    if (
+                                      c.anchor.kind === "region" &&
+                                      "frameId" in c.anchor &&
+                                      c.anchor.frameId === presentTargetId
+                                    ) {
+                                      return (
+                                        <div
+                                          key={c.id}
+                                          data-comment-region={c.id}
+                                          style={{
+                                            left: `${c.anchor.xPercent}%`,
+                                            top: `${c.anchor.yPercent}%`,
+                                            width: `${c.anchor.widthPercent}%`,
+                                            height: `${c.anchor.heightPercent}%`,
+                                          }}
+                                          className={cn(
+                                            "pointer-events-none absolute rounded border-2 border-dashed",
+                                            commentRegionColorClass(c.status),
+                                            isFocused && "ring-2 ring-foreground/60",
+                                          )}
+                                        >
+                                          <button
+                                            type="button"
+                                            data-comment-pin={c.id}
+                                            onPointerDown={(e) => e.stopPropagation()}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setRightDrawer("comments");
+                                              setActiveCommentId(c.id);
+                                            }}
+                                            className={cn(
+                                              "pointer-events-auto absolute -top-3 -left-3 flex size-6 items-center justify-center rounded-full border-2 border-white text-[11px] font-semibold shadow-md",
+                                              commentPinColorClass(c.status),
+                                            )}
+                                          >
+                                            {pinNum}
+                                          </button>
+                                        </div>
+                                      );
+                                    }
+                                    if (
+                                      c.anchor.kind === "element" &&
+                                      (c.anchor.frameId === presentTargetId || !c.anchor.frameId)
+                                    ) {
+                                      const live = presentLiveRects[c.id];
+                                      let pinX: number;
+                                      let pinY: number;
+                                      let isDocked = false;
+                                      if (
+                                        live &&
+                                        (!live.visible || !live.inViewport || !live.rect)
+                                      ) {
+                                        isDocked = true;
+                                        pinX = Math.max(24, presentFrameW - 22);
+                                        pinY = 24 + dockIdx * 34;
+                                        dockIdx += 1;
+                                      } else if (live?.rect) {
+                                        pinX = Math.max(
+                                          12,
+                                          Math.min(
+                                            presentFrameW - 16,
+                                            live.rect.x + live.rect.width,
+                                          ),
+                                        );
+                                        pinY = Math.max(
+                                          12,
+                                          Math.min(presentFrameH - 16, live.rect.y),
+                                        );
+                                      } else if (c.anchor.bounds) {
+                                        pinX = Math.max(
+                                          12,
+                                          Math.min(
+                                            presentFrameW - 16,
+                                            c.anchor.bounds.x + c.anchor.bounds.width,
+                                          ),
+                                        );
+                                        pinY = Math.max(
+                                          12,
+                                          Math.min(presentFrameH - 16, c.anchor.bounds.y),
+                                        );
+                                      } else {
+                                        isDocked = true;
+                                        pinX = Math.max(24, presentFrameW - 22);
+                                        pinY = 24 + dockIdx * 34;
+                                        dockIdx += 1;
+                                      }
+                                      return (
+                                        <CanvasCommentPin
+                                          key={c.id}
+                                          comment={c}
+                                          badgeNumber={pinNum}
+                                          x={pinX}
+                                          y={pinY}
+                                          isDocked={isDocked}
+                                          isActive={isFocused}
+                                          pinScale={presentPinScale}
+                                          onSelect={(cid) => setActiveCommentId(cid)}
+                                          onExpandChange={(cid, expanded) =>
+                                            handleCommentExpandChange(
+                                              presentTargetId,
+                                              cid,
+                                              expanded,
+                                            )
+                                          }
+                                          onReply={(cid, body) => {
+                                            void replyComment(cid, { body });
+                                          }}
+                                          onRunEdit={(prompt) => {
+                                            setSidebarOpen(true);
+                                            void sendAcpPrompt(prompt);
+                                          }}
+                                          onToggleStatus={toggleCommentStatus}
+                                          onDelete={deleteComment}
+                                        />
+                                      );
+                                    }
+                                    return null;
+                                  });
+                                })()}
+                              </div>
+
+                              {/* Fullscreen Inline Comment Popover */}
+                              {inlineDraft &&
+                                inlineDraft.frameId === presentTargetId &&
+                                renderInlinePopover(inlineDraft, {
+                                  left: `${Math.min(72, Math.max(4, inlineDraft.leftPercent ?? 40))}%`,
+                                  top: `${Math.min(70, Math.max(8, inlineDraft.topPercent ?? 20))}%`,
+                                })}
+                            </section>
+                          </DeviceViewportFrame>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {orderedPresentFrames.length > 1 && !flowStepState && (
+                    <div className="pointer-events-auto absolute bottom-5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border/70 bg-card/92 px-2 py-1 text-xs shadow-lg backdrop-blur-md">
+                      <button
+                        type="button"
+                        disabled={currentSlideIndex <= 0}
+                        onClick={() => stepPresentFrame(-1)}
+                        title={t("canvas.presentPrevSlide")}
+                        aria-label={t("canvas.presentPrevSlide")}
+                        className="flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+                      >
+                        <ArrowLeftIcon className="size-3.5" />
+                      </button>
+                      <span className="min-w-[44px] text-center font-mono text-[11px] tabular-nums text-muted-foreground">
+                        {currentSlideIndex + 1} / {orderedPresentFrames.length}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={
+                          currentSlideIndex < 0 ||
+                          currentSlideIndex >= orderedPresentFrames.length - 1
+                        }
+                        onClick={() => stepPresentFrame(1)}
+                        title={t("canvas.presentNextSlide")}
+                        aria-label={t("canvas.presentNextSlide")}
+                        className="flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+                      >
+                        <ArrowRightIcon className="size-3.5" />
+                      </button>
+                    </div>
+                  )}
+
+                  {flowStepState && (
+                    <div className="pointer-events-auto absolute bottom-6 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-xl bg-dock px-4 py-2.5 text-xs text-dock-foreground shadow-xl">
+                      <span
+                        className={cn(
+                          "size-2 shrink-0 rounded-full",
+                          flowStepState.status === "error"
+                            ? "bg-destructive"
+                            : flowStepState.status === "done"
+                              ? "bg-live"
+                              : "animate-pulse bg-primary",
+                        )}
+                      />
+                      <span className="font-mono tabular-nums text-white/70">
+                        {flowStepState.index}/{flowStepState.total}
+                      </span>
+                      <span className="max-w-md truncate font-medium">
+                        {flowStepState.error
+                          ? `${flowStepState.narrate} — ${flowStepState.error}`
+                          : flowStepState.narrate}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setFlowStepState(null)}
+                        className="rounded p-0.5 text-white/60 hover:bg-white/10 hover:text-white"
+                        aria-label={t("canvas.dismissWalkthrough")}
+                      >
+                        <XIcon className="size-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : null}
+            </div>
+          </section>
         )}
       </div>
 
-      {/* Right Focused Comments Drawer */}
-      {rightDrawer === "comments" && (
-        <CanvasCommentsDrawer
-          editRefId={editRefId}
-          activeComments={activeComments}
-          closedComments={closedComments}
-          visibleDrawerComments={visibleDrawerComments}
-          showClosedComments={showClosedComments}
-          onToggleShowClosed={() => setShowClosedComments((prev) => !prev)}
-          onClose={() => setRightDrawer(null)}
-          selectedElementsCount={selectedElements.length}
-          commentComposerMode={commentComposerMode}
-          onCommentComposerModeChange={setCommentComposerMode}
-          commentText={commentText}
-          onCommentTextChange={setCommentText}
-          attachment={attachment}
-          onClearAttachment={() => setAttachment(null)}
-          onFileAttach={handleFileAttach}
-          onSubmitDrawerComment={handleSubmitDrawerComment}
-          checkedCommentIds={checkedCommentIds}
-          activeCommentId={activeCommentId}
-          onToggleCommentChecked={toggleCommentChecked}
-          onSelectComment={setActiveCommentId}
-          onRunEditComment={(prompt) => {
-            void sendAcpPrompt(prompt);
-          }}
-          onToggleCommentStatus={toggleCommentStatus}
-          onDeleteComment={deleteComment}
-          editingCommentId={editingCommentId}
-          editingCommentBody={editingCommentBody}
-          onStartEditComment={(id, body) => {
-            setEditingCommentId(id);
-            setEditingCommentBody(body);
-          }}
-          onEditingCommentBodyChange={setEditingCommentBody}
-          onCancelEditComment={() => setEditingCommentId(null)}
-          onSaveEditComment={async (id, body) => {
-            await editComment(id, body);
-            setEditingCommentId(null);
-          }}
-          replyDraftByCommentId={replyDraftByCommentId}
-          onReplyDraftChange={(id, value) =>
-            setReplyDraftByCommentId((prev) => ({ ...prev, [id]: value }))
-          }
-          onReplySubmit={(id, body) => {
-            setReplyDraftByCommentId((prev) => ({ ...prev, [id]: "" }));
-            void replyComment(id, { body });
-          }}
-          onFocusChat={() => setSidebarOpen(true)}
-        />
-      )}
+      {rightDrawerNode}
     </div>
   );
 });

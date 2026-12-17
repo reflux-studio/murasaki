@@ -5,6 +5,11 @@ import { readJsonFile } from "../infra/atomic-file.js";
 import {
   type Ddr,
   DdrIndexSchema,
+  DEFAULT_DESIGN_COLLECTIONS,
+  type DesignAsset,
+  DesignAssetSchema,
+  type DesignCollection,
+  DesignSystemManifestSchema,
   type DesignSystemSnapshot,
   type DtcgTokenGroup,
   type Exemplar,
@@ -21,6 +26,7 @@ import {
   ProductComponentSchema,
 } from "../schemas/design-system.js";
 import {
+  type AppConfig,
   type DesignSystemRef,
   getProjectDesignSystemRefs,
   ProjectManifestSchema,
@@ -36,6 +42,12 @@ export interface DesignSystemSourceMeta {
   componentCount: number;
 }
 
+export interface LocalDesignSystemMeta {
+  id: string;
+  name: string;
+  rootDir: string;
+}
+
 export interface ProvenanceTag {
   sourceId: string;
   sourceLabel: string;
@@ -47,6 +59,7 @@ export interface ResolvedComponentItem extends ProductComponent, ProvenanceTag {
 export interface ResolvedPatternItem extends Pattern, ProvenanceTag {}
 export interface ResolvedExemplarItem extends Exemplar, ProvenanceTag {}
 export interface ResolvedMotionItem extends MotionAsset, ProvenanceTag {}
+export interface ResolvedDesignAssetItem extends DesignAsset, ProvenanceTag {}
 export interface ResolvedDdrItem extends Ddr, ProvenanceTag {}
 
 export interface ResolvedTokenSourceInfo {
@@ -66,6 +79,7 @@ export interface ResolvedWorkspaceDesignSystem {
   workspaceDir: string;
   hasLocalDesignSystem: boolean;
   localRootDir: string | null;
+  localDesignSystems: LocalDesignSystemMeta[];
   upstreams: Array<{
     id: string;
     version: string;
@@ -77,11 +91,13 @@ export interface ResolvedWorkspaceDesignSystem {
   trashedUpstreams: DesignSystemRef[];
   missingUpstreams: DesignSystemRef[];
   sources: DesignSystemSourceMeta[];
+  collections: DesignCollection[];
   snapshot: DesignSystemSnapshot;
   components: ResolvedComponentItem[];
   patterns: ResolvedPatternItem[];
   exemplars: ResolvedExemplarItem[];
   motions: ResolvedMotionItem[];
+  assets: ResolvedDesignAssetItem[];
   ddrs: ResolvedDdrItem[];
   tokenSources: Record<string, ResolvedTokenSourceInfo>;
 }
@@ -98,12 +114,15 @@ const DEFAULT_EMPTY_FOUNDATION: Foundation = {
   },
 };
 
+const BUILTIN_COLLECTION_IDS = new Set(["components", "patterns", "exemplars", "motions"]);
+
 interface PartialLayerData {
   sourceId: string;
   sourceLabel: string;
   sourceKind: "local" | "upstream";
   sourceVersion?: string;
   rootDir: string;
+  collections: DesignCollection[];
   foundation?: Foundation;
   perceptual?: PerceptualPatterns;
   principlesMarkdown?: string;
@@ -112,6 +131,7 @@ interface PartialLayerData {
   patterns: Pattern[];
   exemplars: Exemplar[];
   motions: MotionAsset[];
+  assets: DesignAsset[];
   ddrs: Ddr[];
 }
 
@@ -156,6 +176,68 @@ function deepMergeTokens(
   return result;
 }
 
+async function readDynamicCollectionsFromDir(
+  rootDir: string,
+  declaredCollections: DesignCollection[],
+): Promise<DesignAsset[]> {
+  const results: DesignAsset[] = [];
+  const collectionsRoot = path.join(rootDir, "collections");
+  if (!existsSync(collectionsRoot)) return results;
+
+  const colIds = new Set<string>(declaredCollections.map((c) => c.id));
+  const diskDirs = await readdir(collectionsRoot, { withFileTypes: true }).catch(() => []);
+  for (const entry of diskDirs) {
+    if (entry.isDirectory()) colIds.add(entry.name);
+  }
+
+  for (const colId of Array.from(colIds).sort()) {
+    if (BUILTIN_COLLECTION_IDS.has(colId)) continue;
+    const colDir = path.join(collectionsRoot, colId);
+    if (!existsSync(colDir)) continue;
+    const entries = await readdir(colDir, { withFileTypes: true }).catch(() => []);
+    const jsonFiles = entries
+      .filter((e) => e.isFile() && e.name.endsWith(".json"))
+      .map((e) => e.name)
+      .sort();
+    for (const file of jsonFiles) {
+      const raw = await readJsonFile(path.join(colDir, file)).catch(() => null);
+      if (!raw) continue;
+      if (file === "index.json" && isPlainRecord(raw) && Array.isArray(raw.assets)) {
+        for (const item of raw.assets) {
+          const parsed = DesignAssetSchema.safeParse(
+            isPlainRecord(item) ? { collectionId: colId, ...item } : item,
+          );
+          if (parsed.success) results.push(parsed.data);
+        }
+      } else if (Array.isArray(raw)) {
+        for (const item of raw) {
+          const parsed = DesignAssetSchema.safeParse(
+            isPlainRecord(item) ? { collectionId: colId, ...item } : item,
+          );
+          if (parsed.success) results.push(parsed.data);
+        }
+      } else if (isPlainRecord(raw)) {
+        const parsed = DesignAssetSchema.safeParse({ collectionId: colId, ...raw });
+        if (parsed.success) results.push(parsed.data);
+      }
+    }
+    const subDirs = entries
+      .filter((e) => e.isDirectory() && !e.name.startsWith("."))
+      .map((e) => e.name)
+      .sort();
+    for (const sub of subDirs) {
+      const specPath = path.join(colDir, sub, "spec.json");
+      if (!existsSync(specPath)) continue;
+      const raw = await readJsonFile(specPath).catch(() => null);
+      if (!raw || !isPlainRecord(raw)) continue;
+      const parsed = DesignAssetSchema.safeParse({ id: sub, collectionId: colId, ...raw });
+      if (parsed.success) results.push(parsed.data);
+    }
+  }
+
+  return results;
+}
+
 async function readDesignSystemLayerDir(
   rootDir: string,
   meta: {
@@ -168,6 +250,29 @@ async function readDesignSystemLayerDir(
   if (!existsSync(rootDir)) return null;
 
   let hasAny = false;
+  let resolvedLabel = meta.sourceLabel;
+  let declaredCollections: DesignCollection[] = DEFAULT_DESIGN_COLLECTIONS;
+
+  const manifestPath = path.join(rootDir, "ds.json");
+  if (existsSync(manifestPath)) {
+    const rawManifest = await readJsonFile(manifestPath).catch(() => null);
+    const parsedManifest = DesignSystemManifestSchema.safeParse(rawManifest);
+    if (parsedManifest.success) {
+      resolvedLabel = parsedManifest.data.name || resolvedLabel;
+      if (parsedManifest.data.collections && parsedManifest.data.collections.length > 0) {
+        declaredCollections = parsedManifest.data.collections;
+      }
+      hasAny = true;
+    } else if (
+      isPlainRecord(rawManifest) &&
+      typeof rawManifest.name === "string" &&
+      rawManifest.name.trim()
+    ) {
+      resolvedLabel = rawManifest.name.trim();
+      hasAny = true;
+    }
+  }
+
   let foundation: Foundation | undefined;
   let perceptual: PerceptualPatterns | undefined;
   let principlesMarkdown: string | undefined;
@@ -196,7 +301,9 @@ async function readDesignSystemLayerDir(
     if (principlesMarkdown) hasAny = true;
   }
 
-  const tokensPath = path.join(rootDir, "tokens", "tokens.dtcg.json");
+  const tokensPath = existsSync(path.join(rootDir, "tokens", "tokens.dtcg.json"))
+    ? path.join(rootDir, "tokens", "tokens.dtcg.json")
+    : path.join(rootDir, "tokens.json");
   if (existsSync(tokensPath)) {
     tokens = (await readJsonFile(tokensPath)) as Record<string, unknown>;
     hasAny = true;
@@ -236,16 +343,67 @@ async function readDesignSystemLayerDir(
     hasAny = true;
   }
 
+  const customAssets = await readDynamicCollectionsFromDir(rootDir, declaredCollections);
+  if (customAssets.length > 0) {
+    hasAny = true;
+  }
+
+  const assets: DesignAsset[] = [
+    ...components.map((c) => ({
+      id: c.id,
+      collectionId: "components",
+      name: c.name,
+      category: c.category,
+      description: c.description,
+      specimen: c.specimen,
+      sourceFile: c.sourceFile,
+      usage: c.usage,
+      related: c.related,
+    })),
+    ...patterns.map((p) => ({
+      id: p.id,
+      collectionId: "patterns",
+      name: p.name,
+      category: p.category,
+      description: p.description,
+      specimen: p.specimen,
+      usage: p.usage,
+      related: p.related,
+    })),
+    ...exemplars.map((e) => ({
+      id: e.id,
+      collectionId: "exemplars",
+      name: e.name,
+      category: e.category,
+      description: e.description,
+      specimen: e.specimen,
+      usage: e.usage,
+      related: e.related,
+    })),
+    ...motions.map((m) => ({
+      id: m.id,
+      collectionId: "motions",
+      name: m.name,
+      category: m.category,
+      description: m.description,
+      specimen: m.specimen,
+      usage: m.usage,
+      related: m.related,
+    })),
+    ...customAssets,
+  ];
+
   if (!hasAny && !existsSync(path.join(rootDir, "code", "react"))) {
     return null;
   }
 
   return {
     sourceId: meta.sourceId,
-    sourceLabel: meta.sourceLabel,
+    sourceLabel: resolvedLabel,
     sourceKind: meta.sourceKind,
     ...(meta.sourceVersion !== undefined ? { sourceVersion: meta.sourceVersion } : {}),
     rootDir,
+    collections: declaredCollections,
     foundation,
     perceptual,
     principlesMarkdown,
@@ -254,16 +412,42 @@ async function readDesignSystemLayerDir(
     patterns,
     exemplars,
     motions,
+    assets,
     ddrs,
   };
 }
 
-async function readLocalLayerIfPresent(localRootDir: string): Promise<PartialLayerData | null> {
-  return readDesignSystemLayerDir(localRootDir, {
-    sourceId: "local",
-    sourceLabel: "local",
-    sourceKind: "local",
-  });
+async function readLocalDesignSystemLayers(workspaceDir: string): Promise<{
+  layers: PartialLayerData[];
+  metas: LocalDesignSystemMeta[];
+}> {
+  const localRoot = path.join(workspaceDir, "design-systems");
+  if (!existsSync(localRoot)) {
+    return { layers: [], metas: [] };
+  }
+  const entries = await readdir(localRoot, { withFileTypes: true }).catch(() => []);
+  const dirNames = entries
+    .filter((e) => e.isDirectory() && !e.name.startsWith("."))
+    .map((e) => e.name)
+    .sort();
+
+  const layers: PartialLayerData[] = [];
+  const metas: LocalDesignSystemMeta[] = [];
+
+  for (const dsId of dirNames) {
+    const dir = path.join(localRoot, dsId);
+    const layer = await readDesignSystemLayerDir(dir, {
+      sourceId: dsId,
+      sourceLabel: dsId,
+      sourceKind: "local",
+    });
+    if (layer) {
+      layers.push(layer);
+      metas.push({ id: dsId, name: layer.sourceLabel, rootDir: dir });
+    }
+  }
+
+  return { layers, metas };
 }
 
 async function readUpstreamLayerFromStoreDir(
@@ -272,7 +456,7 @@ async function readUpstreamLayerFromStoreDir(
 ): Promise<PartialLayerData | null> {
   return readDesignSystemLayerDir(storeDir, {
     sourceId: ref.id,
-    sourceLabel: `${ref.id}@${ref.version}`,
+    sourceLabel: ref.id,
     sourceKind: "upstream",
     sourceVersion: ref.version,
   });
@@ -294,24 +478,24 @@ export async function makeTreeWritableRecursive(dir: string): Promise<void> {
 }
 
 export function getProjectLocalDsDir(
-  projectWorkspaceDir: string,
+  projectDsRootDir: string,
   id: string,
   version: string,
 ): string {
-  return path.join(projectWorkspaceDir, "design-systems", `${id}@${version}`);
+  return path.join(projectDsRootDir, `${id}@${version}`);
 }
 
 /**
- * Install an immutable, project-workspace-local copy of a materialized DesignSystem release
- * into `<projectWorkspace>/design-systems/<id>@<version>/` (outside Git working trees).
+ * Install an immutable copy of a materialized DesignSystem release into the workspace runtime DS cache
+ * (`~/.murasaki/runtime/workspace-ds/<workspaceId>/<id>@<version>/`, outside workspace Git working trees).
  */
 export async function installProjectDesignSystemSnapshot(
-  projectWorkspaceDir: string,
+  projectDsRootDir: string,
   storeDir: string,
   id: string,
   version: string,
 ): Promise<string> {
-  const targetDir = getProjectLocalDsDir(projectWorkspaceDir, id, version);
+  const targetDir = getProjectLocalDsDir(projectDsRootDir, id, version);
   const markerPath = path.join(targetDir, ".murasaki-store-ready");
   if (existsSync(markerPath)) {
     return targetDir;
@@ -340,50 +524,39 @@ export async function installProjectDesignSystemSnapshot(
  * Remove all workspace-local snapshots for a given DesignSystem id when unbound.
  */
 export async function removeProjectDesignSystemSnapshots(
-  projectWorkspaceDir: string,
+  projectDsRootDir: string,
   designSystemId: string,
 ): Promise<void> {
-  const dsRoot = path.join(projectWorkspaceDir, "design-systems");
-  if (!existsSync(dsRoot)) return;
-  const entries = await readdir(dsRoot, { withFileTypes: true });
+  if (!existsSync(projectDsRootDir)) return;
+  const entries = await readdir(projectDsRootDir, { withFileTypes: true });
   for (const item of entries) {
     if (item.name.startsWith(`${designSystemId}@`)) {
-      const fullPath = path.join(dsRoot, item.name);
+      const fullPath = path.join(projectDsRootDir, item.name);
       await makeTreeWritableRecursive(fullPath).catch(() => undefined);
       await rm(fullPath, { recursive: true, force: true });
     }
   }
 }
 
-function resolveProjectWorkspaceRootForDir(
+function resolveProjectDsRootForDir(
   workspaceDir: string,
   manifestId: string | null,
   dsService: DesignSystemService,
 ): string {
-  if (manifestId) {
-    const candidate = dsService.homeStore.getProjectWorkspaceDir(manifestId);
-    if (existsSync(candidate)) {
-      return candidate;
-    }
-  }
-  const baseName = path.basename(workspaceDir);
-  if (baseName === "main") {
-    return path.resolve(workspaceDir, "..");
-  }
-  if (path.basename(path.dirname(workspaceDir)) === "drafts") {
-    return path.resolve(workspaceDir, "../..");
-  }
-  return workspaceDir;
+  const id = manifestId ?? path.basename(workspaceDir);
+  return dsService.homeStore.getProjectDesignSystemsDir(id);
 }
 
 /**
- * Resolve the effective, layered DesignSystem for a Project working tree (`main/` or `drafts/<id>/`)
- * by combining:
- * 1. Pinned external DesignSystem releases from `<projectWorkspace>/design-systems/<id>@<version>/`
- * 2. Optional local working-tree `design-system/` layer (highest precedence; can extend or override).
+ * Resolve the effective, layered DesignSystem for a Workspace working tree.
+ * - When `appId` is provided: STRICT explicit binding — only merges DS layers explicitly listed
+ *   in `workspace.json#apps[appId].designSystems[]` (empty array = zero DS applied, no implicit inheritance).
+ * - When `appId` is omitted: merges all project-available external DSes and local `design-systems/<dsId>/`
+ *   layers for workspace-level inspection & asset browsing.
  */
 export async function resolveWorkspaceDesignSystem(options: {
   workspaceDir: string;
+  appId?: string;
   homeDir?: string;
   designSystemService?: DesignSystemService;
 }): Promise<ResolvedWorkspaceDesignSystem> {
@@ -393,28 +566,27 @@ export async function resolveWorkspaceDesignSystem(options: {
 
   let manifestId: string | null = null;
   let refs: DesignSystemRef[] = [];
-  const manifestPath = path.join(workspaceDir, "murasaki.project.json");
+  let apps: AppConfig[] = [];
+  const manifestPath = path.join(workspaceDir, "workspace.json");
   if (existsSync(manifestPath)) {
     try {
       const manifest = ProjectManifestSchema.parse(await readJsonFile(manifestPath));
       manifestId = manifest.id;
       refs = getProjectDesignSystemRefs(manifest);
+      apps = manifest.apps ?? [];
     } catch {
       refs = [];
+      apps = [];
     }
   }
 
-  const layers: PartialLayerData[] = [];
+  const allAvailableLayers: PartialLayerData[] = [];
   const upstreams: ResolvedWorkspaceDesignSystem["upstreams"] = [];
   const detachedUpstreams: DesignSystemRef[] = [];
   const trashedUpstreams: DesignSystemRef[] = [];
   const missingUpstreams: DesignSystemRef[] = [];
 
-  const projectWorkspaceRoot = resolveProjectWorkspaceRootForDir(
-    workspaceDir,
-    manifestId,
-    dsService,
-  );
+  const projectWorkspaceRoot = resolveProjectDsRootForDir(workspaceDir, manifestId, dsService);
 
   for (const ref of refs) {
     try {
@@ -468,16 +640,30 @@ export async function resolveWorkspaceDesignSystem(options: {
         rootDir: resolvedRootDir,
         status,
       });
-      layers.push(layer);
+      allAvailableLayers.push(layer);
     } catch {
       missingUpstreams.push(ref);
     }
   }
 
-  const localRootDir = path.join(workspaceDir, "design-system");
-  const localLayer = await readLocalLayerIfPresent(localRootDir);
-  if (localLayer) {
-    layers.push(localLayer);
+  const { layers: localLayers, metas: localDesignSystems } =
+    await readLocalDesignSystemLayers(workspaceDir);
+  allAvailableLayers.push(...localLayers);
+
+  // Strict explicit binding when appId is specified: zero implicit inheritance.
+  let layers: PartialLayerData[];
+  if (options.appId) {
+    const app = apps.find((a) => a.id === options.appId);
+    const explicitIds = app?.designSystems ?? [];
+    const byId = new Map<string, PartialLayerData>();
+    for (const layer of allAvailableLayers) {
+      byId.set(layer.sourceId, layer);
+    }
+    layers = explicitIds
+      .map((id) => byId.get(id))
+      .filter((layer): layer is PartialLayerData => Boolean(layer));
+  } else {
+    layers = allAvailableLayers;
   }
 
   let mergedFoundation: Foundation = DEFAULT_EMPTY_FOUNDATION;
@@ -487,14 +673,21 @@ export async function resolveWorkspaceDesignSystem(options: {
   const tokenSources: Record<string, ResolvedTokenSourceInfo> = {};
   const tokenFlatValues: Record<string, string> = {};
 
+  const collectionMap = new Map<string, DesignCollection>();
   const components: ResolvedComponentItem[] = [];
   const patterns: ResolvedPatternItem[] = [];
   const exemplars: ResolvedExemplarItem[] = [];
   const motions: ResolvedMotionItem[] = [];
+  const assets: ResolvedDesignAssetItem[] = [];
   const ddrMap = new Map<string, ResolvedDdrItem>();
   const sources: DesignSystemSourceMeta[] = [];
 
   for (const layer of layers) {
+    for (const col of layer.collections) {
+      if (!collectionMap.has(col.id)) {
+        collectionMap.set(col.id, col);
+      }
+    }
     if (layer.foundation) {
       mergedFoundation = layer.foundation;
     }
@@ -528,55 +721,38 @@ export async function resolveWorkspaceDesignSystem(options: {
       }
     }
 
+    const provenance: ProvenanceTag = {
+      sourceId: layer.sourceId,
+      sourceLabel: layer.sourceLabel,
+      sourceKind: layer.sourceKind,
+      sourceVersion: layer.sourceVersion,
+    };
+
     for (const comp of layer.components) {
-      components.push({
-        ...comp,
-        sourceId: layer.sourceId,
-        sourceLabel: layer.sourceLabel,
-        sourceKind: layer.sourceKind,
-        sourceVersion: layer.sourceVersion,
-      });
+      components.push({ ...comp, ...provenance });
     }
-
     for (const pat of layer.patterns) {
-      patterns.push({
-        ...pat,
-        sourceId: layer.sourceId,
-        sourceLabel: layer.sourceLabel,
-        sourceKind: layer.sourceKind,
-        sourceVersion: layer.sourceVersion,
-      });
+      patterns.push({ ...pat, ...provenance });
     }
-
     for (const ex of layer.exemplars) {
-      exemplars.push({
-        ...ex,
-        sourceId: layer.sourceId,
-        sourceLabel: layer.sourceLabel,
-        sourceKind: layer.sourceKind,
-        sourceVersion: layer.sourceVersion,
-      });
+      exemplars.push({ ...ex, ...provenance });
     }
-
     for (const mot of layer.motions) {
-      motions.push({
-        ...mot,
-        sourceId: layer.sourceId,
-        sourceLabel: layer.sourceLabel,
-        sourceKind: layer.sourceKind,
-        sourceVersion: layer.sourceVersion,
-      });
+      motions.push({ ...mot, ...provenance });
+    }
+    for (const asset of layer.assets) {
+      assets.push({ ...asset, ...provenance });
+      if (!collectionMap.has(asset.collectionId)) {
+        collectionMap.set(asset.collectionId, {
+          id: asset.collectionId,
+          name: asset.collectionId,
+        });
+      }
     }
 
     for (const ddr of layer.ddrs) {
       const key = `${layer.sourceId}:${ddr.id}`;
-      ddrMap.set(key, {
-        ...ddr,
-        sourceId: layer.sourceId,
-        sourceLabel: layer.sourceLabel,
-        sourceKind: layer.sourceKind,
-        sourceVersion: layer.sourceVersion,
-      });
+      ddrMap.set(key, { ...ddr, ...provenance });
     }
 
     sources.push({
@@ -589,47 +765,49 @@ export async function resolveWorkspaceDesignSystem(options: {
     });
   }
 
+  const mergedCollections =
+    collectionMap.size > 0
+      ? Array.from(collectionMap.values()).sort(
+          (a, b) => (a.order ?? 999) - (b.order ?? 999) || a.id.localeCompare(b.id),
+        )
+      : DEFAULT_DESIGN_COLLECTIONS;
+
   components.sort((a, b) => {
     const byId = a.id.localeCompare(b.id);
     if (byId !== 0) return byId;
     if (a.sourceKind !== b.sourceKind) return a.sourceKind === "local" ? -1 : 1;
     return a.sourceId.localeCompare(b.sourceId);
   });
-  patterns.sort((a, b) => {
-    const byId = a.id.localeCompare(b.id);
-    if (byId !== 0) return byId;
-    return a.sourceId.localeCompare(b.sourceId);
-  });
-  exemplars.sort((a, b) => {
-    const byId = a.id.localeCompare(b.id);
-    if (byId !== 0) return byId;
-    return a.sourceId.localeCompare(b.sourceId);
-  });
-  motions.sort((a, b) => {
-    const byId = a.id.localeCompare(b.id);
-    if (byId !== 0) return byId;
-    return a.sourceId.localeCompare(b.sourceId);
-  });
-  // Local DDRs first, then upstream DDRs
+  patterns.sort((a, b) => a.id.localeCompare(b.id) || a.sourceId.localeCompare(b.sourceId));
+  exemplars.sort((a, b) => a.id.localeCompare(b.id) || a.sourceId.localeCompare(b.sourceId));
+  motions.sort((a, b) => a.id.localeCompare(b.id) || a.sourceId.localeCompare(b.sourceId));
+  assets.sort(
+    (a, b) =>
+      a.collectionId.localeCompare(b.collectionId) ||
+      a.id.localeCompare(b.id) ||
+      a.sourceId.localeCompare(b.sourceId),
+  );
   const ddrs = Array.from(ddrMap.values()).sort((a, b) => {
     if (a.sourceKind !== b.sourceKind) return a.sourceKind === "local" ? -1 : 1;
     return a.id.localeCompare(b.id);
   });
 
-  const primaryUpstream = upstreams[0];
+  const primarySource = sources[0];
   const snapshot: DesignSystemSnapshot = {
     manifest: {
       schemaVersion: "1",
-      id: primaryUpstream?.id ?? "local",
+      id: primarySource?.id ?? "local",
       name:
-        upstreams.length > 1
-          ? upstreams.map((u) => u.id).join(" + ")
-          : (primaryUpstream?.id ?? "Local Design System"),
+        sources.length > 1
+          ? sources.map((s) => s.label).join(" + ")
+          : (primarySource?.label ?? "Local Design System"),
       description: "Merged effective DesignSystem resolved for workspace.",
       createdAt: new Date(0).toISOString(),
-      currentVersion: primaryUpstream?.version ?? null,
+      currentVersion: primarySource?.version ?? null,
       releases: [],
+      collections: mergedCollections,
     },
+    collections: mergedCollections,
     foundation: {
       ...mergedFoundation,
       principlesMarkdown: principlesParts.join("\n\n---\n\n"),
@@ -640,23 +818,30 @@ export async function resolveWorkspaceDesignSystem(options: {
     patterns,
     exemplars,
     motions,
+    assets,
     ddrs,
   };
 
+  const localRootDir =
+    localDesignSystems.length > 0 ? path.join(workspaceDir, "design-systems") : null;
+
   return {
     workspaceDir,
-    hasLocalDesignSystem: Boolean(localLayer),
-    localRootDir: localLayer ? localRootDir : null,
+    hasLocalDesignSystem: localDesignSystems.length > 0,
+    localRootDir,
+    localDesignSystems,
     upstreams,
     detachedUpstreams,
     trashedUpstreams,
     missingUpstreams,
     sources,
+    collections: mergedCollections,
     snapshot,
     components,
     patterns,
     exemplars,
     motions,
+    assets,
     ddrs,
     tokenSources,
   };
@@ -664,7 +849,7 @@ export async function resolveWorkspaceDesignSystem(options: {
 
 /**
  * Read a source or specimen file from a resolved Project DesignSystem layer
- * (`local` or an upstream `<dsId>`) with strict path-traversal protection.
+ * (`<localDsId>` or an upstream `<dsId>`) with strict path-traversal protection.
  */
 export async function readResolvedDsSourceFile(
   workspaceDir: string,

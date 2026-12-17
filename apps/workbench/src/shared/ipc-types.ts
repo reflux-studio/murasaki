@@ -4,8 +4,10 @@ import type {
   AcpConfigOptionView,
   AcpContextPayload,
   AcpDraftSessionSnapshot,
+  AcpElementContextOptions,
   AcpMarkerKind,
   AcpMarkerMeta,
+  AcpMessageElementEcho,
   AcpMessagePart,
   AcpPermissionRequestView,
   AcpPlanStep,
@@ -24,6 +26,8 @@ import type {
   AgentPermissionMode,
   AgentProtocol,
   AgentProviderOverride,
+  AppConfig,
+  AppMutationResult,
   AssetKind,
   AssetProp,
   AssetUsage,
@@ -34,14 +38,19 @@ import type {
   CanvasGroupKind,
   CanvasNote,
   CanvasPage,
+  CanvasPageKind,
   CaptureRouteResult,
   CheckPageInput,
   CommentAnchor,
   CommentMessage,
   CommitMilestoneInput,
   CommitMilestoneResult,
+  CreateAppInput,
   CreateCommentInput,
   Ddr,
+  DeleteAppResult,
+  DesignAsset,
+  DesignCollection,
   DesignComment,
   DesignCommentStatus,
   DesignSystemDiff,
@@ -53,13 +62,17 @@ import type {
   DiscoveredAgentAdapter,
   DiscoveredModule,
   DomNodeSnapshot,
+  DsUpdateStatus,
   ExportProjectResult,
   ForkSnapshotResult,
   Foundation,
+  FrameShell,
+  GeneratedMilestoneSummary,
   InitDesignSystemInput,
   InitProjectInput,
   InspectDesignSystemResult,
   LoadedCanvasResult,
+  LocalDesignSystemMeta,
   ManagedServerRecord,
   MilestoneType,
   MotionAsset,
@@ -79,6 +92,8 @@ import type {
   ProviderEffortChoice,
   ProviderModelChoice,
   ProviderProbeSnapshot,
+  RegistryReleaseRecord,
+  ReleaseBumpKind,
   ReleaseDesignSystemInput,
   ReleaseDesignSystemResult,
   ReleaseRecord,
@@ -87,6 +102,7 @@ import type {
   ReplyCommentInput,
   ResolvedComponentItem,
   ResolvedDdrItem,
+  ResolvedDesignAssetItem,
   ResolvedExemplarItem,
   ResolvedMotionItem,
   ResolvedPatternItem,
@@ -96,12 +112,15 @@ import type {
   SaveComponentAndSyncInput,
   SaveComponentAndSyncResult,
   SelectedElementAnchor,
+  TargetPlatform,
   TimelineEntry,
   TimelineSnapshot,
   TokenExportFormat,
   TrashFilter,
+  UpdateAppInput,
   UpdateCommentInput,
   UpstreamDesignSystemStatus,
+  UserTurnIntent,
   ValidationResult,
 } from "@murasaki/core";
 import type { McpTimelineChangedEvent } from "@murasaki/mcp";
@@ -113,8 +132,10 @@ export type {
   AcpConfigOptionView,
   AcpContextPayload,
   AcpDraftSessionSnapshot,
+  AcpElementContextOptions,
   AcpMarkerKind,
   AcpMarkerMeta,
+  AcpMessageElementEcho,
   AcpMessagePart,
   AcpPermissionRequestView,
   AcpPlanStep,
@@ -133,6 +154,8 @@ export type {
   AgentPermissionMode,
   AgentProtocol,
   AgentProviderOverride,
+  AppConfig,
+  AppMutationResult,
   AssetKind,
   AssetProp,
   AssetUsage,
@@ -143,14 +166,19 @@ export type {
   CanvasGroupKind,
   CanvasNote,
   CanvasPage,
+  CanvasPageKind,
   CaptureRouteResult,
   CheckPageInput,
   CommentAnchor,
   CommentMessage,
   CommitMilestoneInput,
   CommitMilestoneResult,
+  CreateAppInput,
   CreateCommentInput,
   Ddr,
+  DeleteAppResult,
+  DesignAsset,
+  DesignCollection,
   DesignComment,
   DesignCommentStatus,
   DesignSystemDiff,
@@ -162,13 +190,17 @@ export type {
   DiscoveredAgentAdapter,
   DiscoveredModule,
   DomNodeSnapshot,
+  DsUpdateStatus,
   ExportProjectResult,
   ForkSnapshotResult,
   Foundation,
+  FrameShell,
+  GeneratedMilestoneSummary,
   InitDesignSystemInput,
   InitProjectInput,
   InspectDesignSystemResult,
   LoadedCanvasResult,
+  LocalDesignSystemMeta,
   ManagedServerRecord,
   MilestoneType,
   MotionAsset,
@@ -190,6 +222,8 @@ export type {
   ProviderEffortChoice,
   ProviderModelChoice,
   ProviderProbeSnapshot,
+  RegistryReleaseRecord,
+  ReleaseBumpKind,
   ReleaseDesignSystemInput,
   ReleaseDesignSystemResult,
   ReleaseRecord,
@@ -198,6 +232,7 @@ export type {
   ReplyCommentInput,
   ResolvedComponentItem,
   ResolvedDdrItem,
+  ResolvedDesignAssetItem,
   ResolvedExemplarItem,
   ResolvedMotionItem,
   ResolvedPatternItem,
@@ -207,12 +242,15 @@ export type {
   SaveComponentAndSyncInput,
   SaveComponentAndSyncResult,
   SelectedElementAnchor,
+  TargetPlatform,
   TimelineEntry,
   TimelineSnapshot,
   TokenExportFormat,
   TrashFilter,
+  UpdateAppInput,
   UpdateCommentInput,
   UpstreamDesignSystemStatus,
+  UserTurnIntent,
   ValidationResult,
 };
 
@@ -265,6 +303,16 @@ export interface CommentsChangedEvent {
   commentId?: string;
 }
 
+export type WorkspaceDeltaBucket = "meta" | "css" | "code";
+
+export interface WorkspaceDeltaEvent {
+  assetKind: AssetKind;
+  assetId: string;
+  bucket: WorkspaceDeltaBucket;
+  paths: string[];
+  timestamp: number;
+}
+
 export interface MurasakiDesktopApi {
   ds: {
     list: () => Promise<DesignSystemSummary[]>;
@@ -302,6 +350,11 @@ export interface MurasakiDesktopApi {
       principlesMarkdown?: string;
     }) => Promise<DesignSystemSnapshot>;
     saveComponentAndSync: (input: SaveComponentAndSyncInput) => Promise<SaveComponentAndSyncResult>;
+    publishRegistry: (
+      id: string,
+      input?: { bump?: ReleaseBumpKind; summary?: string },
+    ) => Promise<RegistryReleaseRecord>;
+    checkUpdateStatus: (id: string, currentVersion: string) => Promise<DsUpdateStatus>;
   };
   project: {
     list: () => Promise<ProjectSummary[]>;
@@ -342,6 +395,13 @@ export interface MurasakiDesktopApi {
       targetVersion: string,
       designSystemId?: string,
     ) => Promise<ProjectUpgradeResult>;
+    createApp: (projectId: string, input: CreateAppInput) => Promise<AppMutationResult>;
+    updateApp: (
+      projectId: string,
+      appId: string,
+      patch: UpdateAppInput,
+    ) => Promise<AppMutationResult>;
+    deleteApp: (projectId: string, appId: string) => Promise<DeleteAppResult>;
     capturePreview: (
       projectId: string,
       options?: { force?: boolean },
@@ -373,7 +433,17 @@ export interface MurasakiDesktopApi {
       ref: string,
       name?: string,
     ) => Promise<ForkSnapshotResult>;
+    generateSummary: (
+      assetKind: AssetKind,
+      assetId: string,
+      type?: MilestoneType,
+    ) => Promise<GeneratedMilestoneSummary>;
     onChanged: (listener: (event: TimelineChangedEvent) => void) => () => void;
+  };
+  workspace: {
+    watchStart: (assetKind: AssetKind, assetId: string) => Promise<{ watching: boolean }>;
+    watchStop: (assetKind: AssetKind, assetId: string) => Promise<{ stopped: boolean }>;
+    onDelta: (listener: (event: WorkspaceDeltaEvent) => void) => () => void;
   };
   runtime: {
     start: (projectId: string, draftId?: string) => Promise<ManagedServerRecord>;
@@ -486,14 +556,6 @@ export interface MurasakiDesktopApi {
       draftId?: string | null;
       threadId: string;
     }) => Promise<{ snapshot: AcpDraftSessionSnapshot | null; threads: AcpThreadSummary[] }>;
-    switchThreadDraft: (input: {
-      projectId: string;
-      threadId?: string;
-      draftId: string | null;
-      reason?: "user" | "opened" | "finalized" | "discarded";
-      title?: string;
-      versionTag?: string;
-    }) => Promise<{ snapshot: AcpDraftSessionSnapshot | null; threads: AcpThreadSummary[] }>;
     deleteThread: (input: {
       projectId: string;
       draftId?: string | null;
@@ -592,6 +654,19 @@ export interface MurasakiDesktopApi {
     saveSettings: (patch: Partial<WorkbenchSettings>) => Promise<WorkbenchSettings>;
     cleanupOrphans: () => Promise<{ cleanedPids: number[] }>;
     openPath: (targetPath: string) => Promise<{ ok: boolean; error?: string }>;
+    readFileDataUrl: (targetPath: string) => Promise<{
+      ok: boolean;
+      dataUrl?: string;
+      mimeType?: string;
+      fileName?: string;
+      sizeBytes?: number;
+      error?: string;
+    }>;
+    saveFileAs: (input: {
+      sourcePath?: string;
+      dataUrl?: string;
+      suggestedName?: string;
+    }) => Promise<{ ok: boolean; savedPath?: string; canceled?: boolean; error?: string }>;
   };
 }
 

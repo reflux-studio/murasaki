@@ -48,7 +48,7 @@ describe("PageCheckService: Objective Floor / Reflex / Delta Sensor (TC-07..TC-0
     });
 
     await writeFile(
-      path.join(proj.sandboxPath, "src", "pages", "SloppyPage.tsx"),
+      path.join(proj.sandboxPath, "apps", "main", "src", "pages", "SloppyPage.tsx"),
       [
         "function MysteryWidget() { return <div>Unregistered</div>; }",
         "export function SloppyPage() {",
@@ -94,7 +94,7 @@ describe("PageCheckService: Objective Floor / Reflex / Delta Sensor (TC-07..TC-0
     });
 
     await writeFile(
-      path.join(proj.sandboxPath, "src", "pages", "HomePage.tsx"),
+      path.join(proj.sandboxPath, "apps", "main", "src", "pages", "HomePage.tsx"),
       [
         "export function HomePage() {",
         "  return (",

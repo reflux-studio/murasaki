@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { execa } from "execa";
@@ -15,12 +16,73 @@ const GIT_IDENTITY_ENV = {
 const CHECKPOINT_REF_PREFIX = "refs/murasaki/checkpoints/";
 const DEFAULT_MAX_CHECKPOINTS = 30;
 
+/**
+ * Maps workspace working-tree paths to their physically isolated external `.git` directory
+ * (e.g. `~/.murasaki/git-stores/project-<id>.git`), ensuring zero `.git` exists in workspaces.
+ */
+const externalGitDirRegistry = new Map<string, string>();
+
+export function registerExternalGitDir(workTreeDir: string, gitDir: string): void {
+  externalGitDirRegistry.set(path.resolve(workTreeDir), path.resolve(gitDir));
+}
+
+export function unregisterExternalGitDir(workTreeDir: string): void {
+  externalGitDirRegistry.delete(path.resolve(workTreeDir));
+}
+
+/**
+ * Resolve the external git-dir for a workspace working tree when `.git` is physically isolated.
+ * Checks explicit registrations first, then falls back to deterministic `<homeDir>/git-stores/` layout.
+ */
+export function resolveExternalGitDir(workTreeDir: string): string | null {
+  const absWorkTree = path.resolve(workTreeDir);
+  if (existsSync(path.join(absWorkTree, ".git"))) {
+    return null;
+  }
+
+  const registered = externalGitDirRegistry.get(absWorkTree);
+  if (registered && existsSync(registered)) {
+    return registered;
+  }
+
+  // Deterministic layout: <homeDir>/(projects|design-systems)/<id>/main -> <homeDir>/git-stores/<kind>-<id>.git
+  if (path.basename(absWorkTree) === "main") {
+    const workspaceDir = path.dirname(absWorkTree);
+    const id = path.basename(workspaceDir);
+    const groupDir = path.dirname(workspaceDir);
+    const groupName = path.basename(groupDir);
+    if (groupName === "projects" || groupName === "design-systems") {
+      const parentOfGroup = path.dirname(groupDir);
+      const homeDir =
+        path.basename(parentOfGroup) === ".trash" ? path.dirname(parentOfGroup) : parentOfGroup;
+      const assetKind = groupName === "projects" ? "project" : "design-system";
+      const candidate = path.join(homeDir, "git-stores", `${assetKind}-${id}.git`);
+      if (existsSync(candidate)) {
+        externalGitDirRegistry.set(absWorkTree, candidate);
+        return candidate;
+      }
+    }
+  }
+
+  return null;
+}
+
+function buildGitArgs(dir: string, args: string[], explicitGitDir?: string): string[] {
+  const gitDir = explicitGitDir ? path.resolve(explicitGitDir) : resolveExternalGitDir(dir);
+  if (!gitDir) {
+    return args;
+  }
+  return ["--git-dir", gitDir, "--work-tree", path.resolve(dir), ...args];
+}
+
 async function runGit(
   dir: string,
   args: string[],
   extraEnv: Record<string, string> = {},
+  explicitGitDir?: string,
 ): Promise<string> {
-  const result = await execa("git", args, {
+  const finalArgs = buildGitArgs(dir, args, explicitGitDir);
+  const result = await execa("git", finalArgs, {
     cwd: dir,
     reject: false,
     env: {
@@ -44,8 +106,18 @@ async function runGit(
 
 /**
  * Initialize an isolated local git repository with deterministic main branch and identity.
+ * When `options.gitDir` is provided, `.git` is stored physically outside the working tree.
  */
-export async function initRepo(dir: string): Promise<void> {
+export async function initRepo(dir: string, options: { gitDir?: string } = {}): Promise<void> {
+  if (options.gitDir) {
+    const absGitDir = path.resolve(options.gitDir);
+    await mkdir(absGitDir, { recursive: true });
+    registerExternalGitDir(dir, absGitDir);
+    await runGit(dir, ["init", "-b", "main"], {}, absGitDir);
+    await runGit(dir, ["config", "user.name", GIT_IDENTITY_ENV.GIT_AUTHOR_NAME], {}, absGitDir);
+    await runGit(dir, ["config", "user.email", GIT_IDENTITY_ENV.GIT_AUTHOR_EMAIL], {}, absGitDir);
+    return;
+  }
   await runGit(dir, ["init", "-b", "main"]);
   await runGit(dir, ["config", "user.name", GIT_IDENTITY_ENV.GIT_AUTHOR_NAME]);
   await runGit(dir, ["config", "user.email", GIT_IDENTITY_ENV.GIT_AUTHOR_EMAIL]);
@@ -76,6 +148,21 @@ export async function listChangedWorkingFiles(dir: string): Promise<string[]> {
     )
     .filter((p) => p.length > 0)
     .sort();
+}
+
+/**
+ * Return a bounded diff summary of the working tree against HEAD for lightweight summary generation.
+ */
+export async function getWorkingDiffSummary(dir: string, maxChars = 6000): Promise<string> {
+  const [statOut, diffOut] = await Promise.all([
+    runGit(dir, ["diff", "--stat", "HEAD"]).catch(() => ""),
+    runGit(dir, ["diff", "--unified=2", "HEAD"]).catch(() => ""),
+  ]);
+  const combined = [statOut.trim(), diffOut.trim()].filter(Boolean).join("\n\n");
+  if (combined.length <= maxChars) return combined;
+  const headBudget = Math.floor(maxChars * 0.8);
+  const tailBudget = maxChars - headBudget;
+  return `${combined.slice(0, headBudget)}\n…[truncated]…\n${combined.slice(combined.length - tailBudget)}`;
 }
 
 /**
@@ -299,34 +386,38 @@ export async function exportTreeAtRef(
   destDir: string,
 ): Promise<string> {
   const targetSha = await resolveRefSha(sourceRepoDir, ref);
+  const resolvedGitDir = resolveExternalGitDir(sourceRepoDir) ?? path.join(sourceRepoDir, ".git");
   const tmpIndex = path.join(os.tmpdir(), `murasaki-export-idx-${randomUUID().slice(0, 12)}`);
   try {
     const env = { GIT_INDEX_FILE: tmpIndex };
-    await runGit(
-      sourceRepoDir,
-      [
-        "--git-dir",
-        path.join(sourceRepoDir, ".git"),
-        "--work-tree",
-        destDir,
-        "read-tree",
-        targetSha,
-      ],
-      env,
+    const result1 = await execa(
+      "git",
+      ["--git-dir", resolvedGitDir, "--work-tree", destDir, "read-tree", targetSha],
+      {
+        cwd: sourceRepoDir,
+        reject: false,
+        env: { ...process.env, ...GIT_IDENTITY_ENV, ...env },
+      },
     );
-    await runGit(
-      sourceRepoDir,
-      [
-        "--git-dir",
-        path.join(sourceRepoDir, ".git"),
-        "--work-tree",
-        destDir,
-        "checkout-index",
-        "-a",
-        "-f",
-      ],
-      env,
+    if (result1.exitCode !== 0) {
+      throw new GitSandboxError("Git command failed: read-tree", {
+        stderr: result1.stderr,
+      });
+    }
+    const result2 = await execa(
+      "git",
+      ["--git-dir", resolvedGitDir, "--work-tree", destDir, "checkout-index", "-a", "-f"],
+      {
+        cwd: sourceRepoDir,
+        reject: false,
+        env: { ...process.env, ...GIT_IDENTITY_ENV, ...env },
+      },
     );
+    if (result2.exitCode !== 0) {
+      throw new GitSandboxError("Git command failed: checkout-index", {
+        stderr: result2.stderr,
+      });
+    }
     return targetSha;
   } finally {
     await rm(tmpIndex, { force: true }).catch(() => undefined);

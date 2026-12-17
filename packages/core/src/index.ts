@@ -21,8 +21,10 @@ export {
   type AcpConfigOptionView,
   type AcpContextPayload,
   type AcpDraftSessionSnapshot,
+  type AcpElementContextOptions,
   type AcpMarkerKind,
   type AcpMarkerMeta,
+  type AcpMessageElementEcho,
   type AcpMessagePart,
   type AcpPermissionRequestView,
   type AcpPlanStep,
@@ -45,6 +47,7 @@ export {
   type McpLaunchSpec,
   makeDesignSystemBaselineProjectId,
   resolveMessageParts,
+  type UserTurnIntent,
 } from "./acp/client.js";
 export { GenericAcpDriverSession } from "./acp/drivers/acp-driver.js";
 export {
@@ -103,9 +106,11 @@ export {
 export { compileDesignSystemLlmsTxt } from "./design-system/llms-compiler.js";
 export {
   type DesignSystemSourceMeta,
+  type LocalDesignSystemMeta,
   type ProvenanceTag,
   type ResolvedComponentItem,
   type ResolvedDdrItem,
+  type ResolvedDesignAssetItem,
   type ResolvedExemplarItem,
   type ResolvedMotionItem,
   type ResolvedPatternItem,
@@ -176,6 +181,9 @@ export {
   type PersistedSessionMeta,
 } from "./infra/state-db.js";
 export {
+  type AppMutationResult,
+  type CreateAppInput,
+  type DeleteAppResult,
   type ExportProjectResult,
   type InitProjectInput,
   type ProjectFaultInjection,
@@ -185,13 +193,20 @@ export {
   type ProjectSummary,
   type ProjectUpgradePreview,
   type ProjectUpgradeResult,
+  type UpdateAppInput,
 } from "./project/service.js";
 export {
   PROJECT_TEMPLATES,
   type ProjectTemplateId,
   type ProjectTemplateMeta,
 } from "./project/templates.js";
-export { resolveMurasakiHome, type TrashFilter } from "./registry/home-store.js";
+export {
+  DesignSystemRegistryService,
+  type DsQueryResultItem,
+  type DsUpdateStatus,
+  type RegistryReleaseRecord,
+} from "./registry/ds-registry-service.js";
+export { HomeStore, resolveMurasakiHome, type TrashFilter } from "./registry/home-store.js";
 export {
   LivePreviewDiagnostics,
   type LivePreviewDiagnosticsOptions,
@@ -244,8 +259,14 @@ export {
   type CanvasNote,
   CanvasNoteSchema,
   type CanvasPage,
+  type CanvasPageKind,
+  CanvasPageKindSchema,
   CanvasPageSchema,
   type DiscoveredModule,
+  type FrameShell,
+  FrameShellSchema,
+  type TargetPlatform,
+  TargetPlatformSchema,
 } from "./schemas/canvas.js";
 export {
   type AssetInsteadRule,
@@ -262,6 +283,11 @@ export {
   DdrIndexSchema,
   DdrSchema,
   DdrStatusSchema,
+  DEFAULT_DESIGN_COLLECTIONS,
+  type DesignAsset,
+  DesignAssetSchema,
+  type DesignCollection,
+  DesignCollectionSchema,
   type DesignDials,
   DesignDialsSchema,
   DesignSystemIdSchema,
@@ -328,6 +354,8 @@ export {
   validateDtcgAliases,
 } from "./schemas/design-system.js";
 export {
+  type AppConfig,
+  AppConfigSchema,
   type DesignSystemRef,
   DesignSystemRefSchema,
   getProjectDesignSystemRefs,
@@ -362,6 +390,14 @@ export {
   type TimelineServiceOptions,
   type TimelineSnapshot,
 } from "./timeline/service.js";
+export {
+  type GeneratedMilestoneSummary,
+  type GeneratedReleaseSummary,
+  type ReleaseBumpKind,
+  type SummaryGeneratorOptions,
+  SummaryGeneratorService,
+  type UtilityModelCompleter,
+} from "./timeline/summary-generator.js";
 export {
   CanvasService,
   type CanvasServiceOptions,
@@ -405,9 +441,14 @@ export {
   type SyncedProjectTarget,
 } from "./workbench/ds-sync-service.js";
 export {
+  collapseCssBox,
+  compressDomHtml,
   createInspectorOverlayScript,
   createPreviewBridgeScript,
   type DomNodeSnapshot,
+  type ElementAncestorNode,
+  type ElementBoxModel,
+  type ElementSizingMode,
   isFrameworkStackFrame,
   normalizeSourcePath,
   parseReactDebugStack,

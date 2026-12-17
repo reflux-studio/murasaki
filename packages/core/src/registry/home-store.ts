@@ -45,15 +45,15 @@ export function resolveMurasakiHome(explicitHomeDir?: string): string {
 }
 
 /**
- * Directory-as-SSOT workspace store under `<homeDir>`.
+ * Directory-as-SSOT workspace store under `<homeDir>` (D2/D5 prefix-free Monorepo layout).
  *
  * Active workspaces live in:
- * - `<homeDir>/projects/<id>/main/murasaki.project.json`
- * - `<homeDir>/design-systems/<id>/main/murasaki.ds.json`
+ * - `<homeDir>/workspaces/<id>/workspace.json`
+ * - `<homeDir>/design-systems/<id>/ds.json`
  *
  * Trashed workspaces live in:
- * - `<homeDir>/.trash/projects/<id>/main/murasaki.project.json`
- * - `<homeDir>/.trash/design-systems/<id>/main/murasaki.ds.json`
+ * - `<homeDir>/.trash/workspaces/<id>/workspace.json`
+ * - `<homeDir>/.trash/design-systems/<id>/ds.json`
  */
 export class HomeStore {
   readonly homeDir: string;
@@ -79,7 +79,7 @@ export class HomeStore {
   }
 
   getDesignSystemSandboxDir(id: string): string {
-    return path.join(this.getDesignSystemWorkspaceDir(id), "main");
+    return this.getDesignSystemWorkspaceDir(id);
   }
 
   getDesignSystemStoreRootDir(): string {
@@ -90,12 +90,39 @@ export class HomeStore {
     return path.join(this.getDesignSystemStoreRootDir(), `${id}@${version}`);
   }
 
+  /**
+   * External git stores live outside workspace working trees (`~/.murasaki/git-stores/`)
+   * so Agents operating inside workspace folders physically cannot touch `.git`.
+   */
+  getGitStoresRootDir(): string {
+    return path.join(this.homeDir, "git-stores");
+  }
+
+  getGitStoreDir(assetKind: "project" | "design-system" | "workspace", id: string): string {
+    return path.join(this.getGitStoresRootDir(), `${assetKind}-${id}.git`);
+  }
+
+  /**
+   * Global immutable SemVer Design System Registry (`~/.murasaki/registry/design-systems/<id>/<semver>/`).
+   */
+  getRegistryDesignSystemsRootDir(): string {
+    return path.join(this.homeDir, "registry", "design-systems");
+  }
+
+  getRegistryDesignSystemDir(id: string): string {
+    return path.join(this.getRegistryDesignSystemsRootDir(), id);
+  }
+
+  getRegistryDesignSystemVersionDir(id: string, version: string): string {
+    return path.join(this.getRegistryDesignSystemDir(id), version);
+  }
+
   getProjectsRootDir(): string {
-    return path.join(this.homeDir, "projects");
+    return path.join(this.homeDir, "workspaces");
   }
 
   getTrashedProjectsRootDir(): string {
-    return path.join(this.homeDir, ".trash", "projects");
+    return path.join(this.homeDir, ".trash", "workspaces");
   }
 
   getProjectWorkspaceDir(id: string): string {
@@ -107,11 +134,15 @@ export class HomeStore {
   }
 
   getProjectSandboxDir(id: string): string {
-    return path.join(this.getProjectWorkspaceDir(id), "main");
+    return this.getProjectWorkspaceDir(id);
   }
 
   getProjectDesignSystemsDir(projectId: string): string {
-    return path.join(this.getProjectWorkspaceDir(projectId), "design-systems");
+    return path.join(this.homeDir, "runtime", "workspace-ds", projectId);
+  }
+
+  getProjectPreviewPath(projectId: string): string {
+    return path.join(this.homeDir, "runtime", "previews", `${projectId}.jpg`);
   }
 
   getGlobalSkillsDir(): string {
@@ -148,8 +179,8 @@ export class HomeStore {
     workspaceDir: string,
     trashed: boolean,
   ): Promise<RegisteredDesignSystem | undefined> {
-    const sandboxPath = path.join(workspaceDir, "main");
-    const manifestPath = path.join(sandboxPath, "murasaki.ds.json");
+    const sandboxPath = workspaceDir;
+    const manifestPath = path.join(sandboxPath, "ds.json");
     if (!existsSync(manifestPath)) return undefined;
     const raw = (await readJsonFile(manifestPath)) as {
       id?: string;
@@ -171,8 +202,8 @@ export class HomeStore {
     workspaceDir: string,
     trashed: boolean,
   ): Promise<RegisteredProject | undefined> {
-    const sandboxPath = path.join(workspaceDir, "main");
-    const manifestPath = path.join(sandboxPath, "murasaki.project.json");
+    const sandboxPath = workspaceDir;
+    const manifestPath = path.join(sandboxPath, "workspace.json");
     if (!existsSync(manifestPath)) return undefined;
     const raw = (await readJsonFile(manifestPath)) as {
       id?: string;

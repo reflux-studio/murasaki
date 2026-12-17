@@ -31,6 +31,30 @@ export interface AcpPromptAttachment {
   kind: "image" | "file";
   mimeType?: string;
   path: string;
+  sizeBytes?: number;
+}
+
+export type UserTurnIntent =
+  | { type: "chat" }
+  | { type: "review-comments"; commentIds: string[] }
+  | { type: "commit-milestone"; suggestedTitle?: string }
+  | { type: "publish-ds"; dsId: string; bump?: "patch" | "minor" | "major" }
+  | { type: "fix-issue"; frameId?: string; errorSummary?: string };
+
+export interface AcpElementContextOptions {
+  includeScreenshot?: boolean;
+  includeStyles?: boolean;
+  includeDom?: boolean;
+}
+
+export interface AcpMessageElementEcho {
+  selector: string;
+  tagName: string;
+  componentName?: string;
+  sourceFile?: string;
+  sourceLine?: number;
+  bounds?: { x: number; y: number; width: number; height: number };
+  cropImagePath?: string;
 }
 
 export interface AcpContextPayload {
@@ -48,6 +72,15 @@ export interface AcpContextPayload {
   effort?: string;
   skillIds?: string[];
   route?: string;
+  activeAppId?: string;
+  projectApps?: Array<{
+    id: string;
+    name: string;
+    targets: string[];
+    designSystems: string[];
+  }>;
+  intent?: UserTurnIntent;
+  elementContextOptions?: AcpElementContextOptions;
   selectedElement?: SelectedElementAnchor | null;
   selectedElements?: SelectedElementAnchor[];
   comments?: DesignComment[];
@@ -153,6 +186,9 @@ export interface AcpChatMessage {
   stopReason?: string;
   toolCalls?: AcpToolCallRecord[];
   parts?: AcpMessagePart[];
+  attachments?: AcpPromptAttachment[];
+  elements?: AcpMessageElementEcho[];
+  intent?: UserTurnIntent;
   markerKind?: AcpMarkerKind;
   markerMeta?: AcpMarkerMeta;
   handoffNotice?: string;

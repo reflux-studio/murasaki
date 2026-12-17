@@ -4,6 +4,7 @@ import type {
   CommentsChangedEvent,
   MurasakiDesktopApi,
   TimelineChangedEvent,
+  WorkspaceDeltaEvent,
 } from "../shared/ipc-types.js";
 
 const murasakiApi: MurasakiDesktopApi = {
@@ -29,6 +30,9 @@ const murasakiApi: MurasakiDesktopApi = {
     saveFoundation: (input) => ipcRenderer.invoke("murasaki:ds:saveFoundation", input),
     saveComponentAndSync: (input) => ipcRenderer.invoke("murasaki:ds:saveComponentAndSync", input),
     deleteDdr: (id, ddrId) => ipcRenderer.invoke("murasaki:ds:deleteDdr", id, ddrId),
+    publishRegistry: (id, input) => ipcRenderer.invoke("murasaki:ds:publishRegistry", id, input),
+    checkUpdateStatus: (id, currentVersion) =>
+      ipcRenderer.invoke("murasaki:ds:checkUpdateStatus", id, currentVersion),
   },
   project: {
     list: () => ipcRenderer.invoke("murasaki:project:list"),
@@ -55,6 +59,12 @@ const murasakiApi: MurasakiDesktopApi = {
       ipcRenderer.invoke("murasaki:project:previewUpgrade", id, targetVersion, designSystemId),
     upgradeDesignSystem: (id, targetVersion, designSystemId) =>
       ipcRenderer.invoke("murasaki:project:upgradeDesignSystem", id, targetVersion, designSystemId),
+    createApp: (projectId, input) =>
+      ipcRenderer.invoke("murasaki:project:createApp", projectId, input),
+    updateApp: (projectId, appId, patch) =>
+      ipcRenderer.invoke("murasaki:project:updateApp", projectId, appId, patch),
+    deleteApp: (projectId, appId) =>
+      ipcRenderer.invoke("murasaki:project:deleteApp", projectId, appId),
     capturePreview: (projectId, options) =>
       ipcRenderer.invoke("murasaki:project:capturePreview", projectId, options),
     exportProject: (id, outputDir) =>
@@ -76,6 +86,8 @@ const murasakiApi: MurasakiDesktopApi = {
       ipcRenderer.invoke("murasaki:timeline:restore", assetKind, assetId, ref),
     fork: (assetKind, assetId, ref, name) =>
       ipcRenderer.invoke("murasaki:timeline:fork", assetKind, assetId, ref, name),
+    generateSummary: (assetKind, assetId, type) =>
+      ipcRenderer.invoke("murasaki:timeline:generateSummary", assetKind, assetId, type),
     onChanged: (listener) => {
       const wrapped = (_event: Electron.IpcRendererEvent, payload: TimelineChangedEvent) => {
         listener(payload);
@@ -83,6 +95,21 @@ const murasakiApi: MurasakiDesktopApi = {
       ipcRenderer.on("murasaki:timeline-changed", wrapped);
       return () => {
         ipcRenderer.removeListener("murasaki:timeline-changed", wrapped);
+      };
+    },
+  },
+  workspace: {
+    watchStart: (assetKind, assetId) =>
+      ipcRenderer.invoke("murasaki:workspace:watchStart", assetKind, assetId),
+    watchStop: (assetKind, assetId) =>
+      ipcRenderer.invoke("murasaki:workspace:watchStop", assetKind, assetId),
+    onDelta: (listener) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: WorkspaceDeltaEvent) => {
+        listener(payload);
+      };
+      ipcRenderer.on("murasaki:workspace:delta", wrapped);
+      return () => {
+        ipcRenderer.removeListener("murasaki:workspace:delta", wrapped);
       };
     },
   },
@@ -150,7 +177,6 @@ const murasakiApi: MurasakiDesktopApi = {
       ipcRenderer.invoke("murasaki:acp:listThreads", projectId, draftId),
     createThread: (input) => ipcRenderer.invoke("murasaki:acp:createThread", input),
     switchThread: (input) => ipcRenderer.invoke("murasaki:acp:switchThread", input),
-    switchThreadDraft: (input) => ipcRenderer.invoke("murasaki:acp:switchThreadDraft", input),
     deleteThread: (input) => ipcRenderer.invoke("murasaki:acp:deleteThread", input),
     selectPreference: (input) => ipcRenderer.invoke("murasaki:acp:selectPreference", input),
     ensureSession: (input) => ipcRenderer.invoke("murasaki:acp:ensureSession", input),
@@ -201,6 +227,9 @@ const murasakiApi: MurasakiDesktopApi = {
     saveSettings: (patch) => ipcRenderer.invoke("murasaki:system:saveSettings", patch),
     cleanupOrphans: () => ipcRenderer.invoke("murasaki:system:cleanupOrphans"),
     openPath: (targetPath) => ipcRenderer.invoke("murasaki:system:openPath", targetPath),
+    readFileDataUrl: (targetPath) =>
+      ipcRenderer.invoke("murasaki:system:readFileDataUrl", targetPath),
+    saveFileAs: (input) => ipcRenderer.invoke("murasaki:system:saveFileAs", input),
   },
 };
 

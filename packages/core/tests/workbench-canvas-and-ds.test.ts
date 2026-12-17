@@ -58,7 +58,7 @@ describe("Seam 2: Workbench Canvas Selection, Comments & Live DS Propagation", (
     });
 
     await writeFile(
-      path.join(proj.sandboxPath, "src", "pages", "HomePage.tsx"),
+      path.join(proj.sandboxPath, "apps", "main", "src", "pages", "HomePage.tsx"),
       [
         'import { Button } from "@ds/studio-ds/button";',
         "",
@@ -130,13 +130,13 @@ describe("Seam 2: Workbench Canvas Selection, Comments & Live DS Propagation", (
 
       // Verify explicit source-map-js + _debugStack resolution on Vite TSX frames
       const parsedFrames = parseReactDebugStack(
-        `Error: stack\n    at Button (http://127.0.0.1:${server.port}/src/pages/HomePage.tsx?t=99:14:9)`,
+        `Error: stack\n    at Button (http://127.0.0.1:${server.port}/apps/main/src/pages/HomePage.tsx?t=99:14:9)`,
       );
       expect(parsedFrames).toHaveLength(1);
       const mappedPos = resolveSourceMapPosition(
         {
           version: 3,
-          sources: ["/src/pages/HomePage.tsx"],
+          sources: ["/apps/main/src/pages/HomePage.tsx"],
           names: ["Button"],
           mappings: ";;;;;;;;;;;;;QAAQ",
         },
@@ -144,7 +144,7 @@ describe("Seam 2: Workbench Canvas Selection, Comments & Live DS Propagation", (
         9,
         proj.sandboxPath,
       );
-      expect(mappedPos?.file).toBe("src/pages/HomePage.tsx");
+      expect(mappedPos?.file).toBe("apps/main/src/pages/HomePage.tsx");
 
       // 2. Test SQLite 4-Anchor CommentService isolation, reply thread, 4-state transitions & image persistence
       const commentService = new CommentService({ homeDir, projectService });

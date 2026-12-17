@@ -106,15 +106,24 @@ function extractModuleExports(code: string): { exports: string[]; hasDefault: bo
   };
 }
 
+const APP_FILE_RE = /^apps\/([^/]+)\/src\//;
+const APP_PAGE_RE = /^apps\/[^/]+\/src\/pages\//;
+
+function extractAppIdFromFile(relFile: string): string | undefined {
+  const m = APP_FILE_RE.exec(relFile);
+  return m?.[1];
+}
+
 function synthesizeDefaultCanvas(discoveredModules: DiscoveredModule[]): CanvasDocument {
   const pageId = "overview";
-  const pageModules = discoveredModules.filter((m) => m.file.startsWith("src/pages/"));
+  const pageModules = discoveredModules.filter((m) => APP_PAGE_RE.test(m.file));
   const primary = pageModules[0] ?? discoveredModules[0];
   const frames: Record<string, CanvasFrame> = {};
 
   if (primary) {
     frames["desktop-main"] = {
       page: pageId,
+      ...(primary.appId ? { appId: primary.appId } : {}),
       title: `${primary.label} · Desktop`,
       stateTag: "desktop",
       file: primary.file,
@@ -127,6 +136,7 @@ function synthesizeDefaultCanvas(discoveredModules: DiscoveredModule[]): CanvasD
     };
     frames["narrow-main"] = {
       page: pageId,
+      ...(primary.appId ? { appId: primary.appId } : {}),
       title: `${primary.label} · Mobile 390`,
       stateTag: "mobile",
       file: primary.file,
@@ -142,7 +152,7 @@ function synthesizeDefaultCanvas(discoveredModules: DiscoveredModule[]): CanvasD
   return {
     schemaVersion: "1",
     activePage: pageId,
-    pages: [{ id: pageId, name: "Overview" }],
+    pages: [{ id: pageId, name: "Overview", ...(primary?.appId ? { appId: primary.appId } : {}) }],
     groups:
       Object.keys(frames).length > 0
         ? {
@@ -175,12 +185,28 @@ export class CanvasService {
 
   async listModules(input: { projectId: string; draftId?: string }): Promise<DiscoveredModule[]> {
     const dir = await this.resolveDir(input);
-    const pagesDir = path.join(dir, "src", "pages");
-    const srcDir = path.join(dir, "src");
-    const [pageFiles, allSrcFiles] = await Promise.all([
-      collectModuleFiles(dir, pagesDir),
-      collectModuleFiles(dir, srcDir),
-    ]);
+    const appsDir = path.join(dir, "apps");
+    const pageFiles: string[] = [];
+    const allSrcFiles: string[] = [];
+
+    if (existsSync(appsDir)) {
+      const appEntries = await readdir(appsDir, { withFileTypes: true });
+      const appNames = appEntries
+        .filter((e) => e.isDirectory() && !e.name.startsWith("."))
+        .map((e) => e.name)
+        .sort();
+      for (const appName of appNames) {
+        const pagesDir = path.join(appsDir, appName, "src", "pages");
+        const srcDir = path.join(appsDir, appName, "src");
+        const [appPages, appSrc] = await Promise.all([
+          collectModuleFiles(dir, pagesDir),
+          collectModuleFiles(dir, srcDir),
+        ]);
+        pageFiles.push(...appPages);
+        allSrcFiles.push(...appSrc);
+      }
+    }
+
     const orderedFiles = [...pageFiles, ...allSrcFiles.filter((f) => !pageFiles.includes(f))];
 
     const modules: DiscoveredModule[] = [];
@@ -188,8 +214,10 @@ export class CanvasService {
       const code = await readFile(path.join(dir, relFile), "utf8").catch(() => "");
       const { exports, hasDefault } = extractModuleExports(code);
       if (!hasDefault && exports.length === 0) continue;
+      const appId = extractAppIdFromFile(relFile);
       modules.push({
         file: relFile,
+        ...(appId ? { appId } : {}),
         label: humanizeFileLabel(relFile),
         exports,
         hasDefault,
@@ -199,9 +227,17 @@ export class CanvasService {
     return modules;
   }
 
+  private resolveCanvasPath(dir: string): string {
+    return path.join(dir, "canvas.json");
+  }
+
+  private resolveFlowsPath(dir: string): string {
+    return path.join(dir, "flows.json");
+  }
+
   async load(input: { projectId: string; draftId?: string }): Promise<LoadedCanvasResult> {
     const dir = await this.resolveDir(input);
-    const filePath = path.join(dir, "murasaki.canvas.json");
+    const filePath = this.resolveCanvasPath(dir);
     const discoveredModules = await this.listModules(input);
 
     if (existsSync(filePath)) {
@@ -229,7 +265,7 @@ export class CanvasService {
     canvas: CanvasDocument;
   }): Promise<LoadedCanvasResult> {
     const dir = await this.resolveDir(input);
-    const filePath = path.join(dir, "murasaki.canvas.json");
+    const filePath = this.resolveCanvasPath(dir);
     const validated = CanvasDocumentSchema.parse(input.canvas);
     await writeJsonAtomic(filePath, validated);
     const discoveredModules = await this.listModules(input);
@@ -246,7 +282,7 @@ export class CanvasService {
     draftId?: string;
   }): Promise<PresentationFlowsDocument> {
     const dir = await this.resolveDir(input);
-    const filePath = path.join(dir, "murasaki.flows.json");
+    const filePath = this.resolveFlowsPath(dir);
     if (!existsSync(filePath)) {
       return { schemaVersion: "1", flows: [] };
     }
@@ -260,7 +296,7 @@ export class CanvasService {
     document: PresentationFlowsDocument;
   }): Promise<PresentationFlowsDocument> {
     const dir = await this.resolveDir(input);
-    const filePath = path.join(dir, "murasaki.flows.json");
+    const filePath = this.resolveFlowsPath(dir);
     const validated = PresentationFlowsDocumentSchema.parse(input.document);
     await writeJsonAtomic(filePath, validated);
     return validated;

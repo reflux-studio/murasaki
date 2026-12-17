@@ -93,7 +93,7 @@ function resolveRuntimeMeta() {
     versionHash: createHash("sha256")
       .update(
         JSON.stringify({
-          format: "esm-v5",
+          format: "esm-v7",
           react: reactPkg.version ?? "19",
           uiSdkCore: uiSdkCorePkg.version ?? "0.1",
           uiSdkReact: uiSdkReactPkg.version ?? "0.1",
@@ -140,7 +140,7 @@ function buildImportMap(uiSdkReactSubpaths: string[]): { imports: Record<string,
   const imports: Record<string, string> = {
     react: "/__murasaki/runtime/react.js",
     "react/jsx-runtime": "/__murasaki/runtime/react-jsx-runtime.js",
-    "react/jsx-dev-runtime": "/__murasaki/runtime/react-jsx-runtime.js",
+    "react/jsx-dev-runtime": "/__murasaki/runtime/react-jsx-dev-runtime.js",
     "react-dom": "/__murasaki/runtime/react-dom.js",
     "react-dom/client": "/__murasaki/runtime/react-dom-client.js",
     "@ui-sdk/core": "/__murasaki/runtime/ui-sdk-core.js",
@@ -247,6 +247,20 @@ export async function ensureMurasakiEsmRuntime(
     const virtualEntries: Record<string, string> = {
       react: createCjsReexportEntry("react"),
       "react-jsx-runtime": createCjsReexportEntry("react/jsx-runtime"),
+      "react-jsx-dev-runtime": [
+        'import jsxRuntime from "react/jsx-runtime";',
+        "export const Fragment = jsxRuntime.Fragment;",
+        "export function jsxDEV(type, props, key, isStaticChildren, source, _self) {",
+        "  const factory = isStaticChildren ? jsxRuntime.jsxs : jsxRuntime.jsx;",
+        "  const el = factory(type, props, key);",
+        "  if (el && source && typeof el === 'object') {",
+        "    try { Object.defineProperty(el, '_source', { value: source, enumerable: false, configurable: true }); } catch {}",
+        "  }",
+        "  return el;",
+        "}",
+        "export default { Fragment, jsxDEV };",
+        "",
+      ].join("\n"),
       "react-dom": createCjsReexportEntry("react-dom"),
       "react-dom-client": createCjsReexportEntry("react-dom/client"),
       "ui-sdk-core": 'export * from "@ui-sdk/core";\n',

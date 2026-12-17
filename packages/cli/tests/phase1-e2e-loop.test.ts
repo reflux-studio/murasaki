@@ -119,7 +119,7 @@ describe("Linear Studio Skills, Token/Workspace Export & 10-Page B-End 1-to-N Lo
 
     expect(existsSync(path.join(projectOutDir, ".git"))).toBe(false);
     expect(existsSync(path.join(projectOutDir, ".murasaki"))).toBe(false);
-    expect(existsSync(path.join(projectOutDir, "src/pages/OrdersListPage.tsx"))).toBe(true);
+    expect(existsSync(path.join(projectOutDir, "apps/main/src/pages/OrdersListPage.tsx"))).toBe(true);
 
     const handoff = JSON.parse(
       await readFile(path.join(projectOutDir, "HANDOFF.json"), "utf8"),
@@ -161,7 +161,7 @@ describe("Linear Studio Skills, Token/Workspace Export & 10-Page B-End 1-to-N Lo
       expect(v1Snapshot.snapshot.components.map((c) => c.id)).toEqual(["button"]);
 
       // 2. Extend DS with Drawer component + entity-edit-drawer pattern + ddr-0003 and release v0.2.0
-      const dsRoot = path.join(homeDir, "design-systems", "b2b-admin-ds", "main");
+      const dsRoot = path.join(homeDir, "design-systems", "b2b-admin-ds");
       await writeFile(
         path.join(dsRoot, "components", "drawer.component.json"),
         JSON.stringify(
@@ -253,7 +253,7 @@ describe("Linear Studio Skills, Token/Workspace Export & 10-Page B-End 1-to-N Lo
 
       const page11Path = path.join(
         seeded.projectSandboxPath,
-        "src/pages/CustomerDirectoryPage.tsx",
+        "apps/main/src/pages/CustomerDirectoryPage.tsx",
       );
       await writeFile(
         page11Path,
@@ -290,7 +290,7 @@ describe("Linear Studio Skills, Token/Workspace Export & 10-Page B-End 1-to-N Lo
         };
       };
       expect(checkJson.report.floor.syntaxErrors).toEqual([]);
-      expect(checkJson.report.delta.changedPages).toContain("src/pages/CustomerDirectoryPage.tsx");
+      expect(checkJson.report.delta.changedPages).toContain("apps/main/src/pages/CustomerDirectoryPage.tsx");
       expect(checkJson.report.delta.reusedComponents).toEqual(
         expect.arrayContaining(["button", "drawer"]),
       );
@@ -330,7 +330,7 @@ describe("Linear Studio Skills, Token/Workspace Export & 10-Page B-End 1-to-N Lo
           ddrs: Array<{ id: string; status: string }>;
         };
       };
-      expect(projJson.pages).toContain("src/pages/CustomerDirectoryPage.tsx");
+      expect(projJson.pages).toContain("apps/main/src/pages/CustomerDirectoryPage.tsx");
       expect(projJson.pages).toHaveLength(11);
       expect(projJson.designSystemSnapshot.manifest.currentVersion).toBe("0.2.0");
       expect(projJson.designSystemSnapshot.components.map((c) => c.id)).toEqual([

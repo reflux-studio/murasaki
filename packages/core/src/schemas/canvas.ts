@@ -1,8 +1,50 @@
 import { z } from "zod";
 
+export const TargetPlatformSchema = z.enum([
+  "macos-desktop",
+  "win11-desktop",
+  "ubuntu-desktop",
+  "web-desktop",
+  "ios-mobile",
+  "ipados-tablet",
+  "android-mobile",
+  "harmony-mobile",
+  "watchos",
+  "responsive",
+]);
+
+export type TargetPlatform = z.infer<typeof TargetPlatformSchema>;
+
+export const FrameShellSchema = z.enum([
+  "macos-window",
+  "macos-inset",
+  "win11",
+  "ubuntu",
+  "ios-iphone",
+  "ipados",
+  "android",
+  "harmony",
+  "watchos",
+  "web-safari",
+  "none",
+]);
+
+export type FrameShell = z.infer<typeof FrameShellSchema>;
+
+export const CanvasPageKindSchema = z.enum(["page", "ds-language", "ds-collection"]);
+
+export type CanvasPageKind = z.infer<typeof CanvasPageKindSchema>;
+
 export const CanvasPageSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
+  /** Optional parent page/group id for 2-3 level Cascader / tree navigation. */
+  parentId: z.string().min(1).optional(),
+  kind: CanvasPageKindSchema.optional(),
+  /** Optional owning App id; omitted means a cross-app flow page. */
+  appId: z.string().min(1).optional(),
+  /** Optional DesignSystem collection id when kind is "ds-collection". */
+  collectionId: z.string().min(1).optional(),
 });
 
 export type CanvasPage = z.infer<typeof CanvasPageSchema>;
@@ -14,7 +56,11 @@ export type CanvasPage = z.infer<typeof CanvasPageSchema>;
 export const CanvasFrameSchema = z.object({
   page: z.string().min(1),
   title: z.string().min(1),
+  /** Optional owning App id; defaults to its parent page's appId, explicit on cross-app pages. */
+  appId: z.string().min(1).optional(),
   stateTag: z.string().min(1).optional(),
+  /** Optional platform shell chrome rendered by the host frame wrapper (zero contamination of app code). */
+  shell: FrameShellSchema.optional(),
   file: z.string().min(1),
   export: z.string().min(1).optional(),
   props: z.record(z.string(), z.unknown()).optional(),
@@ -78,6 +124,7 @@ export type CanvasDocument = z.infer<typeof CanvasDocumentSchema>;
 export interface DiscoveredModule {
   file: string;
   label: string;
+  appId?: string;
   exports: string[];
   hasDefault: boolean;
 }

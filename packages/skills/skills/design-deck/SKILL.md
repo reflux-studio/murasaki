@@ -11,7 +11,7 @@ Use this skill whenever the user asks to design a **PPT / Keynote slide deck**, 
 
 - **Skip B-end App chrome**: Presentations and posters are standalone visual mediums. Do NOT wrap slides in SaaS sidebars or browser frames.
 - **Visual direction first on Canvas**: Render 2–3 distinct cover/style direction slides side-by-side inside a `choose: true` Canvas group so the user picks the visual direction directly before you author the full deck.
-- **One slide / poster = one Canvas frame**: Place each slide or poster as its own fixed-size frame in `murasaki.canvas.json`.
+- **One slide / poster = one Canvas frame**: Place each slide or poster as its own fixed-size frame in `canvas.json`.
 
 ## Canvas Grid & Proportion Rules
 

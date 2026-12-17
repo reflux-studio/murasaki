@@ -33,7 +33,9 @@ const MURASAKI_AGENTS_MD_CONTENT = `${MURASAKI_AGENTS_MD_MARKER}
 
 You operate inside a single linear workspace for this Project or Design System:
 - \`main/\`: Editable workspace root for the active Project or Design System.
-- \`design-systems/\`: Pinned external Design System snapshots (READ-ONLY).
+  - Project Monorepo layout: \`workspace.json\` (\`apps[]\` with explicit \`targets\` & \`designSystems[]\`), \`canvas.json\` (unified multi-app canvas), \`apps/<appId>/src/pages/\`, \`packages/<pkg>/\` (\`@packages/*\`), and optional local \`design-systems/<dsId>/\`.
+  - Design System layout: \`ds.json\`, \`tokens.json\`, \`foundation/\`, and extensible \`collections/<colId>/\` (default: \`components\`, \`patterns\`, \`exemplars\`, \`motions\`, plus custom collections).
+- \`design-systems/\` (sibling to \`main/\`): Pinned external Design System snapshots (READ-ONLY).
 
 ## Workflow & Editing
 - Start by following the \`using-murasaki\` skill to route between lightweight tweaks and the full design engineering workflow (\`design-discover\` -> \`design-architect\` -> \`design-craft\` -> \`design-audit\` -> Human UAT -> \`design-distill\`, with \`design-revise\` for rework).

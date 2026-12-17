@@ -61,8 +61,10 @@ import {
   type AcpChatMessage,
   type AcpContextPayload,
   type AcpDraftSessionSnapshot,
+  type AcpElementContextOptions,
   type AcpMarkerKind,
   type AcpMarkerMeta,
+  type AcpMessageElementEcho,
   type AcpMessagePart,
   type AcpPermissionRequestView,
   type AcpPlanStep,
@@ -80,6 +82,7 @@ import {
   BASELINE_DRAFT_ID,
   type ManagedSessionState,
   makeDesignSystemBaselineProjectId,
+  type UserTurnIntent,
 } from "./session-types.js";
 import {
   materializeProviderSkills,
@@ -93,8 +96,10 @@ export type {
   AcpConfigOptionView,
   AcpContextPayload,
   AcpDraftSessionSnapshot,
+  AcpElementContextOptions,
   AcpMarkerKind,
   AcpMarkerMeta,
+  AcpMessageElementEcho,
   AcpMessagePart,
   AcpPermissionRequestView,
   AcpPlanStep,
@@ -111,6 +116,7 @@ export type {
   AcpThreadSummary,
   AcpToolCallRecord,
   McpLaunchSpec,
+  UserTurnIntent,
 };
 export {
   appendMessagePart,
@@ -641,7 +647,7 @@ export class AcpSessionManager {
     const assetId = isDs ? projectId.slice(3) : projectId;
 
     const mainDir = await this.timelineService.resolveWorkspaceDir(assetKind, assetId);
-    const workspaceRoot = path.dirname(mainDir);
+    const workspaceRoot = mainDir;
 
     return {
       cwd: workspaceRoot,
@@ -1122,11 +1128,11 @@ export class AcpSessionManager {
     };
     const markerText =
       markerKind === "draft_opened"
-        ? `已开启改稿「${input.title ?? targetDraftId ?? ""}」`
+        ? `已进入「${input.title ?? targetDraftId ?? ""}」`
         : markerKind === "draft_finalized"
           ? `已发布正式版 ${input.versionTag ?? ""}，回到主线`
           : markerKind === "draft_discarded"
-            ? `已放弃改稿「${input.title ?? prevDraftId ?? ""}」，回到主线`
+            ? `已回退「${input.title ?? prevDraftId ?? ""}」，回到主线`
             : targetDraftId
               ? `切换到「${input.title ?? targetDraftId}」`
               : "切换到主线";
@@ -2113,6 +2119,30 @@ export class AcpSessionManager {
     }
 
     const userSeq = this.allocateSeq(state);
+    const echoElements: AcpMessageElementEcho[] = (
+      context.selectedElements && context.selectedElements.length > 0
+        ? context.selectedElements
+        : context.selectedElement
+          ? [context.selectedElement]
+          : []
+    ).map((el) => ({
+      selector: el.selector,
+      tagName: el.tagName,
+      ...(el.componentName ? { componentName: el.componentName } : {}),
+      ...(el.sourceFile ? { sourceFile: el.sourceFile } : {}),
+      ...(el.sourceLine ? { sourceLine: el.sourceLine } : {}),
+      ...(el.bounds ? { bounds: el.bounds } : {}),
+      ...(el.cropImagePath ? { cropImagePath: el.cropImagePath } : {}),
+    }));
+    const echoAttachments =
+      context.attachments && context.attachments.length > 0 ? [...context.attachments] : undefined;
+    const userMetaPayload: Record<string, unknown> = {};
+    if (echoAttachments) userMetaPayload.attachments = echoAttachments;
+    if (echoElements.length > 0) userMetaPayload.elements = echoElements;
+    if (context.intent && context.intent.type !== "chat") userMetaPayload.intent = context.intent;
+    const userMetaJson =
+      Object.keys(userMetaPayload).length > 0 ? JSON.stringify(userMetaPayload) : undefined;
+
     const userMessage: AcpChatMessage = {
       id: `usr-${randomUUID().slice(0, 8)}`,
       seq: userSeq,
@@ -2120,6 +2150,9 @@ export class AcpSessionManager {
       adapterId: state.adapterId,
       model: state.activeModel,
       text: userText.trim(),
+      ...(echoAttachments ? { attachments: echoAttachments } : {}),
+      ...(echoElements.length > 0 ? { elements: echoElements } : {}),
+      ...(context.intent && context.intent.type !== "chat" ? { intent: context.intent } : {}),
       timestamp: new Date().toISOString(),
     };
     state.messages.push(userMessage);
@@ -2131,6 +2164,7 @@ export class AcpSessionManager {
       adapterId: state.adapterId,
       model: state.activeModel,
       text: userMessage.text,
+      ...(userMetaJson ? { markerMetaJson: userMetaJson } : {}),
       timestamp: userMessage.timestamp,
     });
     this.stateDb?.updateThreadTitleIfDefault(state.threadId, userMessage.text);
@@ -2186,9 +2220,7 @@ export class AcpSessionManager {
         context.assetKind !== "design-system" &&
         context.hasDesignSystem === undefined
       ) {
-        const activeBranchDir = state.boundDraftId
-          ? path.join(state.cwd, "drafts", state.boundDraftId)
-          : path.join(state.cwd, "main");
+        const activeBranchDir = state.cwd;
         let hasDs =
           existsSync(path.join(activeBranchDir, "design-system", "tokens.dtcg.json")) ||
           existsSync(path.join(activeBranchDir, "design-system", "foundation", "foundation.json"));
@@ -2221,8 +2253,11 @@ export class AcpSessionManager {
           : context.selectedElement
             ? [context.selectedElement]
             : [];
-      for (const el of multiElements) {
-        if (el.cropImagePath) candidateImages.push(el.cropImagePath);
+      const includeElementCrop = context.elementContextOptions?.includeScreenshot !== false;
+      if (includeElementCrop) {
+        for (const el of multiElements) {
+          if (el.cropImagePath) candidateImages.push(el.cropImagePath);
+        }
       }
       for (const cmt of context.comments ?? []) {
         for (const att of cmt.attachments ?? []) {

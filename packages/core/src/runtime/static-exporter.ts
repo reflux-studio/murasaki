@@ -83,19 +83,21 @@ export async function exportStaticHtmlBundle(options: {
   const stagingDir = path.join(outDir, ".staging");
   await mkdir(stagingDir, { recursive: true });
 
-  // 1. Collect frames from murasaki.canvas.json (or fall back to src/App.tsx)
-  const canvasPath = path.join(workspaceDir, "murasaki.canvas.json");
+  // 1. Collect frames from canvas.json (or fall back to apps/main/src/App.tsx)
+  const canvasPath = path.join(workspaceDir, "canvas.json");
   const targets: Array<{
     id: string;
     title: string;
     file: string;
     exportName?: string;
     props?: Record<string, unknown>;
+    appId?: string;
   }> = [];
 
   if (existsSync(canvasPath)) {
     try {
       const doc = CanvasDocumentSchema.parse(await readJsonFile(canvasPath));
+      const pageAppMap = new Map(doc.pages.map((p) => [p.id, p.appId]));
       for (const [id, frame] of Object.entries(doc.frames)) {
         targets.push({
           id,
@@ -103,6 +105,7 @@ export async function exportStaticHtmlBundle(options: {
           file: frame.file,
           exportName: frame.export,
           props: frame.props,
+          appId: frame.appId ?? pageAppMap.get(frame.page),
         });
       }
     } catch {
@@ -111,9 +114,9 @@ export async function exportStaticHtmlBundle(options: {
   }
 
   if (targets.length === 0) {
-    for (const candidate of ["src/App.tsx", "src/pages/HomePage.tsx"]) {
+    for (const candidate of ["apps/main/src/App.tsx", "apps/main/src/pages/HomePage.tsx"]) {
       if (existsSync(path.join(workspaceDir, candidate))) {
-        targets.push({ id: "index", title: "App", file: candidate });
+        targets.push({ id: "index", title: "App", file: candidate, appId: "main" });
         break;
       }
     }
@@ -135,6 +138,12 @@ export async function exportStaticHtmlBundle(options: {
   const runtimeEntryLines = [
     'import * as React from "react";',
     'import * as ReactJsx from "react/jsx-runtime";',
+    "const ReactJsxDev = {",
+    "  Fragment: ReactJsx.Fragment,",
+    "  jsxDEV(type: unknown, props: unknown, key: unknown, isStaticChildren?: boolean) {",
+    "    return (isStaticChildren ? ReactJsx.jsxs : ReactJsx.jsx)(type, props, key);",
+    "  },",
+    "};",
     'import * as ReactDom from "react-dom";',
     'import * as ReactDomClient from "react-dom/client";',
     'import * as UiSdkCore from "@ui-sdk/core";',
@@ -144,7 +153,7 @@ export async function exportStaticHtmlBundle(options: {
     "window.__MURASAKI_RUNTIME__ = {",
     '  "react": React,',
     '  "react/jsx-runtime": ReactJsx,',
-    '  "react/jsx-dev-runtime": ReactJsx,',
+    '  "react/jsx-dev-runtime": ReactJsxDev,',
     '  "react-dom": ReactDom,',
     '  "react-dom/client": ReactDomClient,',
     '  "@ui-sdk/core": UiSdkCore,',
@@ -174,12 +183,14 @@ export async function exportStaticHtmlBundle(options: {
   });
   await writeFile(path.join(outDir, "runtime.js"), runtimeBuild.outputFiles[0]?.text ?? "", "utf8");
 
-  // 3. Build shared styles.css (including merged multi-DS DTCG tokens + referenced DS Tailwind classes)
-  const srcDir = path.join(workspaceDir, "src");
-  const localDsDir = path.join(workspaceDir, "design-system");
-  const [srcCodeFiles, srcCssFiles, localDsCodeFiles] = await Promise.all([
-    collectFiles(workspaceDir, srcDir, SOURCE_CODE_RE),
-    collectFiles(workspaceDir, srcDir, CSS_FILE_RE),
+  // 3. Build shared styles.css (Tailwind + workspace CSS) and per-app token CSS
+  const appsDir = path.join(workspaceDir, "apps");
+  const packagesDir = path.join(workspaceDir, "packages");
+  const localDsDir = path.join(workspaceDir, "design-systems");
+  const [appsCodeFiles, appsCssFiles, pkgsCodeFiles, localDsCodeFiles] = await Promise.all([
+    collectFiles(workspaceDir, appsDir, SOURCE_CODE_RE),
+    collectFiles(workspaceDir, appsDir, CSS_FILE_RE),
+    collectFiles(workspaceDir, packagesDir, SOURCE_CODE_RE),
     collectFiles(workspaceDir, localDsDir, SOURCE_CODE_RE),
   ]);
   const upstreamCodeAbs: string[] = [];
@@ -191,26 +202,19 @@ export async function exportStaticHtmlBundle(options: {
   }
   const [codeTexts, cssParts] = await Promise.all([
     Promise.all([
-      ...srcCodeFiles.map((f) => readFile(path.join(workspaceDir, f), "utf8").catch(() => "")),
+      ...appsCodeFiles.map((f) => readFile(path.join(workspaceDir, f), "utf8").catch(() => "")),
+      ...pkgsCodeFiles.map((f) => readFile(path.join(workspaceDir, f), "utf8").catch(() => "")),
       ...localDsCodeFiles.map((f) => readFile(path.join(workspaceDir, f), "utf8").catch(() => "")),
       ...upstreamCodeAbs.map((abs) => readFile(abs, "utf8").catch(() => "")),
     ]),
     Promise.all(
-      srcCssFiles.map(async (f) =>
+      appsCssFiles.map(async (f) =>
         (await readFile(path.join(workspaceDir, f), "utf8").catch(() => ""))
           .replace(/@import\s+["']tailwindcss["'];?\s*/g, "")
           .trim(),
       ),
     ),
   ]);
-  let mergedTokensCss = "";
-  if (resolvedDs && Object.keys(resolvedDs.snapshot.tokens).length > 0) {
-    try {
-      mergedTokensCss = exportDtcgTokens(resolvedDs.snapshot.tokens as never, "css");
-    } catch {
-      mergedTokensCss = "";
-    }
-  }
   let twCss = "";
   try {
     const tw = await compileTailwind('@import "tailwindcss";', {
@@ -223,9 +227,33 @@ export async function exportStaticHtmlBundle(options: {
   }
   await writeFile(
     path.join(outDir, "styles.css"),
-    [twCss, mergedTokensCss, ...cssParts].filter(Boolean).join("\n\n"),
+    [twCss, ...cssParts].filter(Boolean).join("\n\n"),
     "utf8",
   );
+
+  const appTokenCssFiles = new Map<string, string>();
+  const uniqueAppIds = new Set(targets.map((t) => t.appId ?? "__default__"));
+  for (const appKey of uniqueAppIds) {
+    const appResolved =
+      appKey === "__default__"
+        ? resolvedDs
+        : await resolveWorkspaceDesignSystem({
+            workspaceDir,
+            homeDir: options.homeDir,
+            appId: appKey,
+          }).catch(() => null);
+    let tokensCss = "";
+    if (appResolved && Object.keys(appResolved.snapshot.tokens).length > 0) {
+      try {
+        tokensCss = exportDtcgTokens(appResolved.snapshot.tokens as never, "css");
+      } catch {
+        tokensCss = "";
+      }
+    }
+    const fileName = appKey === "__default__" ? "tokens.css" : `tokens-${sanitizeSlug(appKey)}.css`;
+    await writeFile(path.join(outDir, fileName), tokensCss, "utf8");
+    appTokenCssFiles.set(appKey, fileName);
+  }
 
   // 4. Build standalone routes map & per-frame IIFE bundles
   const routes: Record<string, string> = {};
@@ -235,9 +263,40 @@ export async function exportStaticHtmlBundle(options: {
     routes[target.file] = `./${slug}.html`;
   }
 
+  const packagesRootAbs = path.resolve(workspaceDir, "packages");
+  const resolvePackageEntry = (subpath: string): string | null => {
+    const clean = subpath.replace(/^\/+/, "");
+    if (!clean) return null;
+    const baseAbs = path.resolve(packagesRootAbs, clean);
+    const rel = path.relative(packagesRootAbs, baseAbs);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null;
+    const candidates = [
+      baseAbs,
+      `${baseAbs}.tsx`,
+      `${baseAbs}.ts`,
+      `${baseAbs}.jsx`,
+      `${baseAbs}.js`,
+      path.join(baseAbs, "index.tsx"),
+      path.join(baseAbs, "index.ts"),
+      path.join(baseAbs, "index.jsx"),
+      path.join(baseAbs, "index.js"),
+    ];
+    for (const candidate of candidates) {
+      if (existsSync(candidate)) {
+        return candidate;
+      }
+    }
+    return null;
+  };
+
   const runtimePlugin: esbuild.Plugin = {
     name: "murasaki-offline-runtime",
     setup(build) {
+      build.onResolve({ filter: /^@packages\// }, (args) => {
+        const sub = args.path.slice("@packages/".length);
+        const hit = resolvePackageEntry(sub);
+        return hit ? { path: hit } : null;
+      });
       build.onResolve({ filter: /^@ds\// }, (args) => {
         const sub = args.path.slice("@ds/".length);
         const slashIdx = sub.indexOf("/");
@@ -246,9 +305,10 @@ export async function exportStaticHtmlBundle(options: {
         }
         const sourceId = sub.slice(0, slashIdx);
         const compSubpath = sub.slice(slashIdx + 1);
-        if (sourceId === "local") {
+        const local = resolvedDs?.localDesignSystems.find((l) => l.id === sourceId);
+        if (local) {
           const localHit = resolveCodeReactFile(
-            path.join(workspaceDir, "design-system", "code", "react"),
+            path.join(local.rootDir, "code", "react"),
             compSubpath,
           );
           if (localHit) return { path: localHit.absPath };
@@ -313,6 +373,7 @@ if (Target) {
         logLevel: "silent",
       });
 
+      const tokenCssFile = appTokenCssFiles.get(target.appId ?? "__default__") ?? "tokens.css";
       const frameHtml = `<!doctype html>
 <html lang="en">
   <head>
@@ -320,6 +381,7 @@ if (Target) {
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>${target.title.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</title>
     <link rel="stylesheet" href="../styles.css" />
+    <link rel="stylesheet" href="../${tokenCssFile}" />
   </head>
   <body>
     <div id="root"></div>

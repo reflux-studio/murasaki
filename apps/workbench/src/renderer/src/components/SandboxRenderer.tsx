@@ -84,6 +84,12 @@ export interface SandboxCommentRegion {
   clientBounds?: { x: number; y: number; width: number; height: number };
 }
 
+export interface SandboxCommentAnchorRect {
+  visible: boolean;
+  inViewport: boolean;
+  rect: { x: number; y: number; width: number; height: number } | null;
+}
+
 export interface SandboxRendererProps {
   /** Preview server base URL (e.g. http://127.0.0.1:PORT). */
   serverUrl?: string;
@@ -93,6 +99,8 @@ export interface SandboxRendererProps {
   src?: string;
   /** Optional DS source layer (`local` or upstream `<dsId>`) for merged DS preview. */
   source?: string;
+  /** Optional App id (`workspace.json#apps[].id`) for strict per-app token isolation. */
+  appId?: string;
   mode?: RenderMode;
   title: string;
   label?: string;
@@ -100,12 +108,17 @@ export interface SandboxRendererProps {
   interactionMode?: SandboxInteractionMode;
   selectedSelectors?: string[];
   commentSelectedSelector?: string | null;
+  /** Freeze CSS/WAAPI/rAF/timers inside the iframe during human attention (D19). */
+  frozen?: boolean;
+  /** Element comment anchors to live-track inside the iframe (D18). */
+  commentAnchors?: Array<{ id: string; selector: string }>;
   interactive?: boolean;
   className?: string;
   onReady?: () => void;
   onSelectElement?: (payload: SandboxSelectedElement) => void;
   onCommentElement?: (payload: SandboxSelectedElement) => void;
   onCommentRegion?: (payload: SandboxCommentRegion) => void;
+  onCommentAnchorRects?: (rects: Record<string, SandboxCommentAnchorRect>) => void;
   onConsoleError?: (message: string) => void;
   onRenderError?: (payload: { file: string; error: string }) => void;
   onRequestAgentFix?: (payload: { file: string; error: string }) => void;
@@ -133,6 +146,7 @@ function buildRenderUrl(
   label?: string,
   title?: string,
   source?: string,
+  appId?: string,
 ): string {
   const params = new URLSearchParams();
   params.set("file", file);
@@ -141,6 +155,7 @@ function buildRenderUrl(
   if (label) params.set("label", label);
   if (title) params.set("title", title);
   if (source) params.set("source", source);
+  if (appId) params.set("appId", appId);
   return `${serverUrl.replace(/\/+$/, "")}/__murasaki/render?${params.toString()}`;
 }
 
@@ -158,6 +173,7 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
       target,
       src: rawSrc,
       source,
+      appId,
       mode = "canvas",
       title,
       label,
@@ -165,12 +181,15 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
       interactionMode,
       selectedSelectors,
       commentSelectedSelector,
+      frozen = false,
+      commentAnchors,
       interactive = true,
       className,
       onReady,
       onSelectElement,
       onCommentElement,
       onCommentRegion,
+      onCommentAnchorRects,
       onConsoleError,
       onRenderError,
       onRequestAgentFix,
@@ -213,11 +232,18 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
     const commentSelectedSelectorRef = useRef<string | null>(commentSelectedSelector ?? null);
     commentSelectedSelectorRef.current = commentSelectedSelector ?? null;
 
+    const frozenRef = useRef<boolean>(frozen);
+    frozenRef.current = frozen;
+
+    const commentAnchorsRef = useRef<Array<{ id: string; selector: string }>>(commentAnchors ?? []);
+    commentAnchorsRef.current = commentAnchors ?? [];
+
     const callbacksRef = useRef({
       onReady,
       onSelectElement,
       onCommentElement,
       onCommentRegion,
+      onCommentAnchorRects,
       onConsoleError,
       onRenderError,
       onRequestAgentFix,
@@ -233,6 +259,7 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
       onSelectElement,
       onCommentElement,
       onCommentRegion,
+      onCommentAnchorRects,
       onConsoleError,
       onRenderError,
       onRequestAgentFix,
@@ -251,10 +278,19 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
     const resolvedBaseSrc = useMemo(() => {
       if (rawSrc) return rawSrc;
       if (serverUrl && targetFile) {
-        return buildRenderUrl(serverUrl, targetFile, targetExport, mode, label, title, source);
+        return buildRenderUrl(
+          serverUrl,
+          targetFile,
+          targetExport,
+          mode,
+          label,
+          title,
+          source,
+          appId,
+        );
       }
       return "";
-    }, [rawSrc, serverUrl, targetFile, targetExport, mode, label, title, source]);
+    }, [rawSrc, serverUrl, targetFile, targetExport, mode, label, title, source, appId]);
 
     const expectedOrigin = useMemo(() => {
       if (!resolvedBaseSrc) return "";
@@ -283,6 +319,8 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
         selector: commentSelectedSelectorRef.current,
       });
       postToFrame({ type: "set-selected-selectors", selectors: selectedSelectorsRef.current });
+      postToFrame({ type: "set-frozen", frozen: frozenRef.current });
+      postToFrame({ type: "set-comment-anchors", anchors: commentAnchorsRef.current });
     }, [postToFrame]);
 
     useImperativeHandle(
@@ -422,6 +460,28 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
     }, [selectorsKey, postToFrame]);
 
     useEffect(() => {
+      postToFrame({ type: "set-frozen", frozen });
+    }, [frozen, postToFrame]);
+
+    const anchorsKey = JSON.stringify(commentAnchors ?? []);
+    useEffect(() => {
+      void anchorsKey;
+      postToFrame({ type: "set-comment-anchors", anchors: commentAnchorsRef.current });
+    }, [anchorsKey, postToFrame]);
+
+    // Allow host capture pipeline (canvas-slice) to temporarily hide inspect overlay before captureCrop (D12)
+    useEffect(() => {
+      const onOverlayVisible = (ev: Event) => {
+        const visible = (ev as CustomEvent<{ visible?: boolean }>).detail?.visible !== false;
+        postToFrame({ type: "set-overlay-visible", visible });
+      };
+      window.addEventListener("murasaki:set-overlay-visible", onOverlayVisible);
+      return () => {
+        window.removeEventListener("murasaki:set-overlay-visible", onOverlayVisible);
+      };
+    }, [postToFrame]);
+
+    useEffect(() => {
       if (!expectedOrigin) return;
 
       const handleMessage = (event: MessageEvent) => {
@@ -518,6 +578,14 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
                 ...rawPayload,
                 ...(clientBounds ? { clientBounds } : {}),
               });
+            }
+            break;
+          }
+          case "comment-anchor-rects": {
+            if (data.rects && typeof data.rects === "object") {
+              callbacksRef.current.onCommentAnchorRects?.(
+                data.rects as Record<string, SandboxCommentAnchorRect>,
+              );
             }
             break;
           }

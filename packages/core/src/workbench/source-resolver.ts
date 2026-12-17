@@ -17,11 +17,31 @@ export interface SourceLocation {
   approximate: boolean;
 }
 
+export interface ElementAncestorNode {
+  selector: string;
+  label: string;
+  tagName: string;
+  componentName?: string;
+  isDesignSystem?: boolean;
+}
+
+export interface ElementBoxModel {
+  margin: [number, number, number, number];
+  padding: [number, number, number, number];
+  border: [number, number, number, number];
+}
+
+export interface ElementSizingMode {
+  width: "Fill" | "Hug" | "Fixed";
+  height: "Fill" | "Hug" | "Fixed";
+}
+
 export interface SelectedElementAnchor {
   selector: string;
   tagName: string;
   componentName?: string;
   productComponentId?: string;
+  isDesignSystem?: boolean;
   sourceFile?: string;
   sourceLine?: number;
   sourceColumn?: number;
@@ -32,6 +52,9 @@ export interface SelectedElementAnchor {
     width: number;
     height: number;
   };
+  sizingMode?: ElementSizingMode;
+  boxModel?: ElementBoxModel;
+  ancestors?: ElementAncestorNode[];
   computedStyles?: Record<string, string>;
   domSnippet?: string;
   cropImagePath?: string;
@@ -39,6 +62,51 @@ export interface SelectedElementAnchor {
   sourceUrl?: string;
   compiledLine?: number;
   compiledColumn?: number;
+}
+
+/**
+ * Fold 4-side CSS box values (top, right, bottom, left) into minimal CSS shorthand.
+ */
+export function collapseCssBox(t: string, r: string, b: string, l: string): string {
+  const vals = [t, r, b, l].map((v) => v.trim() || "0px");
+  if (vals[0] === vals[1] && vals[1] === vals[2] && vals[2] === vals[3]) {
+    return vals[0] ?? "0px";
+  }
+  if (vals[0] === vals[2] && vals[1] === vals[3]) {
+    return `${vals[0]} ${vals[1]}`;
+  }
+  if (vals[1] === vals[3]) {
+    return `${vals[0]} ${vals[1]} ${vals[2]}`;
+  }
+  return vals.join(" ");
+}
+
+/**
+ * Compress raw HTML into a high-signal semantic skeleton:
+ * - strips <script>, <style>, and data: URIs
+ * - collapses inline <svg> bodies to <svg width="..." height="..."/>
+ * - applies 80% head / 20% tail truncation when exceeding maxChars
+ */
+export function compressDomHtml(rawHtml: string, maxChars = 2500): string {
+  let cleaned = rawHtml
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "")
+    .replace(/(src|href)=(['"])data:[^'"]+\2/gi, "$1=$2data:redacted$2")
+    .replace(/<svg\b([^>]*)>[\s\S]*?<\/svg>/gi, (_match, attrs: string) => {
+      const wMatch = /\bwidth=(['"])([^'"]+)\1/i.exec(attrs);
+      const hMatch = /\bheight=(['"])([^'"]+)\1/i.exec(attrs);
+      const parts: string[] = [];
+      if (wMatch?.[2]) parts.push(`width="${wMatch[2]}"`);
+      if (hMatch?.[2]) parts.push(`height="${hMatch[2]}"`);
+      return `<svg${parts.length > 0 ? ` ${parts.join(" ")}` : ""} />`;
+    })
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  if (cleaned.length <= maxChars) return cleaned;
+  const headLen = Math.floor(maxChars * 0.8);
+  const tailLen = Math.max(0, maxChars - headLen - 16);
+  cleaned = `${cleaned.slice(0, headLen)}…[omitted]…${tailLen > 0 ? cleaned.slice(-tailLen) : ""}`;
+  return cleaned;
 }
 
 export interface DomNodeSnapshot {
@@ -211,6 +279,10 @@ export async function resolveElementToWorkspaceSource(
     productComponentId?: string;
     textSnippet?: string;
     bounds?: { x: number; y: number; width: number; height: number };
+    isDesignSystem?: boolean;
+    sizingMode?: ElementSizingMode;
+    boxModel?: ElementBoxModel;
+    ancestors?: ElementAncestorNode[];
     computedStyles?: Record<string, string>;
     domSnippet?: string;
     cropImagePath?: string;
@@ -224,10 +296,14 @@ export async function resolveElementToWorkspaceSource(
     tagName: payload.tagName ?? "div",
     componentName: payload.componentName,
     productComponentId: payload.productComponentId,
+    isDesignSystem: payload.isDesignSystem ?? Boolean(payload.productComponentId),
     textSnippet: payload.textSnippet ?? "",
     bounds: payload.bounds ?? { x: 0, y: 0, width: 0, height: 0 },
+    sizingMode: payload.sizingMode,
+    boxModel: payload.boxModel,
+    ancestors: payload.ancestors,
     computedStyles: payload.computedStyles,
-    domSnippet: payload.domSnippet ? payload.domSnippet.slice(0, 2000) : undefined,
+    domSnippet: payload.domSnippet ? compressDomHtml(payload.domSnippet, 2500) : undefined,
     cropImagePath: payload.cropImagePath,
     debugStack: payload.debugStack,
   };
@@ -313,7 +389,7 @@ export async function resolveElementToWorkspaceSource(
       }
     }
 
-    const manifestPath = path.join(projectRoot, "murasaki.project.json");
+    const manifestPath = path.join(projectRoot, "workspace.json");
     if (existsSync(manifestPath)) {
       try {
         const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as {
@@ -416,8 +492,53 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
     zIndex: "2147483644",
   });
 
+  const hoverBoxModelContainer = document.createElement("div");
+  hoverBoxModelContainer.setAttribute("data-murasaki-overlay", "hover-box-model");
+  Object.assign(hoverBoxModelContainer.style, {
+    position: "fixed",
+    inset: "0",
+    pointerEvents: "none",
+    zIndex: "2147483644",
+  });
+
+  function renderBoxModelStrips(parent, rect, bm) {
+    if (!bm) return;
+    const [mt, mr, mb, ml] = bm.margin || [0, 0, 0, 0];
+    const [pt, pr, pb, pl] = bm.padding || [0, 0, 0, 0];
+    const [bt, br, bb, bl] = bm.border || [0, 0, 0, 0];
+    const addRect = (x, y, w, h, bg) => {
+      if (w <= 0 || h <= 0) return;
+      const d = document.createElement("div");
+      Object.assign(d.style, {
+        position: "fixed",
+        left: x + "px",
+        top: y + "px",
+        width: w + "px",
+        height: h + "px",
+        background: bg,
+        pointerEvents: "none",
+      });
+      parent.appendChild(d);
+    };
+    const marginBg = "rgba(246, 178, 107, 0.35)";
+    const paddingBg = "rgba(147, 196, 125, 0.35)";
+    if (mt > 0) addRect(rect.left - ml, rect.top - mt, rect.width + ml + mr, mt, marginBg);
+    if (mb > 0) addRect(rect.left - ml, rect.bottom, rect.width + ml + mr, mb, marginBg);
+    if (ml > 0) addRect(rect.left - ml, rect.top, ml, rect.height, marginBg);
+    if (mr > 0) addRect(rect.right, rect.top, mr, rect.height, marginBg);
+    const innerL = rect.left + bl;
+    const innerT = rect.top + bt;
+    const innerW = Math.max(0, rect.width - bl - br);
+    const innerH = Math.max(0, rect.height - bt - bb);
+    if (pt > 0) addRect(innerL, innerT, innerW, pt, paddingBg);
+    if (pb > 0) addRect(innerL, innerT + innerH - pb, innerW, pb, paddingBg);
+    if (pl > 0) addRect(innerL, innerT + pt, pl, Math.max(0, innerH - pt - pb), paddingBg);
+    if (pr > 0) addRect(innerL + innerW - pr, innerT + pt, pr, Math.max(0, innerH - pt - pb), paddingBg);
+  }
+
   function ensureOverlaysMounted() {
     if (!document.body) return;
+    if (!hoverBoxModelContainer.isConnected) document.body.appendChild(hoverBoxModelContainer);
     if (!selectionContainer.isConnected) document.body.appendChild(selectionContainer);
     if (!hoverBox.isConnected) document.body.appendChild(hoverBox);
     if (!hoverLabel.isConnected) document.body.appendChild(hoverLabel);
@@ -481,7 +602,8 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
       return;
     }
     if (interactionMode !== "inspect" || selectedSelectors.length === 0) return;
-    for (const selector of selectedSelectors) {
+    for (let idx = 0; idx < selectedSelectors.length; idx++) {
+      const selector = selectedSelectors[idx];
       let el = null;
       try {
         el = document.querySelector(selector);
@@ -491,6 +613,11 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
       if (!el) continue;
       const rect = el.getBoundingClientRect();
       if (rect.width <= 0 && rect.height <= 0) continue;
+      const meta = extractReactMeta(el);
+      const isDs = Boolean(meta.productComponentId);
+      const accent = isDs ? "#9747FF" : "#0D99FF";
+      const bgTint = isDs ? "rgba(151, 71, 255, 0.06)" : "rgba(13, 153, 255, 0.06)";
+      renderBoxModelStrips(selectionContainer, rect, extractBoxModel(el));
       const box = document.createElement("div");
       box.setAttribute("data-murasaki-overlay", "selected-item");
       box.setAttribute("data-murasaki-selected-selector", selector);
@@ -500,12 +627,71 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
         top: rect.top + "px",
         width: Math.max(4, rect.width) + "px",
         height: Math.max(4, rect.height) + "px",
-        border: "2px solid #0D99FF",
-        background: "rgba(13, 153, 255, 0.06)",
-        borderRadius: "3px",
+        border: "1.5px solid " + accent,
+        background: bgTint,
         boxSizing: "border-box",
       });
+      const corners = [
+        { left: "-4px", top: "-4px" },
+        { right: "-4px", top: "-4px" },
+        { left: "-4px", bottom: "-4px" },
+        { right: "-4px", bottom: "-4px" },
+      ];
+      for (const c of corners) {
+        const handle = document.createElement("div");
+        Object.assign(handle.style, {
+          position: "absolute",
+          width: "7px",
+          height: "7px",
+          background: "#ffffff",
+          border: "1.5px solid " + accent,
+          borderRadius: "1px",
+          boxSizing: "border-box",
+          ...c,
+        });
+        box.appendChild(handle);
+      }
+      if (selectedSelectors.length > 1) {
+        const num = document.createElement("div");
+        num.textContent = String(idx + 1);
+        Object.assign(num.style, {
+          position: "absolute",
+          left: "-8px",
+          top: "-8px",
+          width: "16px",
+          height: "16px",
+          borderRadius: "999px",
+          background: accent,
+          color: "#ffffff",
+          fontSize: "10px",
+          fontWeight: "600",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          boxShadow: "0 1px 2px rgba(0,0,0,0.2)",
+        });
+        box.appendChild(num);
+      }
+      const sizing = inferSizingMode(el);
+      const pill = document.createElement("div");
+      pill.textContent = Math.round(rect.width) + " " + sizing.width + " × " + Math.round(rect.height) + " " + sizing.height;
+      Object.assign(pill.style, {
+        position: "fixed",
+        left: Math.round(rect.left + rect.width / 2) + "px",
+        top: Math.min(window.innerHeight - 24, Math.round(rect.bottom + 6)) + "px",
+        transform: "translateX(-50%)",
+        background: accent,
+        color: "#ffffff",
+        fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+        fontSize: "10px",
+        fontWeight: "600",
+        padding: "2px 6px",
+        borderRadius: "3px",
+        whiteSpace: "nowrap",
+        boxShadow: "0 1px 4px rgba(0, 0, 0, 0.18)",
+      });
       selectionContainer.appendChild(box);
+      selectionContainer.appendChild(pill);
     }
   }
 
@@ -625,6 +811,62 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
     return el.tagName.toLowerCase();
   }
 
+  function collapseBox4(t, r, b, l) {
+    const vals = [t, r, b, l].map((v) => String(v || "0px").trim());
+    if (vals[0] === vals[1] && vals[1] === vals[2] && vals[2] === vals[3]) return vals[0];
+    if (vals[0] === vals[2] && vals[1] === vals[3]) return vals[0] + " " + vals[1];
+    if (vals[1] === vals[3]) return vals[0] + " " + vals[1] + " " + vals[2];
+    return vals.join(" ");
+  }
+
+  function inferSizingMode(el) {
+    const cs = window.getComputedStyle(el);
+    const styleW = el.style?.width || "";
+    const styleH = el.style?.height || "";
+    const cls = typeof el.className === "string" ? el.className : "";
+    const width =
+      styleW === "100%" || /\b(w-full|flex-1|grow)\b/.test(cls) || cs.flexGrow === "1"
+        ? "Fill"
+        : /\b(w-fit|w-auto)\b/.test(cls) || cs.display.startsWith("inline")
+          ? "Hug"
+          : "Fixed";
+    const height =
+      styleH === "100%" || /\b(h-full)\b/.test(cls)
+        ? "Fill"
+        : /\b(h-fit|h-auto)\b/.test(cls) || !styleH
+          ? "Hug"
+          : "Fixed";
+    return { width, height };
+  }
+
+  function extractBoxModel(el) {
+    const cs = window.getComputedStyle(el);
+    const n = (v) => Math.round(Number.parseFloat(v) || 0);
+    return {
+      margin: [n(cs.marginTop), n(cs.marginRight), n(cs.marginBottom), n(cs.marginLeft)],
+      padding: [n(cs.paddingTop), n(cs.paddingRight), n(cs.paddingBottom), n(cs.paddingLeft)],
+      border: [n(cs.borderTopWidth), n(cs.borderRightWidth), n(cs.borderBottomWidth), n(cs.borderLeftWidth)],
+    };
+  }
+
+  function extractAncestors(el) {
+    const out = [];
+    let cur = el.parentElement;
+    while (cur && cur !== document.body && cur !== document.documentElement && out.length < 6) {
+      const meta = extractReactMeta(cur);
+      const label = meta.productComponentId || meta.componentName || cur.tagName.toLowerCase();
+      out.unshift({
+        selector: buildSelector(cur),
+        label,
+        tagName: cur.tagName.toLowerCase(),
+        componentName: meta.componentName || meta.productComponentId,
+        isDesignSystem: Boolean(meta.productComponentId),
+      });
+      cur = cur.parentElement;
+    }
+    return out;
+  }
+
   function extractDenoisedStyles(el) {
     const cs = window.getComputedStyle(el);
     if (!cs) return undefined;
@@ -635,8 +877,6 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
       "justifyContent",
       "alignItems",
       "gap",
-      "padding",
-      "margin",
       "width",
       "height",
       "fontFamily",
@@ -646,7 +886,6 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
       "color",
       "backgroundColor",
       "border",
-      "borderRadius",
       "boxShadow",
       "opacity",
     ];
@@ -674,6 +913,12 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
       if ((prop === "justifyContent" || prop === "alignItems" || prop === "gap") && !String(cs.display).includes("flex") && !String(cs.display).includes("grid")) continue;
       out[prop] = val;
     }
+    const foldedPadding = collapseBox4(cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft);
+    if (foldedPadding && foldedPadding !== "0px") out.padding = foldedPadding;
+    const foldedMargin = collapseBox4(cs.marginTop, cs.marginRight, cs.marginBottom, cs.marginLeft);
+    if (foldedMargin && foldedMargin !== "0px") out.margin = foldedMargin;
+    const foldedRadius = collapseBox4(cs.borderTopLeftRadius, cs.borderTopRightRadius, cs.borderBottomRightRadius, cs.borderBottomLeftRadius);
+    if (foldedRadius && foldedRadius !== "0px") out.borderRadius = foldedRadius;
     return Object.keys(out).length > 0 ? out : undefined;
   }
 
@@ -683,8 +928,18 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
       if (clone instanceof Element) {
         clone.querySelectorAll("script, style").forEach((n) => n.remove());
         clone.querySelectorAll("[src^='data:']").forEach((n) => n.setAttribute("src", "data:redacted"));
-        const html = clone.outerHTML || "";
-        return html.length > 2000 ? html.slice(0, 1985) + "…[truncated]" : html;
+        clone.querySelectorAll("svg").forEach((svg) => {
+          const w = svg.getAttribute("width") || "";
+          const h = svg.getAttribute("height") || "";
+          svg.innerHTML = "";
+          if (w) svg.setAttribute("width", w);
+          if (h) svg.setAttribute("height", h);
+        });
+        const html = (clone.outerHTML || "").replace(/\\s{2,}/g, " ").trim();
+        if (html.length <= 2500) return html;
+        const headLen = Math.floor(2500 * 0.8);
+        const tailLen = 2500 - headLen - 16;
+        return html.slice(0, headLen) + "…[omitted]…" + html.slice(-tailLen);
       }
     } catch {
       // ignore clone errors
@@ -700,9 +955,13 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
       tagName: el.tagName.toLowerCase(),
       componentName: meta.componentName || (meta.productComponentId ? meta.productComponentId : undefined),
       productComponentId: meta.productComponentId,
+      isDesignSystem: Boolean(meta.productComponentId),
       dataSource: meta.dataSource,
       debugStack: meta.debugStack,
       textSnippet: (el.textContent || "").trim().slice(0, 120),
+      sizingMode: inferSizingMode(el),
+      boxModel: extractBoxModel(el),
+      ancestors: extractAncestors(el),
       computedStyles: extractDenoisedStyles(el),
       domSnippet: extractDomSnippet(el),
       bounds: {
@@ -763,6 +1022,10 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
     const bgTint =
       interactionMode === "comment" ? "rgba(217, 119, 6, 0.08)" : "rgba(13, 153, 255, 0.08)";
 
+    hoverBoxModelContainer.innerHTML = "";
+    if (interactionMode === "inspect") {
+      renderBoxModelStrips(hoverBoxModelContainer, rect, extractBoxModel(target));
+    }
     Object.assign(hoverBox.style, {
       display: "block",
       border: "1.5px solid " + accent,
@@ -782,6 +1045,7 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
   }, true);
 
   document.addEventListener("mouseleave", () => {
+    hoverBoxModelContainer.innerHTML = "";
     hoverBox.style.display = "none";
     hoverLabel.style.display = "none";
     regionBox.style.display = "none";
@@ -895,6 +1159,7 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
         commentSelectedEl = null;
       }
       if (next === "off") {
+        hoverBoxModelContainer.innerHTML = "";
         hoverBox.style.display = "none";
         hoverLabel.style.display = "none";
         regionBox.style.display = "none";
@@ -931,6 +1196,15 @@ export function createInspectorOverlayScript(options: { selectionEnabled?: boole
       }
       renderSelectedOutlines();
       return commentSelectedSelector;
+    },
+    setOverlayVisible(visible) {
+      const display = visible ? "" : "none";
+      hoverBoxModelContainer.style.display = display;
+      selectionContainer.style.display = display;
+      hoverBox.style.display = visible ? hoverBox.style.display : "none";
+      hoverLabel.style.display = visible ? hoverLabel.style.display : "none";
+      regionBox.style.display = visible ? regionBox.style.display : "none";
+      return Boolean(visible);
     },
     setSelectedSelectors(selectors) {
       selectedSelectors = Array.isArray(selectors)
@@ -1026,6 +1300,13 @@ export function createPreviewBridgeScript(): string {
   }
   window.__murasakiBridgeInstalled = true;
 
+  let renderMode = "canvas";
+  try {
+    renderMode = new URLSearchParams(window.location.search).get("mode") || "canvas";
+  } catch {
+    renderMode = "canvas";
+  }
+
   const postToHost = (payload) => {
     try {
       if (window.parent && window.parent !== window) {
@@ -1035,6 +1316,25 @@ export function createPreviewBridgeScript(): string {
       // Ignore detached parent frame errors
     }
   };
+
+  // Intercept raw <a href> navigation in canvas/component mode so frames stay on their current screen
+  document.addEventListener(
+    "click",
+    (event) => {
+      if (renderMode === "present" || renderMode === "standalone") return;
+      if (window.__murasakiInspector?.isSelectionMode?.()) return;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const anchor = target.closest("a[href]");
+      if (!anchor) return;
+      const href = (anchor.getAttribute("href") || "").trim();
+      if (!href || href.startsWith("#") || href.startsWith("javascript:")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      postToHost({ type: "navigate-intent", to: href });
+    },
+    true,
+  );
 
   const formatArg = (arg) => {
     if (arg instanceof Error) {
@@ -1136,10 +1436,205 @@ export function createPreviewBridgeScript(): string {
     );
   };
 
+  // D19: Human-Attention Auto-Freeze controller (pauses CSS/WAAPI/rAF/timers seamlessly on demand)
+  let isFrozen = false;
+  const pausedAnimations = new Set();
+  const queuedRafCallbacks = [];
+  const deferredTimerCallbacks = [];
+  const origRaf = window.requestAnimationFrame.bind(window);
+  const origCancelRaf = window.cancelAnimationFrame.bind(window);
+  const origSetTimeout = window.setTimeout.bind(window);
+  const origSetInterval = window.setInterval.bind(window);
+  const freezeStyleId = "__murasaki_freeze_style__";
+
+  const ensureFreezeStyle = () => {
+    if (document.getElementById(freezeStyleId) || !document.head) return;
+    const st = document.createElement("style");
+    st.id = freezeStyleId;
+    st.textContent =
+      ".murasaki-frozen, .murasaki-frozen *, .murasaki-frozen *::before, .murasaki-frozen *::after { animation-play-state: paused !important; transition-duration: 0s !important; scroll-behavior: auto !important; }";
+    document.head.appendChild(st);
+  };
+
+  window.requestAnimationFrame = (cb) => {
+    if (isFrozen) {
+      const entry = { cb, cancelled: false };
+      queuedRafCallbacks.push(entry);
+      return -queuedRafCallbacks.length;
+    }
+    return origRaf(cb);
+  };
+  window.cancelAnimationFrame = (id) => {
+    if (typeof id === "number" && id < 0) {
+      const entry = queuedRafCallbacks[-id - 1];
+      if (entry) entry.cancelled = true;
+      return;
+    }
+    origCancelRaf(id);
+  };
+  window.setTimeout = (fn, delay, ...args) => {
+    if (typeof fn !== "function") return origSetTimeout(fn, delay, ...args);
+    return origSetTimeout(() => {
+      if (isFrozen) {
+        deferredTimerCallbacks.push(() => fn(...args));
+      } else {
+        fn(...args);
+      }
+    }, delay);
+  };
+  window.setInterval = (fn, delay, ...args) => {
+    if (typeof fn !== "function") return origSetInterval(fn, delay, ...args);
+    return origSetInterval(() => {
+      if (!isFrozen) fn(...args);
+    }, delay);
+  };
+
+  const setFrozenState = (nextFrozen) => {
+    const target = Boolean(nextFrozen);
+    if (target === isFrozen) return;
+    isFrozen = target;
+    ensureFreezeStyle();
+    if (isFrozen) {
+      document.documentElement?.classList.add("murasaki-frozen");
+      if (typeof document.getAnimations === "function") {
+        for (const anim of document.getAnimations()) {
+          try {
+            if (anim.playState === "running") {
+              anim.pause();
+              pausedAnimations.add(anim);
+            }
+          } catch {}
+        }
+      }
+    } else {
+      document.documentElement?.classList.remove("murasaki-frozen");
+      for (const anim of pausedAnimations) {
+        try {
+          if (anim.playState === "paused") anim.play();
+        } catch {}
+      }
+      pausedAnimations.clear();
+      const pendingRafs = queuedRafCallbacks.splice(0, queuedRafCallbacks.length);
+      for (const entry of pendingRafs) {
+        if (!entry.cancelled) origRaf(entry.cb);
+      }
+      const pendingTimers = deferredTimerCallbacks.splice(0, deferredTimerCallbacks.length);
+      for (const fn of pendingTimers) {
+        try {
+          fn();
+        } catch {}
+      }
+      scheduleAnchorSync();
+    }
+  };
+
+  // D18: Live element-comment anchor rect & viewport visibility sync
+  let trackedAnchors = [];
+  let lastAnchorPayloadJson = "";
+  let anchorLoopRaf = null;
+  let anchorMutationObserver = null;
+
+  const measureAndPostAnchors = () => {
+    if (trackedAnchors.length === 0) return;
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 1;
+    const results = {};
+    for (const item of trackedAnchors) {
+      let el = null;
+      try {
+        el = document.querySelector(item.selector);
+      } catch {
+        el = null;
+      }
+      if (!el || !el.isConnected) {
+        results[item.id] = { visible: false, inViewport: false, rect: null };
+        continue;
+      }
+      const cs = window.getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      const hidden =
+        cs.display === "none" ||
+        cs.visibility === "hidden" ||
+        Number.parseFloat(cs.opacity || "1") <= 0.02 ||
+        (rect.width <= 0 && rect.height <= 0);
+      const inViewport =
+        !hidden &&
+        rect.right > 0 &&
+        rect.left < vw &&
+        rect.bottom > 0 &&
+        rect.top < vh;
+      results[item.id] = {
+        visible: !hidden,
+        inViewport,
+        rect: hidden
+          ? null
+          : {
+              x: Math.round(rect.left),
+              y: Math.round(rect.top),
+              width: Math.round(rect.width),
+              height: Math.round(rect.height),
+            },
+      };
+    }
+    const serialized = JSON.stringify(results);
+    if (serialized !== lastAnchorPayloadJson) {
+      lastAnchorPayloadJson = serialized;
+      postToHost({ type: "comment-anchor-rects", rects: results });
+    }
+  };
+
+  const scheduleAnchorSync = () => {
+    if (trackedAnchors.length === 0) return;
+    measureAndPostAnchors();
+    if (anchorLoopRaf !== null) return;
+    let lastTick = 0;
+    const tick = (ts) => {
+      anchorLoopRaf = null;
+      if (trackedAnchors.length === 0 || isFrozen) return;
+      if (ts - lastTick >= 60) {
+        lastTick = ts;
+        measureAndPostAnchors();
+      }
+      anchorLoopRaf = origRaf(tick);
+    };
+    if (!isFrozen) {
+      anchorLoopRaf = origRaf(tick);
+    }
+  };
+
+  const setTrackedCommentAnchors = (anchors) => {
+    trackedAnchors = Array.isArray(anchors)
+      ? anchors.filter((a) => a && typeof a.id === "string" && typeof a.selector === "string")
+      : [];
+    lastAnchorPayloadJson = "";
+    if (trackedAnchors.length === 0) {
+      if (anchorLoopRaf !== null) {
+        origCancelRaf(anchorLoopRaf);
+        anchorLoopRaf = null;
+      }
+      anchorMutationObserver?.disconnect();
+      anchorMutationObserver = null;
+      return;
+    }
+    if (!anchorMutationObserver && typeof MutationObserver !== "undefined" && document.body) {
+      anchorMutationObserver = new MutationObserver(() => measureAndPostAnchors());
+      anchorMutationObserver.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["style", "class", "hidden", "data-state"],
+      });
+    }
+    scheduleAnchorSync();
+  };
+
+  window.addEventListener("scroll", () => measureAndPostAnchors(), { passive: true, capture: true });
+  window.addEventListener("resize", () => measureAndPostAnchors(), { passive: true });
+
+  // D19: Forward Space, Esc, and canvas shortcuts even in live interact mode (skipping text inputs)
   window.addEventListener(
     "keydown",
     (event) => {
-      if (!window.__murasakiInspector?.isSelectionMode?.()) return;
       if (!shouldForwardHostKey(event)) return;
       event.preventDefault();
       event.stopPropagation();
@@ -1161,7 +1656,6 @@ export function createPreviewBridgeScript(): string {
   window.addEventListener(
     "keyup",
     (event) => {
-      if (!window.__murasakiInspector?.isSelectionMode?.()) return;
       if (event.code !== "Space") return;
       event.preventDefault();
       event.stopPropagation();
@@ -1180,10 +1674,13 @@ export function createPreviewBridgeScript(): string {
     true,
   );
 
+  // D19: Forward pinch-zoom (Ctrl/Cmd+wheel) always, and forward all wheel in selection mode
   window.addEventListener(
     "wheel",
     (event) => {
-      if (!window.__murasakiInspector?.isSelectionMode?.()) return;
+      const isZoomGesture = event.ctrlKey || event.metaKey;
+      const inPickMode = Boolean(window.__murasakiInspector?.isSelectionMode?.());
+      if (!isZoomGesture && !inPickMode) return;
       event.preventDefault();
       postToHost({
         type: "host-wheel",
@@ -1220,6 +1717,9 @@ export function createPreviewBridgeScript(): string {
     if (!msg || typeof msg !== "object" || msg.source !== "murasaki-host") return;
     const inspector = window.__murasakiInspector;
     switch (msg.type) {
+      case "set-mode":
+        if (typeof msg.mode === "string" && msg.mode) renderMode = msg.mode;
+        break;
       case "set-interaction-mode":
         inspector?.setInteractionMode?.(msg.mode);
         break;
@@ -1229,8 +1729,17 @@ export function createPreviewBridgeScript(): string {
       case "set-selection-mode":
         inspector?.setSelectionMode(!!msg.enabled);
         break;
+      case "set-overlay-visible":
+        inspector?.setOverlayVisible?.(Boolean(msg.visible));
+        break;
       case "set-selected-selectors":
         inspector?.setSelectedSelectors?.(Array.isArray(msg.selectors) ? msg.selectors : []);
+        break;
+      case "set-frozen":
+        setFrozenState(Boolean(msg.frozen));
+        break;
+      case "set-comment-anchors":
+        setTrackedCommentAnchors(msg.anchors);
         break;
       case "collect-dom-snapshot":
         postToHost({

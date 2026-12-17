@@ -1,6 +1,5 @@
 import { tCurrent } from "@/i18n/core";
 import {
-  resolveProjectEditId,
   toErrMessage,
   type WorkbenchSliceGet,
   type WorkbenchSliceSet,
@@ -202,12 +201,7 @@ export function createDesignSystemSlice(
       if (!selectedProjectId) {
         return "";
       }
-      const editRefId = resolveProjectEditId(state);
-      const res = await window.murasaki.project.exportResolvedTokens(
-        selectedProjectId,
-        format,
-        editRefId ?? undefined,
-      );
+      const res = await window.murasaki.project.exportResolvedTokens(selectedProjectId, format);
       return res.output;
     },
 

@@ -218,8 +218,9 @@ interface DsFoundationPagesProps {
   tokenSources: Record<string, ResolvedTokenSourceInfo>;
   showSourceBadges: boolean;
   components: ResolvedComponentItem[];
-  onNavigate: (target: DsNavTarget) => void;
-  onOpenExport: () => void;
+  onNavigate?: (target: DsNavTarget) => void;
+  onOpenExport?: () => void;
+  hideNavigation?: boolean;
 }
 
 export function DsFoundationPages({
@@ -228,10 +229,15 @@ export function DsFoundationPages({
   flatTokens,
   components,
   onNavigate,
+  hideNavigation = false,
 }: DsFoundationPagesProps) {
   const { t } = useI18n();
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
   const [hoveredMotion, setHoveredMotion] = useState<string | null>(null);
+  const handleNav = (target: DsNavTarget) => {
+    if (hideNavigation || !onNavigate) return;
+    onNavigate(target);
+  };
 
   const sectionLabels: Record<DsFoundationSection, string> = {
     overview: t("ds.navOverview"),
@@ -393,22 +399,34 @@ export function DsFoundationPages({
 
         {/* Two-layer Tray Overview Grid */}
         <div className="grid grid-cols-2 gap-2.5">
-          {overviewCards.map((card) => (
-            <button
-              key={card.id}
-              type="button"
-              onClick={() => onNavigate({ kind: "foundation", section: card.id })}
-              className="studio-tray-card group grid text-left transition-transform active:scale-[0.99]"
-            >
-              <div className="grid h-[92px] place-items-center">{card.art}</div>
-              <div className="studio-tray-card-footer flex items-center justify-between px-2.5 py-2 text-[13px] font-medium text-foreground">
-                <span className="truncate">{card.title}</span>
-                <span className="font-normal text-muted-foreground/70 tabular-nums">
-                  {card.count}
-                </span>
+          {overviewCards.map((card) =>
+            hideNavigation ? (
+              <div key={card.id} className="studio-tray-card grid text-left">
+                <div className="grid h-[92px] place-items-center">{card.art}</div>
+                <div className="studio-tray-card-footer flex items-center justify-between px-2.5 py-2 text-[13px] font-medium text-foreground">
+                  <span className="truncate">{card.title}</span>
+                  <span className="font-normal text-muted-foreground/70 tabular-nums">
+                    {card.count}
+                  </span>
+                </div>
               </div>
-            </button>
-          ))}
+            ) : (
+              <button
+                key={card.id}
+                type="button"
+                onClick={() => handleNav({ kind: "foundation", section: card.id })}
+                className="studio-tray-card group grid text-left transition-transform active:scale-[0.99]"
+              >
+                <div className="grid h-[92px] place-items-center">{card.art}</div>
+                <div className="studio-tray-card-footer flex items-center justify-between px-2.5 py-2 text-[13px] font-medium text-foreground">
+                  <span className="truncate">{card.title}</span>
+                  <span className="font-normal text-muted-foreground/70 tabular-nums">
+                    {card.count}
+                  </span>
+                </div>
+              </button>
+            ),
+          )}
         </div>
 
         {/* Principles (if authored) */}
@@ -418,9 +436,17 @@ export function DsFoundationPages({
               {snapshot.foundation.principles.map((p) => {
                 const title = typeof p === "string" ? p : p.title;
                 const desc = typeof p === "string" ? undefined : p.statement;
+                const hasSpecimen = typeof p !== "string" && Boolean(p.specimen);
                 return (
                   <div key={title} className="studio-spec-row flex flex-col gap-1 px-3.5 py-3">
-                    <div className="text-[13.5px] font-medium text-foreground">{title}</div>
+                    <div className="flex items-center gap-2 text-[13.5px] font-medium text-foreground">
+                      <span>{title}</span>
+                      {hasSpecimen && (
+                        <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                          Specimen
+                        </span>
+                      )}
+                    </div>
                     {desc && (
                       <p className="text-[12.5px] leading-relaxed text-muted-foreground">{desc}</p>
                     )}
@@ -431,8 +457,8 @@ export function DsFoundationPages({
           </div>
         )}
 
-        {/* Quick Primitives Links */}
-        {components.length > 0 && (
+        {/* Quick Primitives Links (hidden in canvas mode per D17) */}
+        {!hideNavigation && components.length > 0 && (
           <div className="mt-8">
             <h3 className="mb-2 ml-0.5 text-[13px] font-medium text-muted-foreground">
               {t("ds.corePrimitives")}
@@ -443,7 +469,7 @@ export function DsFoundationPages({
                   key={`${comp.sourceId}::${comp.id}`}
                   type="button"
                   onClick={() =>
-                    onNavigate({
+                    handleNav({
                       kind: "asset",
                       module: "components",
                       sourceId: comp.sourceId,
@@ -460,7 +486,9 @@ export function DsFoundationPages({
           </div>
         )}
 
-        <SectionPager current="overview" labels={sectionLabels} onNavigate={onNavigate} />
+        {!hideNavigation && onNavigate && (
+          <SectionPager current="overview" labels={sectionLabels} onNavigate={onNavigate} />
+        )}
       </div>
     );
   }
@@ -510,7 +538,9 @@ export function DsFoundationPages({
           )}
         </div>
 
-        <SectionPager current="colors" labels={sectionLabels} onNavigate={onNavigate} />
+        {!hideNavigation && onNavigate && (
+          <SectionPager current="colors" labels={sectionLabels} onNavigate={onNavigate} />
+        )}
       </div>
     );
   }
@@ -617,7 +647,9 @@ export function DsFoundationPages({
           </SpecSection>
         </div>
 
-        <SectionPager current="typography" labels={sectionLabels} onNavigate={onNavigate} />
+        {!hideNavigation && onNavigate && (
+          <SectionPager current="typography" labels={sectionLabels} onNavigate={onNavigate} />
+        )}
       </div>
     );
   }
@@ -786,7 +818,9 @@ export function DsFoundationPages({
           </SpecSection>
         </div>
 
-        <SectionPager current="spacing" labels={sectionLabels} onNavigate={onNavigate} />
+        {!hideNavigation && onNavigate && (
+          <SectionPager current="spacing" labels={sectionLabels} onNavigate={onNavigate} />
+        )}
       </div>
     );
   }
@@ -979,7 +1013,9 @@ export function DsFoundationPages({
         </SpecSection>
       </div>
 
-      <SectionPager current="motion" labels={sectionLabels} onNavigate={onNavigate} />
+      {!hideNavigation && onNavigate && (
+        <SectionPager current="motion" labels={sectionLabels} onNavigate={onNavigate} />
+      )}
     </div>
   );
 }

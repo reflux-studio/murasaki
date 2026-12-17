@@ -25,8 +25,10 @@ export function registerProjectIpcHandlers(ctx: IpcHandlerContext): void {
   const {
     homeDir,
     getWindow,
+    designSystemService,
     projectService,
     timelineService,
+    workspaceWatcher,
     previewManager,
     canvasService,
     commentService,
@@ -87,6 +89,15 @@ export function registerProjectIpcHandlers(ctx: IpcHandlerContext): void {
   );
   ipcMain.handle("murasaki:project:upgradeDesignSystem", (_e, id, targetVersion, designSystemId) =>
     projectService.upgradeDesignSystem(id, targetVersion, designSystemId),
+  );
+  ipcMain.handle("murasaki:project:createApp", (_e, projectId, input) =>
+    projectService.createApp(projectId, input),
+  );
+  ipcMain.handle("murasaki:project:updateApp", (_e, projectId, appId, patch) =>
+    projectService.updateApp(projectId, appId, patch),
+  );
+  ipcMain.handle("murasaki:project:deleteApp", (_e, projectId, appId) =>
+    projectService.deleteApp(projectId, appId),
   );
   ipcMain.handle(
     "murasaki:project:capturePreview",
@@ -252,6 +263,27 @@ export function registerProjectIpcHandlers(ctx: IpcHandlerContext): void {
     async (_e, assetKind: AssetKind, assetId: string, ref: string, name?: string) =>
       timelineService.forkFromSnapshot({ assetKind, assetId, ref, name }),
   );
+  ipcMain.handle(
+    "murasaki:timeline:generateSummary",
+    async (_e, assetKind: AssetKind, assetId: string) =>
+      timelineService.generateCommitSummary({ assetKind, assetId }),
+  );
+  ipcMain.handle(
+    "murasaki:workspace:watchStart",
+    async (_e, assetKind: AssetKind, assetId: string) => {
+      const rootDir =
+        assetKind === "design-system"
+          ? (await designSystemService.requireDesignSystemEntry(assetId)).sandboxPath
+          : (await projectService.requireProjectEntry(assetId)).sandboxPath;
+      return { watching: workspaceWatcher.start(assetKind, assetId, rootDir) };
+    },
+  );
+  ipcMain.handle(
+    "murasaki:workspace:watchStop",
+    async (_e, assetKind: AssetKind, assetId: string) => ({
+      stopped: workspaceWatcher.stop(assetKind, assetId),
+    }),
+  );
 
   // Canvas channels
   ipcMain.handle("murasaki:canvas:load", (_e, projectId, draftId) =>
@@ -287,12 +319,14 @@ export function registerProjectIpcHandlers(ctx: IpcHandlerContext): void {
       1,
       Math.min(Math.ceil(input.rect.height), Math.max(1, contentBounds.height - clampedY)),
     );
-    const img = await win.webContents.capturePage({
+    const rawImg = await win.webContents.capturePage({
       x: clampedX,
       y: clampedY,
       width: clampedW,
       height: clampedH,
     });
+    const size = rawImg.getSize();
+    const img = size.width > 1024 ? rawImg.resize({ width: 1024 }) : rawImg;
     let buffer = img.toPNG();
     let mimeType = "image/png";
     if (buffer.byteLength > MAX_ATTACHMENT_IMAGE_BYTES) {

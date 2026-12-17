@@ -10,7 +10,6 @@ import {
   DEFAULT_CLIENT_SETTINGS,
   makeDsBaselineProjectId,
   resolveActiveAcpTarget,
-  resolveProjectEditId,
   serverSeqState,
   toErrMessage,
   type WorkbenchState,
@@ -25,7 +24,6 @@ export {
   makeDsBaselineProjectId,
   type RightDrawerMode,
   resolveActiveAcpTarget,
-  resolveProjectEditId,
   type SelectedCanvasElement,
   type WorkbenchState,
   type WorkbenchTab,
@@ -64,7 +62,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   projectInspection: null,
   projectResolvedDs: null,
 
-  activeDraftId: null,
   assetVersions: [],
 
   timeline: null,
@@ -78,7 +75,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   discoveredModules: [],
   activeCanvasPageId: null,
   selectedFrameId: null,
-  canvasTool: "hand",
+  canvasTool: "interact",
 
   servers: [],
   presentationFlows: [],
@@ -89,6 +86,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   selectionMode: false,
   selectedElement: null,
   selectedElements: [],
+  elementContextOptions: {
+    includeScreenshot: true,
+    includeStyles: true,
+    includeDom: true,
+  },
 
   comments: [],
   checkedCommentIds: [],
@@ -149,7 +151,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   setViewport: (viewport) => set({ viewport }),
   setActiveRoute: (activeRoute) => set({ activeRoute }),
   setSelectionMode: (selectionMode) =>
-    set({ selectionMode, canvasTool: selectionMode ? "inspect" : "hand" }),
+    set({ selectionMode, canvasTool: selectionMode ? "inspect" : "interact" }),
   setSelectedElement: (anchor) =>
     set({
       selectedElement: anchor,
@@ -184,6 +186,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       };
     }),
   clearSelectedElements: () => set({ selectedElement: null, selectedElements: [] }),
+  setElementContextOptions: (patch) =>
+    set((state) => ({
+      elementContextOptions: { ...state.elementContextOptions, ...patch },
+    })),
   setSelectedAdapterId: (selectedAdapterId) => set({ selectedAdapterId, acpError: null }),
   switchAcpAdapter: async (adapterId) => {
     const state = get();
@@ -241,15 +247,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  openProjectWorkspace: async (projectId, draftId) => {
+  openProjectWorkspace: async (projectId) => {
     serverSeqState.projectServerSeq += 1;
-    const explicitDraftId = draftId !== undefined ? (draftId ?? null) : undefined;
     set({
       workspaceMode: "project",
       activeTab: "canvas",
       settingsOpen: false,
       selectedProjectId: projectId,
-      activeDraftId: explicitDraftId ?? null,
       canvasDoc: null,
       canvasContextKey: null,
       projectInspection: null,
@@ -260,7 +264,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       selectedElements: [],
       checkedCommentIds: [],
       activeCommentId: null,
-      canvasTool: "hand",
+      canvasTool: "interact",
       selectionMode: false,
       rightDrawer: null,
       errorMessage: null,
@@ -276,12 +280,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     serverSeqState.projectServerSeq += 1;
     set({
       workspaceMode: "design-system",
-      activeTab: "design-system",
+      activeTab: "canvas",
       settingsOpen: false,
       selectedDsId: dsId,
       selectedDsVersion: undefined,
-      activeDraftId: null,
       dsInspection: null,
+      activeCanvasPageId: null,
+      selectedFrameId: null,
+      selectedElement: null,
+      selectedElements: [],
       rightDrawer: null,
       errorMessage: null,
     });
@@ -348,7 +355,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         fallbackTitle: string,
       ) => {
         void window.murasaki.utility
-          .deriveMeta({ kind: assetKind, prompt: trimmed, hasSelectedDesignSystem })
+          .deriveMeta({
+            kind: assetKind,
+            prompt: trimmed,
+            hasSelectedDesignSystem,
+          })
           .then(async (meta) => {
             const polished = meta.title?.trim();
             if (!polished || polished === fallbackTitle) return;
@@ -357,20 +368,22 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               const nextProjects = await window.murasaki.project.list();
               set({ projects: nextProjects });
               if (get().selectedProjectId === assetId) {
-                const inspection = await window.murasaki.project.inspect(assetId).catch(() => null);
-                if (inspection) set({ projectInspection: inspection });
+                const inspection = await window.murasaki.project.inspect(assetId);
+                set({ projectInspection: inspection });
               }
             } else {
               await window.murasaki.ds.rename(assetId, polished);
               const nextDs = await window.murasaki.ds.list();
               set({ designSystems: nextDs });
               if (get().selectedDsId === assetId) {
-                const inspection = await window.murasaki.ds.inspect(assetId).catch(() => null);
-                if (inspection) set({ dsInspection: inspection });
+                const inspection = await window.murasaki.ds.inspect(assetId);
+                set({ dsInspection: inspection });
               }
             }
           })
-          .catch(() => undefined);
+          .catch((error) => {
+            set({ errorMessage: `自动生成标题失败：${toErrMessage(error)}` });
+          });
       };
 
       if (resolvedKind === "design-system") {
@@ -387,12 +400,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             designSystems,
             sidebarOpen: true,
             workspaceMode: "design-system",
-            activeTab: "design-system",
+            activeTab: "canvas",
             settingsOpen: false,
             selectedDsId: slug,
             selectedDsVersion: undefined,
-            activeDraftId: null,
             dsInspection: null,
+            activeCanvasPageId: null,
             rightDrawer: null,
             errorMessage: null,
             ...(initialRefDirs && initialRefDirs.length > 0
@@ -453,7 +466,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           activeTab: "canvas",
           settingsOpen: false,
           selectedProjectId: slug,
-          activeDraftId: null,
           canvasDoc: null,
           canvasContextKey: null,
           projectInspection: null,
@@ -464,7 +476,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           selectedElements: [],
           checkedCommentIds: [],
           activeCommentId: null,
-          canvasTool: "hand",
+          canvasTool: "interact",
           selectionMode: false,
           rightDrawer: null,
           errorMessage: null,
@@ -519,7 +531,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   loadCanvas: async () => {
     const state = get();
     const { selectedProjectId } = state;
-    const editRefId = resolveProjectEditId(state);
     if (!selectedProjectId) {
       set({
         canvasDoc: null,
@@ -531,13 +542,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       });
       return;
     }
-    const nextContextKey = `${selectedProjectId}::${editRefId ?? "main"}`;
+    const nextContextKey = `${selectedProjectId}::main`;
     const contextChanged = get().canvasContextKey !== nextContextKey;
     try {
       const [loaded, flowsDoc] = await Promise.all([
-        window.murasaki.canvas.load(selectedProjectId, editRefId ?? undefined),
+        window.murasaki.canvas.load(selectedProjectId),
         window.murasaki.canvas
-          .loadFlows(selectedProjectId, editRefId ?? undefined)
+          .loadFlows(selectedProjectId)
           .catch(() => ({ schemaVersion: "1" as const, flows: [] })),
       ]);
       const prevPage = get().activeCanvasPageId;
@@ -664,7 +675,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         selectedDsVersion: versionArg,
         dsVersions: versions,
         dsInspection: inspection,
-        ...(isDsWorkspace ? { activeDraftId: null, assetVersions: versions } : {}),
+        ...(isDsWorkspace ? { assetVersions: versions } : {}),
       });
       if (isDsWorkspace) {
         void get().refreshTimeline();
@@ -679,7 +690,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!projectId) {
       set({
         projectInspection: null,
-        activeDraftId: null,
         assetVersions: [],
         timeline: null,
       });
@@ -691,7 +701,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         selectedProjectId: projectId,
         projectInspection,
         projectResolvedDs: projectInspection.resolvedDesignSystem,
-        activeDraftId: null,
         assetVersions: [],
         selectedElement: null,
         selectedElements: [],
@@ -713,15 +722,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       set({ projectResolvedDs: null });
       return;
     }
-    const editRefId = resolveProjectEditId(state);
     try {
-      const projectResolvedDs = await window.murasaki.project.inspectResolvedDs(
-        selectedProjectId,
-        editRefId ?? undefined,
-      );
+      const projectResolvedDs = await window.murasaki.project.inspectResolvedDs(selectedProjectId);
       set({ projectResolvedDs });
-    } catch {
-      // Keep existing resolved DS on transient error
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
     }
   },
 

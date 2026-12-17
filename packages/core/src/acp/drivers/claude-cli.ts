@@ -1,10 +1,11 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { GovernanceError } from "../../errors.js";
+import { inferImageMimeType } from "../../infra/image-utils.js";
 import {
   buildAugmentedChildEnv,
   CLAUDE_CURATED_MODELS,
@@ -149,9 +150,38 @@ export class ClaudeCliDriverSession implements AgentDriverSession {
       this.selectedEffort = input.effort;
     }
 
+    // Dual-track multimodal input: use native stream-json image blocks when valid images are attached
+    const nativeImageBlocks: Array<{
+      type: "image";
+      source: { type: "base64"; media_type: string; data: string };
+    }> = [];
+    const fallbackImagePaths: string[] = [];
+    const MAX_NATIVE_IMAGE_BYTES = 5 * 1024 * 1024;
+    for (const imgPath of input.imagePaths) {
+      try {
+        if (existsSync(imgPath)) {
+          const info = statSync(imgPath);
+          if (info.isFile() && info.size > 0 && info.size <= MAX_NATIVE_IMAGE_BYTES) {
+            const mediaType = inferImageMimeType(imgPath) ?? "image/png";
+            const data = readFileSync(imgPath).toString("base64");
+            nativeImageBlocks.push({
+              type: "image",
+              source: { type: "base64", media_type: mediaType, data },
+            });
+            continue;
+          }
+        }
+      } catch {
+        // Fall back to path reference below
+      }
+      fallbackImagePaths.push(imgPath);
+    }
+    const useStreamJsonInput = nativeImageBlocks.length > 0;
+
     const args = [
       ...this.baseArgs,
       "-p",
+      ...(useStreamJsonInput ? ["--input-format", "stream-json"] : []),
       "--output-format",
       "stream-json",
       "--verbose",
@@ -311,13 +341,29 @@ export class ClaudeCliDriverSession implements AgentDriverSession {
         );
       });
 
-      // Prepend image references at the very top so Claude reads visual evidence first
-      const imageHeader =
-        input.imagePaths.length > 0
-          ? `[Attached Reference Images — inspect first via Read tool]\n${input.imagePaths.map((p) => `- ${p}`).join("\n")}\n\n`
-          : "";
-      // Write prompt via stdin (never argv) and close stdin cleanly
-      child.stdin.end(`${imageHeader}${input.renderedText}\n`);
+      if (useStreamJsonInput) {
+        const fallbackHeader =
+          fallbackImagePaths.length > 0
+            ? `[Additional Reference Images — inspect via Read tool]\n${fallbackImagePaths.map((p) => `- ${p}`).join("\n")}\n\n`
+            : "";
+        const envelope = {
+          type: "user",
+          message: {
+            role: "user",
+            content: [
+              ...nativeImageBlocks,
+              { type: "text", text: `${fallbackHeader}${input.renderedText}` },
+            ],
+          },
+        };
+        child.stdin.end(`${JSON.stringify(envelope)}\n`);
+      } else {
+        const imageHeader =
+          fallbackImagePaths.length > 0
+            ? `[Attached Reference Images — inspect first via Read tool]\n${fallbackImagePaths.map((p) => `- ${p}`).join("\n")}\n\n`
+            : "";
+        child.stdin.end(`${imageHeader}${input.renderedText}\n`);
+      }
     });
   }
 

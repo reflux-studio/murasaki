@@ -192,7 +192,7 @@ export function analyzeTsxSource(
   }
   const knownPatternIds = new Set(designSystem.patterns.map((p) => p.id));
   const hasRegisteredButton = designSystem.components.some((c) => c.id === "button");
-  const isPageFile = relPath.startsWith("src/pages/");
+  const isPageFile = /^apps\/[^/]+\/src\/pages\//.test(relPath);
 
   // Collect icon / library imports so we don't flag Lucide icons or @ui-sdk primitives as unregistered custom components
   const externalNonDsImports = new Set<string>();

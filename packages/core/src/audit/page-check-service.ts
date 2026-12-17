@@ -150,11 +150,12 @@ export class PageCheckService {
     });
     const dsSnapshot = resolvedDs.snapshot;
 
-    const targetSrcFiles = await collectWorkspaceSourceFiles(targetDir, "src");
-    const targetLocalDsFiles = existsSync(path.join(targetDir, "design-system", "code"))
-      ? await collectWorkspaceSourceFiles(targetDir, "design-system/code")
-      : [];
-    const targetFiles = [...targetSrcFiles, ...targetLocalDsFiles];
+    const [targetAppsFiles, targetPackagesFiles, targetLocalDsFiles] = await Promise.all([
+      collectWorkspaceSourceFiles(targetDir, "apps"),
+      collectWorkspaceSourceFiles(targetDir, "packages"),
+      collectWorkspaceSourceFiles(targetDir, "design-systems"),
+    ]);
+    const targetFiles = [...targetAppsFiles, ...targetPackagesFiles, ...targetLocalDsFiles];
 
     const typecheckErrors = input.runTypecheck ? await runOptionalTypecheck(targetDir) : [];
     const syntaxErrors: StaticDiagnosticItem[] = [];
@@ -167,7 +168,10 @@ export class PageCheckService {
 
     for (const file of targetFiles) {
       if (file.relPath.endsWith(".css")) {
-        if (file.relPath !== "src/styles/tokens.css") {
+        if (
+          !file.relPath.endsWith("/styles/tokens.css") &&
+          file.relPath !== "src/styles/tokens.css"
+        ) {
           const cssRes = analyzeCssSource(file.relPath, file.content);
           syntaxErrors.push(...cssRes.syntaxErrors);
           rawStyleHardcodes.push(...cssRes.rawStyleHardcodes);
@@ -186,7 +190,7 @@ export class PageCheckService {
     }
 
     const changedFiles = await listChangedWorkingFiles(targetDir);
-    const changedPages = changedFiles.filter((f) => f.startsWith("src/pages/"));
+    const changedPages = changedFiles.filter((f) => /^apps\/[^/]+\/src\/pages\//.test(f));
 
     const consoleErrors: string[] = [];
     const pageErrors: string[] = [];

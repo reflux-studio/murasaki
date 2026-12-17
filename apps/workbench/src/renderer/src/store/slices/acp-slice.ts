@@ -27,7 +27,6 @@ export function createAcpSlice(
   | "refreshAcpThreads"
   | "createAcpThread"
   | "switchAcpThread"
-  | "switchThreadDraft"
   | "deleteAcpThread"
   | "addReferenceDir"
   | "removeReferenceDir"
@@ -35,6 +34,7 @@ export function createAcpSlice(
   | "removeChatAttachment"
   | "clearChatAttachments"
   | "sendAcpPrompt"
+  | "dispatchAgentAction"
   | "removeQueuedPrompt"
   | "promoteQueuedPrompt"
   | "resolveAcpPermission"
@@ -374,7 +374,6 @@ export function createAcpSlice(
             snap && state.adapters.some((a) => a.id === snap.adapterId && a.enabled);
           return {
             acpError: null,
-            activeDraftId: null,
             acpSessions: nextSessions,
             acpThreads: { ...state.acpThreads, [target.draftKey]: res.threads },
             ...(enabledMatch && snap ? { selectedAdapterId: snap.adapterId } : {}),
@@ -399,10 +398,6 @@ export function createAcpSlice(
       } catch (error) {
         set({ errorMessage: toErrMessage(error) });
       }
-    },
-
-    switchThreadDraft: async (_draftId) => {
-      // Linear single-workspace mode: no draft branch switching needed
     },
 
     deleteAcpThread: async (threadId) => {
@@ -504,7 +499,7 @@ export function createAcpSlice(
       }));
     },
 
-    sendAcpPrompt: async (userText) => {
+    sendAcpPrompt: async (userText, options) => {
       const state = get();
       const target = resolveActiveAcpTarget(state);
       const {
@@ -513,6 +508,7 @@ export function createAcpSlice(
         activeRoute,
         selectedElement,
         selectedElements,
+        elementContextOptions,
         comments,
         checkedCommentIds,
         lastCapture,
@@ -532,15 +528,50 @@ export function createAcpSlice(
       const allSkillIds = skills.map((s) => s.id);
       const pendingAttachments = state.pendingAttachmentsByAsset[target.draftKey] ?? [];
       const referenceDirs = state.referenceDirsByAsset[target.draftKey] ?? [];
+      const resolvedText =
+        userText.trim() ||
+        (checkedComments.length > 0
+          ? `请处理已勾选的 ${checkedComments.length} 条画布评论。`
+          : selectedElements.length > 0
+            ? "请根据已选中的画布元素进行优化调整。"
+            : pendingAttachments.length > 0
+              ? "请参考附带的图片/文件进行设计调整。"
+              : "");
+      if (!resolvedText) return;
+
+      const projectApps =
+        workspaceMode === "project"
+          ? (state.projectInspection?.manifest.apps ?? []).map((app) => ({
+              id: app.id,
+              name: app.name,
+              targets: app.targets,
+              designSystems: app.designSystems,
+            }))
+          : undefined;
+      const activeFrame = state.selectedFrameId
+        ? state.canvasDoc?.frames[state.selectedFrameId]
+        : undefined;
+      const activePage = state.activeCanvasPageId
+        ? state.canvasDoc?.pages.find((p) => p.id === state.activeCanvasPageId)
+        : undefined;
+      const activeAppId =
+        workspaceMode === "project"
+          ? (activeFrame?.appId ??
+            (/^apps\/([^/]+)\//.exec(activeFrame?.file ?? "")?.[1] || undefined) ??
+            activePage?.appId ??
+            projectApps?.[0]?.id)
+          : undefined;
 
       const context: AcpContextPayload = {
         projectId: target.projectId,
         draftId: target.draftId,
-        readOnlyBaseline: target.readOnlyBaseline,
+        readOnlyBaseline: false,
         permissionMode: "auto",
         ...(workspaceMode === "design-system" && selectedDsId
           ? { designSystemId: selectedDsId }
           : {}),
+        ...(activeAppId ? { activeAppId } : {}),
+        ...(projectApps && projectApps.length > 0 ? { projectApps } : {}),
         adapterId: selectedAdapterId,
         model: selectedModelByAdapter[selectedAdapterId],
         effort: selectedEffortByAdapter[selectedAdapterId],
@@ -548,6 +579,8 @@ export function createAcpSlice(
         route: activeRoute,
         selectedElement,
         selectedElements: selectedElements.length > 0 ? selectedElements : undefined,
+        elementContextOptions,
+        ...(options?.intent ? { intent: options.intent } : {}),
         comments: checkedComments,
         screenshots: lastCapture?.screenshots,
         ...(pendingAttachments.length > 0
@@ -564,9 +597,12 @@ export function createAcpSlice(
         Boolean(existingSnap?.connected) && existingSnap?.adapterId === selectedAdapterId;
       const isAlreadyRunning = Boolean(existingSnap?.isRunning);
 
+      // Atomic clear of attachments, checked comments, and selected elements on send (D8)
       set((prev) => ({
         acpError: null,
         checkedCommentIds: [],
+        selectedElement: null,
+        selectedElements: [],
         pendingAttachmentsByAsset: {
           ...prev.pendingAttachmentsByAsset,
           [target.draftKey]: [],
@@ -577,7 +613,7 @@ export function createAcpSlice(
       }));
 
       try {
-        const res = await window.murasaki.acp.sendPrompt(userText, context);
+        const res = await window.murasaki.acp.sendPrompt(resolvedText, context);
         const stillOnTarget = resolveActiveAcpTarget(get())?.draftKey === target.draftKey;
         if (!res.queued) {
           if (stillOnTarget && get().workspaceMode === "project") {
@@ -600,6 +636,23 @@ export function createAcpSlice(
       } finally {
         set({ acpConnecting: false, connectingAdapterId: null });
       }
+    },
+
+    dispatchAgentAction: async ({ intent, text }) => {
+      const defaultPrompt =
+        text?.trim() ||
+        (intent.type === "review-comments"
+          ? `请处理以下 ${intent.commentIds.length} 条画布评论并更新对应界面。`
+          : intent.type === "commit-milestone"
+            ? "请整理本次改动并调用 murasaki_commit 发起定稿确认。"
+            : intent.type === "publish-ds"
+              ? "请检查设计体系改动并调用 murasaki_ds_publish 发布新版本。"
+              : intent.type === "fix-issue"
+                ? intent.errorSummary
+                  ? `请修复问题：${intent.errorSummary}`
+                  : "请修复页面体检发现的问题并重新验证。"
+                : "");
+      await get().sendAcpPrompt(defaultPrompt, { intent });
     },
 
     removeQueuedPrompt: async (queueId) => {

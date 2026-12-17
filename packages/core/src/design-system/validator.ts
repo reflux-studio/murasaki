@@ -2,6 +2,9 @@ import type { z } from "zod";
 import type { ValidationIssue } from "../errors.js";
 import {
   DdrIndexSchema,
+  DEFAULT_DESIGN_COLLECTIONS,
+  type DesignAsset,
+  DesignAssetSchema,
   DesignSystemManifestSchema,
   type DesignSystemSnapshot,
   DtcgTokenTreeSchema,
@@ -33,7 +36,7 @@ function collectZodIssues(layer: string, error: z.ZodError, issues: ValidationIs
 }
 
 /**
- * Validate a full in-memory DesignSystem snapshot across all 5 layers, DDR ledger, and cross-references.
+ * Validate a full in-memory DesignSystem snapshot across all layers, dynamic collections, DDR ledger, and cross-references.
  */
 export function validateDesignSystemSnapshot(raw: {
   manifest: unknown;
@@ -45,6 +48,7 @@ export function validateDesignSystemSnapshot(raw: {
   patterns: unknown;
   exemplars: unknown;
   motions?: unknown;
+  collectionAssets?: Array<{ file: string; collectionId: string; data: unknown }>;
   ddrs: unknown;
   glossary?: unknown;
   experiments?: unknown;
@@ -242,6 +246,30 @@ export function validateDesignSystemSnapshot(raw: {
     collectZodIssues("experiments", experimentsRes.error, issues);
   }
 
+  const parsedCollectionAssets: DesignAsset[] = [];
+  const collectionAssetKeys = new Set<string>();
+  for (const entry of raw.collectionAssets ?? []) {
+    const rawObj =
+      typeof entry.data === "object" && entry.data !== null && !Array.isArray(entry.data)
+        ? { collectionId: entry.collectionId, ...(entry.data as Record<string, unknown>) }
+        : entry.data;
+    const assetRes = DesignAssetSchema.safeParse(rawObj);
+    if (!assetRes.success) {
+      collectZodIssues(`collections:${entry.collectionId}:${entry.file}`, assetRes.error, issues);
+      continue;
+    }
+    const key = `${assetRes.data.collectionId}:${assetRes.data.id}`;
+    if (collectionAssetKeys.has(key)) {
+      issues.push({
+        layer: `collections:${assetRes.data.collectionId}`,
+        path: `${entry.file}#${assetRes.data.id}`,
+        message: `Duplicate asset id "${assetRes.data.id}" in collection "${assetRes.data.collectionId}".`,
+      });
+    }
+    collectionAssetKeys.add(key);
+    parsedCollectionAssets.push(assetRes.data);
+  }
+
   if (
     issues.length > 0 ||
     !manifestRes.success ||
@@ -255,11 +283,64 @@ export function validateDesignSystemSnapshot(raw: {
     return { valid: false, issues };
   }
 
+  const effectiveCollections =
+    manifestRes.data.collections && manifestRes.data.collections.length > 0
+      ? manifestRes.data.collections
+      : DEFAULT_DESIGN_COLLECTIONS;
+
+  const unifiedAssets: DesignAsset[] = [
+    ...parsedComponents.map((c) => ({
+      id: c.id,
+      collectionId: "components",
+      name: c.name,
+      category: c.category,
+      description: c.description,
+      specimen: c.specimen,
+      sourceFile: c.sourceFile,
+      usage: c.usage,
+      related: c.related,
+    })),
+    ...patternsRes.data.patterns.map((p) => ({
+      id: p.id,
+      collectionId: "patterns",
+      name: p.name,
+      category: p.category,
+      description: p.description,
+      specimen: p.specimen,
+      usage: p.usage,
+      related: p.related,
+    })),
+    ...exemplarsRes.data.exemplars.map((e) => ({
+      id: e.id,
+      collectionId: "exemplars",
+      name: e.name,
+      category: e.category,
+      description: e.description,
+      specimen: e.specimen,
+      usage: e.usage,
+      related: e.related,
+    })),
+    ...parsedMotions.map((m) => ({
+      id: m.id,
+      collectionId: "motions",
+      name: m.name,
+      category: m.category,
+      description: m.description,
+      specimen: m.specimen,
+      usage: m.usage,
+      related: m.related,
+    })),
+    ...parsedCollectionAssets.filter(
+      (a) => !["components", "patterns", "exemplars", "motions"].includes(a.collectionId),
+    ),
+  ];
+
   return {
     valid: true,
     issues: [],
     snapshot: {
       manifest: manifestRes.data,
+      collections: effectiveCollections,
       foundation: {
         ...foundationRes.data,
         principlesMarkdown: raw.principlesMarkdown,
@@ -270,6 +351,7 @@ export function validateDesignSystemSnapshot(raw: {
       patterns: patternsRes.data.patterns,
       exemplars: exemplarsRes.data.exemplars,
       motions: parsedMotions,
+      assets: unifiedAssets,
       ddrs: ddrsRes.data.ddrs,
       ...(glossaryRes?.success ? { glossary: glossaryRes.data.terms } : {}),
       ...(experimentsRes?.success ? { experiments: experimentsRes.data.experiments } : {}),

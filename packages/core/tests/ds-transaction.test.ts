@@ -9,8 +9,13 @@ import { DesignSystemService, ProjectService } from "../src/index.js";
 
 const execFileAsync = promisify(execFile);
 
-async function runGit(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync("git", args, { cwd });
+async function runGit(homeDir: string, dsId: string, cwd: string, args: string[]): Promise<string> {
+  const gitDir = path.join(homeDir, "git-stores", `design-system-${dsId}.git`);
+  const { stdout } = await execFileAsync(
+    "git",
+    ["--git-dir", gitDir, "--work-tree", cwd, ...args],
+    { cwd },
+  );
   return stdout.trim();
 }
 
@@ -40,8 +45,14 @@ describe("Seam 1: DesignSystemService atomic transaction rollback (real fs + rea
       name: "Transactional DS",
     });
 
-    const manifestPath = path.join(summary.sandboxPath, "murasaki.ds.json");
-    const preReleaseSha = await runGit(summary.sandboxPath, ["rev-parse", "HEAD"]);
+    // Verify physical .git isolation (D2): zero .git inside workspace
+    expect(existsSync(path.join(summary.sandboxPath, ".git"))).toBe(false);
+
+    const manifestPath = path.join(summary.sandboxPath, "ds.json");
+    const preReleaseSha = await runGit(homeDir, "tx-ds", summary.sandboxPath, [
+      "rev-parse",
+      "HEAD",
+    ]);
     const originalManifest = await readFile(manifestPath, "utf8");
 
     const failingService = new DesignSystemService({
@@ -57,16 +68,18 @@ describe("Seam 1: DesignSystemService atomic transaction rollback (real fs + rea
       "Simulated crash before creating release tag",
     );
 
-    expect(await runGit(summary.sandboxPath, ["rev-parse", "HEAD"])).toBe(preReleaseSha);
+    expect(await runGit(homeDir, "tx-ds", summary.sandboxPath, ["rev-parse", "HEAD"])).toBe(
+      preReleaseSha,
+    );
     expect(await readFile(manifestPath, "utf8")).toBe(originalManifest);
-    expect(await runGit(summary.sandboxPath, ["tag", "-l"])).toBe("");
-    expect(await runGit(summary.sandboxPath, ["status", "--porcelain"])).toBe("");
+    expect(await runGit(homeDir, "tx-ds", summary.sandboxPath, ["tag", "-l"])).toBe("");
+    expect(await runGit(homeDir, "tx-ds", summary.sandboxPath, ["status", "--porcelain"])).toBe("");
 
     // Subsequent clean release succeeds
     const rel = await setupService.release("tx-ds", { notes: "Clean retry" });
     expect(rel.version).toBe("0.1.0");
     expect(rel.tag).toBe("v0.1.0");
-    expect(await runGit(summary.sandboxPath, ["tag", "-l"])).toBe("v0.1.0");
+    expect(await runGit(homeDir, "tx-ds", summary.sandboxPath, ["tag", "-l"])).toBe("v0.1.0");
 
     // Also verify rollback preserves pending working-tree edits on a subsequent release failure
     const tokensPath = path.join(summary.sandboxPath, "tokens", "tokens.dtcg.json");
@@ -76,20 +89,22 @@ describe("Seam 1: DesignSystemService atomic transaction rollback (real fs + rea
     tokens.semantic.bg.subtle = { $type: "color", $value: "{primitive.color.slate50}" };
     await writeFile(tokensPath, JSON.stringify(tokens, null, 2));
 
-    const v1Sha = await runGit(summary.sandboxPath, ["rev-parse", "HEAD"]);
+    const v1Sha = await runGit(homeDir, "tx-ds", summary.sandboxPath, ["rev-parse", "HEAD"]);
     const v1Manifest = await readFile(manifestPath, "utf8");
 
     await expect(failingService.release("tx-ds", { bump: "minor" })).rejects.toThrow(
       "Simulated crash before creating release tag",
     );
 
-    expect(await runGit(summary.sandboxPath, ["rev-parse", "HEAD"])).toBe(v1Sha);
+    expect(await runGit(homeDir, "tx-ds", summary.sandboxPath, ["rev-parse", "HEAD"])).toBe(v1Sha);
     expect(await readFile(manifestPath, "utf8")).toBe(v1Manifest);
-    expect(await runGit(summary.sandboxPath, ["tag", "-l"])).toBe("v0.1.0");
+    expect(await runGit(homeDir, "tx-ds", summary.sandboxPath, ["tag", "-l"])).toBe("v0.1.0");
 
     const rel2 = await setupService.release("tx-ds", { bump: "minor" });
     expect(rel2.version).toBe("0.2.0");
-    expect(await runGit(summary.sandboxPath, ["tag", "-l"])).toBe("v0.1.0\nv0.2.0");
+    expect(await runGit(homeDir, "tx-ds", summary.sandboxPath, ["tag", "-l"])).toBe(
+      "v0.1.0\nv0.2.0",
+    );
   });
 
   it("cleans up partial sandbox directory and registry entry when init fails mid-way", async () => {
@@ -133,7 +148,6 @@ describe("Seam 1: DesignSystemService atomic transaction rollback (real fs + rea
       homeDir,
       "design-systems",
       "aurora-ds",
-      "main",
       "tokens",
       "tokens.dtcg.json",
     );
@@ -169,9 +183,7 @@ describe("Seam 1: DesignSystemService atomic transaction rollback (real fs + rea
     expect(projCopy.designSystems[0]?.id).toBe("aurora-ds");
     expect(projCopy.designSystems[0]?.version).toBe("0.1.0");
     expect(
-      existsSync(
-        path.join(homeDir, "projects", "crm-app-copy", "design-systems", "aurora-ds@0.1.0"),
-      ),
+      existsSync(path.join(homeDir, "runtime", "workspace-ds", "crm-app-copy", "aurora-ds@0.1.0")),
     ).toBe(true);
   });
 });

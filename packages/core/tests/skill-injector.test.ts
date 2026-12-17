@@ -68,8 +68,13 @@ describe("Provider-Native Skill Injection (Global Store + Workspace Symlinks)", 
     const content = await readFile(claudeSkillPath, "utf8");
     expect(content).toContain("name: using-murasaki");
 
-    // main/ remains 100% untouched by agent config files
-    const mainStatus = await execa("git", ["status", "--short"], { cwd: proj.sandboxPath });
+    // main/ remains 100% untouched by agent config files & has no .git inside workspace
+    const gitDir = projectService.homeStore.getGitStoreDir("project", proj.id);
+    const mainStatus = await execa(
+      "git",
+      ["--git-dir", gitDir, "--work-tree", proj.sandboxPath, "status", "--short"],
+      { cwd: proj.sandboxPath },
+    );
     expect(mainStatus.stdout.trim()).toBe("");
 
     // 2. Disable `design-craft` -> removed from global skills store and immediately reflected via symlink
@@ -129,7 +134,13 @@ describe("Provider-Native Skill Injection (Global Store + Workspace Symlinks)", 
     const managedAgents = await readFile(path.join(workspaceRoot, "AGENTS.md"), "utf8");
     expect(managedAgents).toContain("murasaki:managed-agents-md");
     expect(
-      (await execa("git", ["status", "--short"], { cwd: proj.sandboxPath })).stdout.trim(),
+      (
+        await execa(
+          "git",
+          ["--git-dir", gitDir, "--work-tree", proj.sandboxPath, "status", "--short"],
+          { cwd: proj.sandboxPath },
+        )
+      ).stdout.trim(),
     ).toBe("");
 
     // User-authored AGENTS.md without Murasaki marker MUST never be clobbered

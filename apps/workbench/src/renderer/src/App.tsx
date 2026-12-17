@@ -3,18 +3,17 @@ import {
   ArrowLeftIcon,
   BookOpenIcon,
   BoxIcon,
-  CheckIcon,
-  ChevronsUpDownIcon,
   HistoryIcon,
   PanelLeftIcon,
   SettingsIcon,
-  Trash2Icon,
+  SlidersHorizontalIcon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { AcpSidebar } from "@/components/AcpSidebar";
 import { MurasakiLogo } from "@/components/BrandIcons";
+import { DesignSystemSettingsDialog } from "@/components/DesignSystemSettingsDialog";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { TimelineDrawer } from "@/components/TimelineDrawer";
 import {
@@ -32,21 +31,14 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
-import {
-  applyThemePreference,
-  useWorkbenchStore,
-  type WorkbenchTab,
-} from "@/store/workbench-store";
+import { applyThemePreference, useWorkbenchStore } from "@/store/workbench-store";
 import { CanvasPreviewView } from "@/views/CanvasPreviewView";
-import { DesignSystemView } from "@/views/DesignSystemView";
 import { SettingsView } from "@/views/SettingsView";
 import { StudioHomeView } from "@/views/StudioHomeView";
 
@@ -67,7 +59,6 @@ export function App() {
     projects,
     selectedProjectId,
     projectResolvedDs,
-    activeDraftId,
     assetVersions,
     timeline,
     timelineOpen,
@@ -81,12 +72,10 @@ export function App() {
     setSettingsOpen,
     setTimelineOpen,
     refreshTimeline,
+    commitTimelineMilestone,
     restoreTimelineSnapshot,
     forkTimelineSnapshot,
     bootstrapAll,
-    refreshDesignSystem,
-    openProjectWorkspace,
-    openDesignSystemWorkspace,
     trashDesignSystem,
     restoreDesignSystem,
     trashProject,
@@ -97,6 +86,7 @@ export function App() {
   } = useWorkbenchStore();
 
   const [dismissedDetachedKey, setDismissedDetachedKey] = useState<string | null>(null);
+  const [dsSettingsOpen, setDsSettingsOpen] = useState(false);
   const [confirmTrashAsset, setConfirmTrashAsset] = useState<{
     kind: "project" | "design-system";
     id: string;
@@ -169,12 +159,47 @@ export function App() {
             void handleTimelineChangedEvent(ev);
           })
         : () => undefined;
+    const unsubWorkspaceDelta =
+      typeof window.murasaki.workspace?.onDelta === "function"
+        ? window.murasaki.workspace.onDelta((ev) => {
+            const st = useWorkbenchStore.getState();
+            if (ev.assetKind === "project" && st.selectedProjectId === ev.assetId) {
+              if (ev.bucket === "meta") {
+                void st.loadCanvas();
+              }
+              if (ev.bucket === "css" || ev.bucket === "meta") {
+                void st.refreshProjectResolvedDs();
+              }
+            } else if (ev.assetKind === "design-system" && st.selectedDsId === ev.assetId) {
+              void st.refreshDesignSystem(ev.assetId, undefined);
+            }
+          })
+        : () => undefined;
     return () => {
       unsubAcp();
       unsubComments();
       unsubTimelineChanged();
+      unsubWorkspaceDelta();
     };
   }, [bootstrapAll, handleAcpEvent, handleTimelineChangedEvent]);
+
+  // Single main-process WorkspaceWatcher subscription for active workspace (D13)
+  useEffect(() => {
+    if (typeof window.murasaki.workspace?.watchStart !== "function") return;
+    if (workspaceMode === "project" && selectedProjectId) {
+      void window.murasaki.workspace.watchStart("project", selectedProjectId);
+      return () => {
+        void window.murasaki.workspace.watchStop("project", selectedProjectId);
+      };
+    }
+    if (workspaceMode === "design-system" && selectedDsId) {
+      void window.murasaki.workspace.watchStart("design-system", selectedDsId);
+      return () => {
+        void window.murasaki.workspace.watchStop("design-system", selectedDsId);
+      };
+    }
+    return undefined;
+  }, [workspaceMode, selectedProjectId, selectedDsId]);
 
   useEffect(() => {
     applyThemePreference(settings.theme);
@@ -209,25 +234,10 @@ export function App() {
         setSidebarOpen(!useWorkbenchStore.getState().sidebarOpen);
         return;
       }
-
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
-      ) {
-        return;
-      }
-      const st = useWorkbenchStore.getState();
-      if (!e.metaKey && !e.ctrlKey && !e.altKey) {
-        if (st.workspaceMode === "project") {
-          if (e.key === "1") setActiveTab("canvas");
-          else if (e.key === "2") setActiveTab("design-system");
-        }
-      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [setSettingsOpen, setSidebarOpen, setActiveTab]);
+  }, [setSettingsOpen, setSidebarOpen]);
 
   useEffect(() => {
     if (errorMessage) {
@@ -324,223 +334,84 @@ export function App() {
                   <ArrowLeftIcon className="size-3.5" />
                 </button>
 
+                {/* Clean Workspace Title (Project Switcher Dropdown Removed per D9) */}
                 {isStandaloneDs ? (
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <button
-                        type="button"
-                        className="flex h-7 max-w-80 items-center gap-1.5 rounded-md px-2 text-[13px] transition-colors hover:bg-accent"
-                      >
-                        <BookOpenIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                        <span className="truncate font-medium text-foreground">
-                          {activeDs?.name ?? t("nav.designSystemFallback")}
+                  <div className="flex h-7 max-w-80 items-center gap-1.5 rounded-md px-2 text-[13px]">
+                    <BookOpenIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate font-medium text-foreground">
+                      {activeDs?.name ?? t("nav.designSystemFallback")}
+                    </span>
+                    {selectedDsVersion && (
+                      <>
+                        <span className="text-muted-foreground/45">/</span>
+                        <span className="truncate text-[13px] text-muted-foreground">
+                          v{selectedDsVersion}
                         </span>
-                        {selectedDsVersion && (
-                          <>
-                            <span className="text-muted-foreground/45">/</span>
-                            <span className="truncate text-[13px] text-muted-foreground">
-                              v{selectedDsVersion}
-                            </span>
-                          </>
-                        )}
-                        <ChevronsUpDownIcon className="size-3 shrink-0 text-muted-foreground" />
-                      </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" className="w-68">
-                      <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
-                        {t("nav.designSystems")}
-                      </DropdownMenuLabel>
-                      {designSystems.map((ds) => (
-                        <DropdownMenuItem
-                          key={ds.id}
-                          onClick={() => void openDesignSystemWorkspace(ds.id)}
-                          className="justify-between text-[13px]"
-                        >
-                          <span className="truncate">{ds.name}</span>
-                          {ds.id === selectedDsId && <CheckIcon className="size-3.5" />}
-                        </DropdownMenuItem>
-                      ))}
-                      {selectedDsId && (
-                        <>
-                          {dsVersions.length > 0 && (
-                            <>
-                              <DropdownMenuSeparator />
-                              <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
-                                {t("nav.versionHistory")}
-                              </DropdownMenuLabel>
-                              {dsVersions.map((v) => (
-                                <DropdownMenuItem
-                                  key={v.tag}
-                                  onClick={() => void refreshDesignSystem(selectedDsId, v.version)}
-                                  className="justify-between font-mono text-[13px]"
-                                >
-                                  <span>{v.tag}</span>
-                                  {!activeDraftId && selectedDsVersion === v.version && (
-                                    <CheckIcon className="size-3.5" />
-                                  )}
-                                </DropdownMenuItem>
-                              ))}
-                            </>
-                          )}
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            onSelect={() =>
-                              requestAnimationFrame(() =>
-                                setConfirmTrashAsset({
-                                  kind: "design-system",
-                                  id: selectedDsId,
-                                  name: activeDs?.name ?? selectedDsId,
-                                }),
-                              )
-                            }
-                            className="text-[13px] text-destructive focus:text-destructive"
-                          >
-                            <Trash2Icon className="size-3.5" />
-                            {t("nav.trashCurrentDs")}
-                          </DropdownMenuItem>
-                        </>
-                      )}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
+                      </>
+                    )}
+                  </div>
                 ) : (
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <button
-                        type="button"
-                        className="flex h-7 max-w-80 items-center gap-1.5 rounded-md px-2 text-[13px] transition-colors hover:bg-accent"
-                      >
-                        <BoxIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                        <span className="truncate font-medium text-foreground">
-                          {activeProject?.name ?? t("nav.noProject")}
-                        </span>
-                        <ChevronsUpDownIcon className="size-3 shrink-0 text-muted-foreground" />
-                      </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" className="w-68">
-                      <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
-                        {t("nav.projects")}
-                      </DropdownMenuLabel>
-                      {projects.map((p) => (
-                        <DropdownMenuItem
-                          key={p.id}
-                          onClick={() => void openProjectWorkspace(p.id)}
-                          className="justify-between text-[13px]"
-                        >
-                          <span className="truncate">{p.name}</span>
-                          {p.id === selectedProjectId && <CheckIcon className="size-3.5" />}
-                        </DropdownMenuItem>
-                      ))}
-
-                      {selectedProjectId && (
-                        <>
-                          {assetVersions.length > 0 && (
-                            <>
-                              <DropdownMenuSeparator />
-                              <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
-                                {t("nav.versionHistory")}
-                              </DropdownMenuLabel>
-                              {assetVersions
-                                .slice(-6)
-                                .reverse()
-                                .map((v) => (
-                                  <DropdownMenuItem
-                                    key={v.tag}
-                                    disabled
-                                    className="justify-between font-mono text-[13px] opacity-70"
-                                  >
-                                    <span>{v.tag}</span>
-                                    {v.notes && (
-                                      <span className="max-w-32 truncate font-sans text-[11px]">
-                                        {v.notes}
-                                      </span>
-                                    )}
-                                  </DropdownMenuItem>
-                                ))}
-                            </>
-                          )}
-
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            onSelect={() =>
-                              requestAnimationFrame(() =>
-                                setConfirmTrashAsset({
-                                  kind: "project",
-                                  id: selectedProjectId,
-                                  name: activeProject?.name ?? selectedProjectId,
-                                }),
-                              )
-                            }
-                            className="text-[13px] text-destructive focus:text-destructive"
-                          >
-                            <Trash2Icon className="size-3.5" />
-                            {t("nav.trashCurrentProject")}
-                          </DropdownMenuItem>
-                        </>
-                      )}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
+                  <div className="flex h-7 max-w-80 items-center gap-1.5 rounded-md px-2 text-[13px]">
+                    <BoxIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate font-medium text-foreground">
+                      {activeProject?.name ?? t("nav.noProject")}
+                    </span>
+                  </div>
                 )}
               </>
             )}
           </div>
 
-          {/* Center: Minimal Segmented Workspace Switcher */}
-          {!settingsOpen && !isHome && !isStandaloneDs && (
-            <div className="app-no-drag absolute left-1/2 -translate-x-1/2">
-              <div className="studio-segmented h-7">
-                {(
-                  [
-                    { id: "canvas", label: t("nav.canvas") },
-                    { id: "design-system", label: t("nav.designSystem") },
-                  ] as Array<{ id: WorkbenchTab; label: string; badgeCount?: number }>
-                ).map((tab) => {
-                  const active = activeTab === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      data-active={active}
-                      onClick={() => setActiveTab(tab.id)}
-                      className="studio-segmented-item inline-flex h-[22px] items-center gap-1 px-3 text-[12.5px]"
-                    >
-                      <span>{tab.label}</span>
-                      {tab.badgeCount && tab.badgeCount > 0 ? (
-                        <span className="inline-flex size-4 items-center justify-center rounded-full bg-primary text-[10px] font-medium text-primary-foreground">
-                          {tab.badgeCount}
-                        </span>
-                      ) : null}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Right: Quiet Utilities (Timeline + Settings) */}
+          {/* Right: Quiet Utilities (Design System + Timeline + Settings) */}
           <div className="app-no-drag flex shrink-0 items-center gap-1.5">
             {!isHome && !settingsOpen && (
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !timelineOpen;
-                  setTimelineOpen(next);
-                  if (next) void refreshTimeline();
-                }}
-                aria-label="时间轴"
-                title="线性时间轴与历史快照"
-                className={cn(
-                  "relative flex h-7 items-center gap-1.5 rounded-md px-2 text-xs transition-colors",
-                  timelineOpen
-                    ? "bg-accent text-foreground"
-                    : "text-muted-foreground hover:bg-accent hover:text-foreground",
-                )}
-              >
-                <HistoryIcon className="size-3.5" />
-                <span>时间轴</span>
-                {timeline?.hasUncommittedChanges && (
-                  <span className="size-1.5 rounded-full bg-amber-500" />
-                )}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setDsSettingsOpen(true)}
+                  aria-label={isStandaloneDs ? t("nav.designSystem") : "项目设置"}
+                  title={
+                    isStandaloneDs
+                      ? "设计体系发版与 Token 导出"
+                      : "项目设置：目标端、设计体系依赖、发版与 Token 导出"
+                  }
+                  className={cn(
+                    "relative flex h-7 items-center gap-1.5 rounded-md px-2 text-xs transition-colors",
+                    dsSettingsOpen
+                      ? "bg-accent text-foreground"
+                      : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                  )}
+                >
+                  {isStandaloneDs ? (
+                    <BookOpenIcon className="size-3.5" />
+                  ) : (
+                    <SlidersHorizontalIcon className="size-3.5" />
+                  )}
+                  <span>{isStandaloneDs ? t("nav.designSystem") : "项目设置"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !timelineOpen;
+                    setTimelineOpen(next);
+                    if (next) void refreshTimeline();
+                  }}
+                  aria-label="时间轴"
+                  title="线性时间轴与历史快照"
+                  className={cn(
+                    "relative flex h-7 items-center gap-1.5 rounded-md px-2 text-xs transition-colors",
+                    timelineOpen
+                      ? "bg-accent text-foreground"
+                      : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                  )}
+                >
+                  <HistoryIcon className="size-3.5" />
+                  <span>时间轴</span>
+                  {timeline?.hasUncommittedChanges && (
+                    <span className="size-1.5 rounded-full bg-amber-500" />
+                  )}
+                </button>
+              </>
             )}
             <button
               type="button"
@@ -757,19 +628,44 @@ export function App() {
                     return null;
                   })()}
                 <ErrorBoundary
-                  key={activeTab}
-                  resetKey={activeTab}
+                  key={workspaceMode}
+                  resetKey={`${workspaceMode}:${selectedProjectId ?? selectedDsId ?? ""}`}
                   title={t("errorBoundary.viewTitle", { view: viewTitleLabel })}
                 >
-                  {activeTab === "canvas" && <CanvasPreviewView />}
-                  {activeTab === "design-system" && <DesignSystemView />}
+                  <CanvasPreviewView />
                 </ErrorBoundary>
+                <DesignSystemSettingsDialog
+                  open={dsSettingsOpen}
+                  onOpenChange={setDsSettingsOpen}
+                />
                 <TimelineDrawer
                   open={timelineOpen}
                   onOpenChange={setTimelineOpen}
                   timeline={timeline}
                   loading={timelineBusy}
                   isTurnBusy={Object.values(acpSessions).some((s) => s.isRunning)}
+                  onGenerateSummary={async () => {
+                    const assetKind = isStandaloneDs ? "design-system" : "project";
+                    const assetId = isStandaloneDs ? selectedDsId : selectedProjectId;
+                    if (
+                      !assetId ||
+                      typeof window.murasaki.timeline?.generateSummary !== "function"
+                    ) {
+                      return null;
+                    }
+                    return await window.murasaki.timeline.generateSummary(
+                      assetKind,
+                      assetId,
+                      "milestone",
+                    );
+                  }}
+                  onCommit={async (input) => {
+                    await commitTimelineMilestone({
+                      title: input.title,
+                      summary: input.summary ?? "",
+                      type: input.type ?? "milestone",
+                    });
+                  }}
                   onRestore={async (entry) => {
                     await restoreTimelineSnapshot(entry.ref);
                   }}

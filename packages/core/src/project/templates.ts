@@ -1,7 +1,8 @@
 import path from "node:path";
 import { writeFileAtomic, writeJsonAtomic } from "../infra/atomic-file.js";
-import type { CanvasDocument } from "../schemas/canvas.js";
+import type { CanvasDocument, TargetPlatform } from "../schemas/canvas.js";
 import type {
+  AppConfig,
   DesignSystemRef,
   PresentationFlowsDocument,
   ProjectManifest,
@@ -69,6 +70,14 @@ function createProjectGitignore(): string {
     "dist/",
     ".murasaki/dist/",
     ".murasaki/.entries/",
+    ".claude/",
+    ".agents/",
+    ".codex/",
+    ".gemini/",
+    ".cursor/",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
     ".DS_Store",
     "*.tsbuildinfo",
     "",
@@ -87,8 +96,12 @@ function createTsConfig(): unknown {
       skipLibCheck: true,
       noEmit: true,
       resolveJsonModule: true,
+      baseUrl: ".",
+      paths: {
+        "@packages/*": ["packages/*"],
+      },
     },
-    include: ["src"],
+    include: ["apps", "packages", "design-systems"],
   };
 }
 
@@ -118,7 +131,7 @@ function createInitialCanvasJson(): CanvasDocument {
   return {
     schemaVersion: "1",
     activePage: "overview",
-    pages: [{ id: "overview", name: "Overview" }],
+    pages: [{ id: "overview", name: "Overview", appId: "main" }],
     groups: {},
     frames: {},
     edges: [],
@@ -333,7 +346,7 @@ export function MetricsSlide() {
   const canvas: CanvasDocument = {
     schemaVersion: "1",
     activePage: "deck",
-    pages: [{ id: "deck", name: "Deck Slides" }],
+    pages: [{ id: "deck", name: "Deck Slides", appId: "main" }],
     groups: {
       "grp-slides": {
         page: "deck",
@@ -345,8 +358,9 @@ export function MetricsSlide() {
     frames: {
       "slide-1-cover": {
         page: "deck",
+        appId: "main",
         title: "01 · Cover",
-        file: "src/slides/PitchDeck.tsx",
+        file: "apps/main/src/pages/PitchDeck.tsx",
         export: "CoverSlide",
         x: 0,
         y: 0,
@@ -355,8 +369,9 @@ export function MetricsSlide() {
       },
       "slide-2-problem": {
         page: "deck",
+        appId: "main",
         title: "02 · Problem",
-        file: "src/slides/PitchDeck.tsx",
+        file: "apps/main/src/pages/PitchDeck.tsx",
         export: "ProblemSlide",
         x: 1360,
         y: 0,
@@ -365,8 +380,9 @@ export function MetricsSlide() {
       },
       "slide-3-solution": {
         page: "deck",
+        appId: "main",
         title: "03 · Solution",
-        file: "src/slides/PitchDeck.tsx",
+        file: "apps/main/src/pages/PitchDeck.tsx",
         export: "SolutionSlide",
         x: 0,
         y: 800,
@@ -375,8 +391,9 @@ export function MetricsSlide() {
       },
       "slide-4-metrics": {
         page: "deck",
+        appId: "main",
         title: "04 · Impact",
-        file: "src/slides/PitchDeck.tsx",
+        file: "apps/main/src/pages/PitchDeck.tsx",
         export: "MetricsSlide",
         x: 1360,
         y: 800,
@@ -391,8 +408,8 @@ export function MetricsSlide() {
   return {
     canvas,
     files: {
-      "src/slides/PitchDeck.tsx": deckTsx,
-      "src/App.tsx": `import { CoverSlide } from "./slides/PitchDeck";\n\nexport function App() {\n  return <CoverSlide />;\n}\n`,
+      "apps/main/src/pages/PitchDeck.tsx": deckTsx,
+      "apps/main/src/App.tsx": `import { CoverSlide } from "./pages/PitchDeck";\n\nexport function App() {\n  return <CoverSlide />;\n}\n`,
     },
   };
 }
@@ -536,7 +553,7 @@ export function SchedulePoster() {
   const canvas: CanvasDocument = {
     schemaVersion: "1",
     activePage: "posters",
-    pages: [{ id: "posters", name: "Poster Series" }],
+    pages: [{ id: "posters", name: "Poster Series", appId: "main" }],
     groups: {
       "grp-posters": {
         page: "posters",
@@ -548,8 +565,9 @@ export function SchedulePoster() {
     frames: {
       "poster-hero": {
         page: "posters",
+        appId: "main",
         title: "01 · Hero Poster",
-        file: "src/posters/EventPosters.tsx",
+        file: "apps/main/src/pages/EventPosters.tsx",
         export: "HeroPoster",
         x: 0,
         y: 0,
@@ -558,8 +576,9 @@ export function SchedulePoster() {
       },
       "poster-lineup": {
         page: "posters",
+        appId: "main",
         title: "02 · Speaker Lineup",
-        file: "src/posters/EventPosters.tsx",
+        file: "apps/main/src/pages/EventPosters.tsx",
         export: "LineupPoster",
         x: 980,
         y: 0,
@@ -568,8 +587,9 @@ export function SchedulePoster() {
       },
       "poster-schedule": {
         page: "posters",
+        appId: "main",
         title: "03 · Schedule",
-        file: "src/posters/EventPosters.tsx",
+        file: "apps/main/src/pages/EventPosters.tsx",
         export: "SchedulePoster",
         x: 1960,
         y: 0,
@@ -584,8 +604,8 @@ export function SchedulePoster() {
   return {
     canvas,
     files: {
-      "src/posters/EventPosters.tsx": postersTsx,
-      "src/App.tsx": `import { HeroPoster } from "./posters/EventPosters";\n\nexport function App() {\n  return <HeroPoster />;\n}\n`,
+      "apps/main/src/pages/EventPosters.tsx": postersTsx,
+      "apps/main/src/App.tsx": `import { HeroPoster } from "./pages/EventPosters";\n\nexport function App() {\n  return <HeroPoster />;\n}\n`,
     },
   };
 }
@@ -717,13 +737,14 @@ export function MobileSummaryPage() {
   const canvas: CanvasDocument = {
     schemaVersion: "1",
     activePage: "overview",
-    pages: [{ id: "overview", name: "App Screens" }],
+    pages: [{ id: "overview", name: "App Screens", appId: "main" }],
     groups: {},
     frames: {
       "desktop-overview": {
         page: "overview",
+        appId: "main",
         title: "Desktop · Overview",
-        file: "src/pages/OverviewPage.tsx",
+        file: "apps/main/src/pages/OverviewPage.tsx",
         export: "OverviewPage",
         x: 0,
         y: 0,
@@ -732,8 +753,9 @@ export function MobileSummaryPage() {
       },
       "mobile-summary": {
         page: "overview",
+        appId: "main",
         title: "Mobile · Companion",
-        file: "src/pages/MobileSummaryPage.tsx",
+        file: "apps/main/src/pages/MobileSummaryPage.tsx",
         export: "MobileSummaryPage",
         x: 1520,
         y: 0,
@@ -756,21 +778,42 @@ export function MobileSummaryPage() {
   return {
     canvas,
     files: {
-      "src/pages/OverviewPage.tsx": overviewTsx,
-      "src/pages/MobileSummaryPage.tsx": mobileTsx,
-      "src/App.tsx": `import { OverviewPage } from "./pages/OverviewPage";\n\nexport function App() {\n  return <OverviewPage />;\n}\n`,
+      "apps/main/src/pages/OverviewPage.tsx": overviewTsx,
+      "apps/main/src/pages/MobileSummaryPage.tsx": mobileTsx,
+      "apps/main/src/App.tsx": `import { OverviewPage } from "./pages/OverviewPage";\n\nexport function App() {\n  return <OverviewPage />;\n}\n`,
     },
   };
 }
 
+export function createAppStarterFiles(appName: string): Record<string, string> {
+  return {
+    "src/pages/HomePage.tsx": createHomePageTsx(appName),
+    "src/App.tsx": createAppTsx(),
+  };
+}
+
 /**
- * Write a clean zero-node_modules Murasaki workspace powered by the pre-bundled @ui-sdk runtime.
+ * Write a clean zero-node_modules Murasaki Monorepo workspace powered by the pre-bundled @ui-sdk runtime.
  */
 export async function writeStarterProject(
   sandboxDir: string,
   input: StarterProjectInput,
 ): Promise<void> {
-  const primary = input.designSystems[0];
+  const templateKind = input.template ?? "blank";
+  const defaultTargets: TargetPlatform[] =
+    templateKind === "pitch-deck" || templateKind === "event-poster"
+      ? ["responsive"]
+      : templateKind === "saas-app"
+        ? ["web-desktop", "ios-mobile"]
+        : ["web-desktop"];
+
+  const defaultApp: AppConfig = {
+    id: "main",
+    name: input.name || "Main App",
+    targets: defaultTargets,
+    designSystems: input.designSystems.map((r) => r.id),
+  };
+
   const manifest: ProjectManifest = {
     schemaVersion: "1",
     id: input.id,
@@ -779,12 +822,11 @@ export async function writeStarterProject(
     createdAt: input.createdAt,
     runtime: "murasaki-ui-sdk",
     designSystems: input.designSystems,
-    ...(primary ? { designSystem: primary } : {}),
+    apps: [defaultApp],
   };
 
   const emptyDdr = { ddrs: [] };
 
-  const templateKind = input.template ?? "blank";
   const templateBundle =
     templateKind === "pitch-deck"
       ? createPitchDeckFiles(input.name)
@@ -795,18 +837,19 @@ export async function writeStarterProject(
           : {
               canvas: createInitialCanvasJson(),
               files: {
-                "src/pages/HomePage.tsx": createHomePageTsx(input.name, primary?.id),
-                "src/App.tsx": createAppTsx(),
+                "apps/main/src/pages/HomePage.tsx": createHomePageTsx(input.name),
+                "apps/main/src/App.tsx": createAppTsx(),
               },
             };
 
   await Promise.all([
-    writeJsonAtomic(path.join(sandboxDir, "murasaki.project.json"), manifest),
+    writeJsonAtomic(path.join(sandboxDir, "workspace.json"), manifest),
     writeJsonAtomic(path.join(sandboxDir, "package.json"), createProjectPackageJson(input.id)),
     writeFileAtomic(path.join(sandboxDir, ".gitignore"), createProjectGitignore()),
     writeJsonAtomic(path.join(sandboxDir, "tsconfig.json"), createTsConfig()),
-    writeJsonAtomic(path.join(sandboxDir, "murasaki.canvas.json"), templateBundle.canvas),
-    writeJsonAtomic(path.join(sandboxDir, "murasaki.flows.json"), createInitialFlowsJson()),
+    writeJsonAtomic(path.join(sandboxDir, "canvas.json"), templateBundle.canvas),
+    writeJsonAtomic(path.join(sandboxDir, "flows.json"), createInitialFlowsJson()),
+    writeFileAtomic(path.join(sandboxDir, "packages", ".gitkeep"), ""),
     ...Object.entries(templateBundle.files).map(([rel, content]) =>
       writeFileAtomic(path.join(sandboxDir, rel), content),
     ),

@@ -26,8 +26,10 @@ import {
   listAllFilesAtRef,
   listFilesInDirAtRef,
   listTags,
+  registerExternalGitDir,
   resetMixed,
   showFileAtRef,
+  unregisterExternalGitDir,
 } from "../infra/git-sandbox.js";
 import { HomeStore, type TrashFilter } from "../registry/home-store.js";
 import {
@@ -79,7 +81,7 @@ async function computeDsUpdatedAt(sandboxPath: string, fallbackIso: string): Pro
   if (Number.isNaN(latestMs)) latestMs = 0;
   const candidates = [
     sandboxPath,
-    path.join(sandboxPath, "murasaki.ds.json"),
+    path.join(sandboxPath, "ds.json"),
     path.join(sandboxPath, "tokens", "tokens.dtcg.json"),
     path.join(sandboxPath, "components"),
     path.join(sandboxPath, "patterns"),
@@ -244,16 +246,12 @@ async function readJsonSafe(
 async function loadSnapshotFromReaders(readers: {
   readText: (relPath: string) => Promise<string>;
   listComponentFiles: () => Promise<string[]>;
+  listFilesInDir?: (relDir: string) => Promise<string[]>;
 }): Promise<{ valid: boolean; issues: ValidationIssue[]; snapshot?: DesignSystemSnapshot }> {
   const preIssues: ValidationIssue[] = [];
 
   const [manifest, foundation, tokens, patterns, exemplars, ddrs] = await Promise.all([
-    readJsonSafe(
-      () => readers.readText("murasaki.ds.json"),
-      "manifest",
-      "murasaki.ds.json",
-      preIssues,
-    ),
+    readJsonSafe(() => readers.readText("ds.json"), "manifest", "ds.json", preIssues),
     readJsonSafe(
       () => readers.readText("foundation/foundation.json"),
       "foundation",
@@ -343,6 +341,39 @@ async function loadSnapshotFromReaders(readers: {
     readOptionalJson("shared-language/experiments.json"),
   ]);
 
+  const BUILTIN_COLLECTIONS = new Set(["components", "patterns", "exemplars", "motions"]);
+  const collectionAssets: Array<{ file: string; collectionId: string; data: unknown }> = [];
+  const declaredCollections =
+    manifest &&
+    typeof manifest === "object" &&
+    !Array.isArray(manifest) &&
+    Array.isArray((manifest as { collections?: unknown }).collections)
+      ? ((manifest as { collections: Array<{ id?: unknown; dir?: unknown }> }).collections ?? [])
+      : [];
+
+  if (readers.listFilesInDir) {
+    for (const col of declaredCollections) {
+      const colId = typeof col?.id === "string" ? col.id.trim() : "";
+      if (!colId || BUILTIN_COLLECTIONS.has(colId)) continue;
+      const relDir =
+        typeof col.dir === "string" && col.dir.trim().length > 0
+          ? col.dir.trim().replace(/^\/+|\/+$/g, "")
+          : `collections/${colId}`;
+      const files = (await readers.listFilesInDir(relDir).catch(() => []))
+        .filter((f) => f.endsWith(".json"))
+        .sort();
+      for (const relFile of files) {
+        const data = await readJsonSafe(
+          () => readers.readText(relFile),
+          `collections:${colId}:${relFile}`,
+          relFile,
+          preIssues,
+        );
+        collectionAssets.push({ file: relFile, collectionId: colId, data });
+      }
+    }
+  }
+
   const validated = validateDesignSystemSnapshot({
     manifest,
     foundation,
@@ -353,6 +384,7 @@ async function loadSnapshotFromReaders(readers: {
     patterns,
     exemplars,
     motions,
+    collectionAssets,
     ddrs,
     glossary,
     experiments,
@@ -377,6 +409,12 @@ async function readWorkingDirSnapshot(
       const entries = await readdir(path.join(sandboxPath, "components"));
       return entries.map((entry) => `components/${entry}`);
     },
+    listFilesInDir: async (relDir) => {
+      const target = path.join(sandboxPath, relDir);
+      if (!existsSync(target)) return [];
+      const entries = await readdir(target);
+      return entries.map((entry) => `${relDir}/${entry}`);
+    },
   });
 }
 
@@ -387,6 +425,7 @@ async function readTagSnapshot(
   return loadSnapshotFromReaders({
     readText: (relPath) => showFileAtRef(sandboxPath, tag, relPath),
     listComponentFiles: () => listFilesInDirAtRef(sandboxPath, tag, "components"),
+    listFilesInDir: (relDir) => listFilesInDirAtRef(sandboxPath, tag, relDir).catch(() => []),
   });
 }
 
@@ -407,11 +446,20 @@ export class DesignSystemService {
     return this.requireEntry(id, options);
   }
 
+  private ensureExternalGitRegistered(id: string, sandboxPath: string): string {
+    const gitDir = this.homeStore.getGitStoreDir("design-system", id);
+    if (existsSync(gitDir) && !existsSync(path.join(sandboxPath, ".git"))) {
+      registerExternalGitDir(sandboxPath, gitDir);
+    }
+    return gitDir;
+  }
+
   private async requireEntry(id: string, options: { allowTrashed?: boolean } = {}) {
     const entry = await this.homeStore.getDesignSystemEntry(id);
     if (!entry || !existsSync(entry.sandboxPath) || (!options.allowTrashed && entry.trashedAt)) {
       throw new DesignSystemNotFoundError(id);
     }
+    this.ensureExternalGitRegistered(id, entry.sandboxPath);
     return entry;
   }
 
@@ -446,8 +494,9 @@ export class DesignSystemService {
         throw new DesignSystemValidationError(id, validation.issues);
       }
 
-      await initRepo(sandboxPath);
-      await commitAll(sandboxPath, `milestone: 初始化设计体系「${input.name.trim()}」`);
+      const gitDir = this.homeStore.getGitStoreDir("design-system", id);
+      await initRepo(sandboxPath, { gitDir });
+      await commitAll(sandboxPath, "milestone: 初始化设计体系模板");
       await this.faultInjection?.afterRepoInitBeforeRegister?.();
 
       return {
@@ -474,7 +523,7 @@ export class DesignSystemService {
     trashedAt?: string;
   }): Promise<DesignSystemSummary> {
     try {
-      const manifestRaw = await readFile(path.join(entry.sandboxPath, "murasaki.ds.json"), "utf8");
+      const manifestRaw = await readFile(path.join(entry.sandboxPath, "ds.json"), "utf8");
       const manifest = JSON.parse(manifestRaw) as DesignSystemManifest;
       const versions = manifest.releases
         .map((r) => r.version)
@@ -573,7 +622,7 @@ export class DesignSystemService {
       throw new InvalidDesignSystemIdError("DesignSystem name cannot be empty.");
     }
     const entry = await this.requireEntry(id);
-    const manifestPath = path.join(entry.sandboxPath, "murasaki.ds.json");
+    const manifestPath = path.join(entry.sandboxPath, "ds.json");
     const rawManifest = JSON.parse(await readFile(manifestPath, "utf8")) as DesignSystemManifest;
     const updatedManifest: DesignSystemManifest = {
       ...rawManifest,
@@ -610,7 +659,7 @@ export class DesignSystemService {
         }
       }
 
-      const manifestPath = path.join(newSandboxPath, "murasaki.ds.json");
+      const manifestPath = path.join(newSandboxPath, "ds.json");
       const rawManifest = JSON.parse(await readFile(manifestPath, "utf8")) as DesignSystemManifest;
       const nextManifest: DesignSystemManifest = {
         ...rawManifest,
@@ -621,7 +670,8 @@ export class DesignSystemService {
         releases: [],
       };
       await writeJsonAtomic(manifestPath, nextManifest);
-      await initRepo(newSandboxPath);
+      const newGitDir = this.homeStore.getGitStoreDir("design-system", newId);
+      await initRepo(newSandboxPath, { gitDir: newGitDir });
       await commitAll(newSandboxPath, `milestone: 从「${rawManifest.name}」创建副本`);
       return this.readSummaryFromEntry({
         id: newId,
@@ -671,9 +721,16 @@ export class DesignSystemService {
       throw new DesignSystemNotFoundError(id);
     }
 
+    unregisterExternalGitDir(entry.sandboxPath);
+    const externalGitDir = this.homeStore.getGitStoreDir("design-system", id);
     const activeWorkspaceDir = this.homeStore.getDesignSystemWorkspaceDir(id);
     const trashWorkspaceDir = this.homeStore.getTrashedDesignSystemWorkspaceDir(id);
-    for (const dir of new Set([activeWorkspaceDir, trashWorkspaceDir, entry.sandboxPath])) {
+    for (const dir of new Set([
+      activeWorkspaceDir,
+      trashWorkspaceDir,
+      entry.sandboxPath,
+      externalGitDir,
+    ])) {
       if (existsSync(dir)) {
         await this.makeTreeWritable(dir).catch(() => undefined);
         await rm(dir, { recursive: true, force: true });
@@ -743,6 +800,24 @@ export class DesignSystemService {
       for (const mot of result.snapshot.motions) {
         if (mot.specimen?.file) {
           verifyTargetFile("motions", `${mot.id}.specimen.file`, mot.specimen.file);
+        }
+      }
+      const builtinColIds = new Set(["components", "patterns", "exemplars", "motions"]);
+      for (const asset of result.snapshot.assets ?? []) {
+        if (builtinColIds.has(asset.collectionId)) continue;
+        if (asset.specimen?.file) {
+          verifyTargetFile(
+            `collections:${asset.collectionId}`,
+            `${asset.id}.specimen.file`,
+            asset.specimen.file,
+          );
+        }
+        if (asset.sourceFile) {
+          verifyTargetFile(
+            `collections:${asset.collectionId}`,
+            `${asset.id}.sourceFile`,
+            asset.sourceFile,
+          );
         }
       }
     }
@@ -874,7 +949,7 @@ export class DesignSystemService {
       }
     }
 
-    const manifestPath = path.join(entry.sandboxPath, "murasaki.ds.json");
+    const manifestPath = path.join(entry.sandboxPath, "ds.json");
     const preReleaseSha = await getHeadSha(entry.sandboxPath);
     const originalManifestRaw = await readFile(manifestPath, "utf8");
 
@@ -994,7 +1069,7 @@ export class DesignSystemService {
 
   async listVersions(id: string): Promise<ReleaseRecord[]> {
     const entry = await this.requireEntry(id);
-    const manifestRaw = await readFile(path.join(entry.sandboxPath, "murasaki.ds.json"), "utf8");
+    const manifestRaw = await readFile(path.join(entry.sandboxPath, "ds.json"), "utf8");
     const manifest = JSON.parse(manifestRaw) as DesignSystemManifest;
     return [...manifest.releases].sort((a, b) => semver.compare(a.version, b.version));
   }

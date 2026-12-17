@@ -564,7 +564,7 @@ export async function writeStarterDesignSystem(
   const emptyExperiments: { experiments: ExperimentNote[] } = { experiments: [] };
 
   await Promise.all([
-    writeJsonAtomic(path.join(sandboxDir, "murasaki.ds.json"), manifest),
+    writeJsonAtomic(path.join(sandboxDir, "ds.json"), manifest),
     writeJsonAtomic(path.join(sandboxDir, "foundation", "foundation.json"), foundation),
     writeJsonAtomic(path.join(sandboxDir, "foundation", "perceptual.json"), perceptual),
     writeFileAtomic(path.join(sandboxDir, "foundation", "principles.md"), principlesMd),

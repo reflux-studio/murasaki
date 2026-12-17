@@ -4,8 +4,10 @@ import {
   CheckCircle2Icon,
   CheckIcon,
   CopyIcon,
+  CrosshairIcon,
   ExternalLinkIcon,
   GitBranchIcon,
+  MessageSquareIcon,
   RefreshCwIcon,
   RotateCcwIcon,
   SparklesIcon,
@@ -13,6 +15,7 @@ import {
   WrenchIcon,
 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
+import { AttachmentMediaGallery } from "@/components/AttachmentMediaGallery";
 import { ProviderIcon } from "@/components/BrandIcons";
 import { ChatMarkdown } from "@/components/ChatMarkdown";
 import { PixelActivityMark } from "@/components/PixelActivityMark";
@@ -672,10 +675,61 @@ export function ChatTimeline({
               </MessageScrollerItem>
             );
           }
+          const intentBadgeLabel =
+            msg.intent?.type === "review-comments"
+              ? `处理 ${msg.intent.commentIds.length} 条评论`
+              : msg.intent?.type === "commit-milestone"
+                ? "发起定稿"
+                : msg.intent?.type === "publish-ds"
+                  ? "发布设计体系"
+                  : msg.intent?.type === "fix-issue"
+                    ? "体检修复"
+                    : null;
+          const echoedAttachments = msg.attachments ?? [];
+          const echoedElements = msg.elements ?? [];
+
           return (
             <MessageScrollerItem key={msg.id} scrollAnchor={isLastMessage}>
               <Message align="end">
                 <MessageContent className="gap-1">
+                  {(intentBadgeLabel || echoedElements.length > 0) && (
+                    <div className="flex flex-wrap justify-end gap-1 pb-0.5">
+                      {intentBadgeLabel && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[10.5px] font-medium text-primary">
+                          <MessageSquareIcon className="size-2.5" />
+                          <span>{intentBadgeLabel}</span>
+                        </span>
+                      )}
+                      {echoedElements.map((el) => {
+                        const elLabel = el.sourceFile
+                          ? `${el.sourceFile.split("/").pop()}:${el.sourceLine ?? 1}`
+                          : (el.componentName ?? el.selector);
+                        return (
+                          <span
+                            key={`${el.selector}:${el.sourceFile ?? ""}:${el.sourceLine ?? 0}`}
+                            title={el.selector}
+                            className="inline-flex max-w-44 items-center gap-1 rounded-full border border-selection/30 bg-selection/10 px-2 py-0.5 font-mono text-[10.5px] text-selection"
+                          >
+                            <CrosshairIcon className="size-2.5 shrink-0" />
+                            <span className="truncate">{elLabel}</span>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {echoedAttachments.length > 0 && (
+                    <AttachmentMediaGallery
+                      compact
+                      className="justify-end pb-0.5"
+                      items={echoedAttachments.map((att) => ({
+                        id: att.id,
+                        label: att.name,
+                        path: att.path,
+                        mimeType: att.mimeType,
+                        kind: att.kind === "image" ? "image" : "file",
+                      }))}
+                    />
+                  )}
                   <Bubble variant="muted" align="end">
                     <BubbleContent
                       data-selectable="true"

@@ -215,19 +215,19 @@ export async function resetBenchmark(homeDir) {
   });
 
   // Replace starter HomePage with the 10 B-end baseline pages
-  await rm(path.join(project.sandboxPath, "src", "pages", "HomePage.tsx"), { force: true });
+  await rm(path.join(project.sandboxPath, "apps", "main", "src", "pages", "HomePage.tsx"), { force: true });
   await rm(path.join(project.sandboxPath, "src", "mocks", "home.mock.json"), { force: true });
 
   for (const page of BENCHMARK_PAGES) {
     await writeFile(
-      path.join(project.sandboxPath, "src", "pages", page.file),
+      path.join(project.sandboxPath, "apps", "main", "src", "pages", page.file),
       renderBenchmarkPage(page),
       "utf8",
     );
   }
 
   await writeFile(
-    path.join(project.sandboxPath, "src", "App.tsx"),
+    path.join(project.sandboxPath, "apps", "main", "src", "App.tsx"),
     [
       'import { OrdersListPage } from "./pages/OrdersListPage";',
       "",
@@ -239,10 +239,14 @@ export async function resetBenchmark(homeDir) {
     "utf8",
   );
 
-  await execFileAsync("git", ["add", "-A"], { cwd: project.sandboxPath });
-  await execFileAsync("git", ["commit", "-m", "chore: seed 10 sanitized B-end baseline pages"], {
-    cwd: project.sandboxPath,
-  });
+  const gitDir = projectService.homeStore.getGitStoreDir("project", project.id);
+  const gitBaseArgs = ["--git-dir", gitDir, "--work-tree", project.sandboxPath];
+  await execFileAsync("git", [...gitBaseArgs, "add", "-A"], { cwd: project.sandboxPath });
+  await execFileAsync(
+    "git",
+    [...gitBaseArgs, "commit", "-m", "chore: seed 10 sanitized B-end baseline pages"],
+    { cwd: project.sandboxPath },
+  );
 
   const pageCheckService = new PageCheckService({ homeDir: resolvedHome, projectService });
   const report = await pageCheckService.checkPage({

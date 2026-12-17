@@ -34,8 +34,13 @@ async function runCliCommand(homeDir: string, args: string[]): Promise<CliResult
   }
 }
 
-async function runGit(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync("git", args, { cwd });
+async function runGit(homeDir: string, dsId: string, cwd: string, args: string[]): Promise<string> {
+  const gitDir = path.join(homeDir, "git-stores", `design-system-${dsId}.git`);
+  const { stdout } = await execFileAsync(
+    "git",
+    ["--git-dir", gitDir, "--work-tree", cwd, ...args],
+    { cwd },
+  );
   return stdout.trim();
 }
 
@@ -78,7 +83,8 @@ describe("Seam 1: Murasaki CLI DesignSystem lifecycle (real fs + real git)", () 
     expect(acmePayload.ok).toBe(true);
     expect(acmePayload.designSystem.id).toBe("acme-ds");
     expect(acmePayload.designSystem.currentVersion).toBeNull();
-    expect(existsSync(path.join(acmePayload.designSystem.sandboxPath, ".git"))).toBe(true);
+    expect(existsSync(path.join(acmePayload.designSystem.sandboxPath, ".git"))).toBe(false);
+    expect(existsSync(path.join(homeDir, "git-stores", "design-system-acme-ds.git"))).toBe(true);
 
     const initBeta = await runCliCommand(homeDir, [
       "ds",
@@ -94,7 +100,8 @@ describe("Seam 1: Murasaki CLI DesignSystem lifecycle (real fs + real git)", () 
       designSystem: { id: string; sandboxPath: string };
     };
     expect(betaPayload.designSystem.sandboxPath).not.toBe(acmePayload.designSystem.sandboxPath);
-    expect(existsSync(path.join(betaPayload.designSystem.sandboxPath, ".git"))).toBe(true);
+    expect(existsSync(path.join(betaPayload.designSystem.sandboxPath, ".git"))).toBe(false);
+    expect(existsSync(path.join(homeDir, "git-stores", "design-system-beta-ds.git"))).toBe(true);
 
     // Duplicate id rejected cleanly
     const dupInit = await runCliCommand(homeDir, [
@@ -191,7 +198,7 @@ describe("Seam 1: Murasaki CLI DesignSystem lifecycle (real fs + real git)", () 
     const sandboxPath = (JSON.parse(initRes.stdout) as { designSystem: { sandboxPath: string } })
       .designSystem.sandboxPath;
 
-    const initialSha = await runGit(sandboxPath, ["rev-parse", "HEAD"]);
+    const initialSha = await runGit(homeDir, "acme-ds", sandboxPath, ["rev-parse", "HEAD"]);
 
     // 1. Broken DTCG token alias
     const tokensPath = path.join(sandboxPath, "tokens", "tokens.dtcg.json");
@@ -246,8 +253,8 @@ describe("Seam 1: Murasaki CLI DesignSystem lifecycle (real fs + real git)", () 
     expect(blockedRelease.exitCode).toBe(1);
     const blockedErr = JSON.parse(blockedRelease.stderr) as { error: { code: string } };
     expect(blockedErr.error.code).toBe("DESIGN_SYSTEM_VALIDATION_FAILED");
-    expect(await runGit(sandboxPath, ["rev-parse", "HEAD"])).toBe(initialSha);
-    expect(await runGit(sandboxPath, ["tag", "-l"])).toBe("");
+    expect(await runGit(homeDir, "acme-ds", sandboxPath, ["rev-parse", "HEAD"])).toBe(initialSha);
+    expect(await runGit(homeDir, "acme-ds", sandboxPath, ["tag", "-l"])).toBe("");
 
     await writeFile(tokensPath, origTokens);
 

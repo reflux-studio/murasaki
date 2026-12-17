@@ -25,20 +25,25 @@ import {
   exportTreeAtRef,
   getHeadSha,
   initRepo,
+  registerExternalGitDir,
   resetMixed,
+  unregisterExternalGitDir,
 } from "../infra/git-sandbox.js";
 import { MurasakiStateDb } from "../infra/state-db.js";
 import { HomeStore, type TrashFilter } from "../registry/home-store.js";
 import { exportStaticHtmlBundle } from "../runtime/static-exporter.js";
+import { CanvasDocumentSchema, type TargetPlatform } from "../schemas/canvas.js";
 import { type Ddr, DdrIndexSchema, type DesignSystemSnapshot } from "../schemas/design-system.js";
 import {
+  type AppConfig,
+  AppConfigSchema,
   type DesignSystemRef,
   getProjectDesignSystemRefs,
   ProjectIdSchema,
   type ProjectManifest,
   ProjectManifestSchema,
 } from "../schemas/project.js";
-import { type ProjectTemplateId, writeStarterProject } from "./templates.js";
+import { createAppStarterFiles, type ProjectTemplateId, writeStarterProject } from "./templates.js";
 
 export interface ProjectFaultInjection {
   afterInitBeforeRegister?: () => Promise<void> | void;
@@ -71,7 +76,7 @@ export interface ProjectSummary {
   sandboxPath: string;
   runtime: "murasaki-ui-sdk";
   designSystems: DesignSystemRef[];
-  designSystem?: DesignSystemRef;
+  apps: AppConfig[];
   hasLocalDesignSystem: boolean;
   frameCount?: number;
   previewDataUrl?: string;
@@ -80,17 +85,41 @@ export interface ProjectSummary {
   trashedAt?: string;
 }
 
+export interface CreateAppInput {
+  id?: string;
+  name: string;
+  targets?: TargetPlatform[];
+  designSystems?: string[];
+}
+
+export interface UpdateAppInput {
+  name?: string;
+  targets?: TargetPlatform[];
+  designSystems?: string[];
+}
+
+export interface AppMutationResult {
+  projectId: string;
+  app: AppConfig;
+  apps: AppConfig[];
+}
+
+export interface DeleteAppResult {
+  projectId: string;
+  deletedAppId: string;
+  apps: AppConfig[];
+}
+
 async function computeProjectUpdatedAt(sandboxPath: string, fallbackIso: string): Promise<string> {
   let latestMs = Date.parse(fallbackIso);
   if (Number.isNaN(latestMs)) latestMs = 0;
   const candidates = [
     sandboxPath,
-    path.join(sandboxPath, "murasaki.project.json"),
-    path.join(sandboxPath, "murasaki.canvas.json"),
-    path.join(sandboxPath, "src"),
-    path.join(sandboxPath, "src", "pages"),
-    path.join(sandboxPath, ".git", "logs", "HEAD"),
-    path.join(sandboxPath, ".git", "index"),
+    path.join(sandboxPath, "workspace.json"),
+    path.join(sandboxPath, "canvas.json"),
+    path.join(sandboxPath, "apps"),
+    path.join(sandboxPath, "packages"),
+    path.join(sandboxPath, "design-systems"),
   ];
   await Promise.all(
     candidates.map(async (target) => {
@@ -139,15 +168,35 @@ export interface ExportProjectResult {
 }
 
 async function listPageFiles(sandboxPath: string): Promise<string[]> {
-  const pagesDir = path.join(sandboxPath, "src", "pages");
-  if (!existsSync(pagesDir)) {
+  const appsDir = path.join(sandboxPath, "apps");
+  if (!existsSync(appsDir)) {
     return [];
   }
-  const entries = await readdir(pagesDir);
-  return entries
-    .filter((name) => name.endsWith(".tsx") || name.endsWith(".jsx"))
-    .sort()
-    .map((name) => `src/pages/${name}`);
+  const appEntries = await readdir(appsDir, { withFileTypes: true });
+  const files: string[] = [];
+  for (const appEntry of appEntries) {
+    if (!appEntry.isDirectory() || appEntry.name.startsWith(".")) continue;
+    const pagesDir = path.join(appsDir, appEntry.name, "src", "pages");
+    if (!existsSync(pagesDir)) continue;
+    const entries = await readdir(pagesDir);
+    for (const name of entries) {
+      if (name.endsWith(".tsx") || name.endsWith(".jsx")) {
+        files.push(`apps/${appEntry.name}/src/pages/${name}`);
+      }
+    }
+  }
+  return files.sort();
+}
+
+async function hasLocalDesignSystemsDir(sandboxPath: string): Promise<boolean> {
+  const dsRoot = path.join(sandboxPath, "design-systems");
+  if (!existsSync(dsRoot)) return false;
+  try {
+    const entries = await readdir(dsRoot, { withFileTypes: true });
+    return entries.some((e) => e.isDirectory() && !e.name.startsWith("."));
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -166,16 +215,25 @@ export class ProjectService {
     this.faultInjection = options.faultInjection;
   }
 
+  private ensureExternalGitRegistered(id: string, sandboxPath: string): string {
+    const gitDir = this.homeStore.getGitStoreDir("project", id);
+    if (existsSync(gitDir) && !existsSync(path.join(sandboxPath, ".git"))) {
+      registerExternalGitDir(sandboxPath, gitDir);
+    }
+    return gitDir;
+  }
+
   async requireProjectEntry(id: string, options: { allowTrashed?: boolean } = {}) {
     const entry = await this.homeStore.getProjectEntry(id);
     if (!entry || !existsSync(entry.sandboxPath) || (!options.allowTrashed && entry.trashedAt)) {
       throw new ProjectNotFoundError(id);
     }
+    this.ensureExternalGitRegistered(id, entry.sandboxPath);
     return entry;
   }
 
   async readManifest(sandboxPath: string): Promise<ProjectManifest> {
-    const raw = await readJsonFile(path.join(sandboxPath, "murasaki.project.json"));
+    const raw = await readJsonFile(path.join(sandboxPath, "workspace.json"));
     return ProjectManifestSchema.parse(raw);
   }
 
@@ -241,15 +299,19 @@ export class ProjectService {
         template: input.template,
       });
 
+      const projectDsRoot = this.homeStore.getProjectDesignSystemsDir(id);
       for (const ref of refs) {
         const storeDir = this.homeStore.getDesignSystemStoreDir(ref.id, ref.version);
-        await installProjectDesignSystemSnapshot(workspaceDir, storeDir, ref.id, ref.version);
+        await installProjectDesignSystemSnapshot(projectDsRoot, storeDir, ref.id, ref.version);
       }
 
-      await initRepo(sandboxPath);
-      await commitAll(sandboxPath, `milestone: 初始化项目「${input.name.trim()}」`);
+      const gitDir = this.homeStore.getGitStoreDir("project", id);
+      await initRepo(sandboxPath, { gitDir });
+      await commitAll(sandboxPath, "milestone: 初始化项目模板");
       await this.faultInjection?.afterInitBeforeRegister?.();
 
+      const createdManifest = await this.readManifest(sandboxPath);
+      void primary;
       return {
         id,
         name: input.name,
@@ -257,7 +319,7 @@ export class ProjectService {
         sandboxPath,
         runtime: "murasaki-ui-sdk",
         designSystems: refs,
-        ...(primary ? { designSystem: primary } : {}),
+        apps: createdManifest.apps,
         hasLocalDesignSystem: false,
         createdAt,
         updatedAt: createdAt,
@@ -280,10 +342,9 @@ export class ProjectService {
     try {
       const manifest = await this.readManifest(entry.sandboxPath);
       const refs = getProjectDesignSystemRefs(manifest);
-      const primary = refs[0];
 
       let frameCount = 0;
-      const canvasPath = path.join(entry.sandboxPath, "murasaki.canvas.json");
+      const canvasPath = path.join(entry.sandboxPath, "canvas.json");
       if (existsSync(canvasPath)) {
         const canvasRaw = await readFile(canvasPath, "utf8");
         const parsedCanvas = JSON.parse(canvasRaw) as { frames?: Record<string, unknown> };
@@ -293,7 +354,7 @@ export class ProjectService {
       }
 
       let previewDataUrl: string | undefined;
-      const previewPath = path.join(path.dirname(entry.sandboxPath), "preview.jpg");
+      const previewPath = this.homeStore.getProjectPreviewPath(entry.id);
       if (existsSync(previewPath)) {
         const buf = await readFile(previewPath);
         if (buf.byteLength > 0 && buf.byteLength <= 512 * 1024) {
@@ -310,8 +371,8 @@ export class ProjectService {
         sandboxPath: entry.sandboxPath,
         runtime: manifest.runtime ?? "murasaki-ui-sdk",
         designSystems: refs,
-        ...(primary ? { designSystem: primary } : {}),
-        hasLocalDesignSystem: existsSync(path.join(entry.sandboxPath, "design-system")),
+        apps: manifest.apps,
+        hasLocalDesignSystem: await hasLocalDesignSystemsDir(entry.sandboxPath),
         frameCount,
         ...(previewDataUrl ? { previewDataUrl } : {}),
         createdAt: manifest.createdAt,
@@ -337,7 +398,7 @@ export class ProjectService {
         sandboxPath: entry.sandboxPath,
         runtime: "murasaki-ui-sdk",
         designSystems: fallbackRef ? [fallbackRef] : [],
-        ...(fallbackRef ? { designSystem: fallbackRef } : {}),
+        apps: [],
         hasLocalDesignSystem: false,
         frameCount: 0,
         createdAt: entry.createdAt,
@@ -381,7 +442,7 @@ export class ProjectService {
       throw new InvalidProjectIdError("Project name cannot be empty.");
     }
     const entry = await this.requireProjectEntry(id);
-    const manifestPath = path.join(entry.sandboxPath, "murasaki.project.json");
+    const manifestPath = path.join(entry.sandboxPath, "workspace.json");
     const manifest = await this.readManifest(entry.sandboxPath);
     const updatedManifest: ProjectManifest = {
       ...manifest,
@@ -436,9 +497,12 @@ export class ProjectService {
         });
       }
 
-      const sourcePreview = path.join(sourceWorkspaceDir, "preview.jpg");
+      void sourceWorkspaceDir;
+      const sourcePreview = this.homeStore.getProjectPreviewPath(sourceId);
       if (existsSync(sourcePreview)) {
-        await cp(sourcePreview, path.join(newWorkspaceDir, "preview.jpg"));
+        const targetPreview = this.homeStore.getProjectPreviewPath(newId);
+        await mkdir(path.dirname(targetPreview), { recursive: true });
+        await cp(sourcePreview, targetPreview);
       }
 
       const nextManifest: ProjectManifest = {
@@ -447,9 +511,10 @@ export class ProjectService {
         name: newName,
         createdAt,
       };
-      await writeJsonAtomic(path.join(newSandboxPath, "murasaki.project.json"), nextManifest);
+      await writeJsonAtomic(path.join(newSandboxPath, "workspace.json"), nextManifest);
 
-      await initRepo(newSandboxPath);
+      const newGitDir = this.homeStore.getGitStoreDir("project", newId);
+      await initRepo(newSandboxPath, { gitDir: newGitDir });
       await commitAll(newSandboxPath, `milestone: 从「${sourceManifest.name}」创建副本`);
 
       const refs = getProjectDesignSystemRefs(nextManifest);
@@ -504,12 +569,17 @@ export class ProjectService {
 
     const activeWorkspaceDir = this.homeStore.getProjectWorkspaceDir(id);
     const trashWorkspaceDir = this.homeStore.getTrashedProjectWorkspaceDir(id);
+    unregisterExternalGitDir(entry.sandboxPath);
+    const externalGitDir = this.homeStore.getGitStoreDir("project", id);
     const targets = Array.from(
       new Set([
         activeWorkspaceDir,
         trashWorkspaceDir,
         entry.sandboxPath,
+        this.homeStore.getProjectDesignSystemsDir(id),
+        this.homeStore.getProjectPreviewPath(id),
         this.homeStore.getProjectCapturesDir(id),
+        externalGitDir,
       ]),
     );
 
@@ -581,7 +651,7 @@ export class ProjectService {
   }
 
   /**
-   * Bind or update an external DesignSystem reference in `murasaki.project.json` (zero file copy).
+   * Bind or update an external DesignSystem reference in `workspace.json` (zero file copy).
    */
   async bindDesignSystem(
     id: string,
@@ -589,7 +659,7 @@ export class ProjectService {
     version?: string,
   ): Promise<{ projectId: string; designSystems: DesignSystemRef[]; commitSha: string }> {
     const entry = await this.requireProjectEntry(id);
-    const manifestPath = path.join(entry.sandboxPath, "murasaki.project.json");
+    const manifestPath = path.join(entry.sandboxPath, "workspace.json");
     const manifest = await this.readManifest(entry.sandboxPath);
     const ref = await this.resolveAndMaterializeRef(designSystemId, version);
     const existingRefs = getProjectDesignSystemRefs(manifest);
@@ -597,13 +667,12 @@ export class ProjectService {
     const nextManifest: ProjectManifest = {
       ...manifest,
       designSystems: nextRefs,
-      ...(nextRefs[0] ? { designSystem: nextRefs[0] } : {}),
     };
 
-    const workspaceDir = this.homeStore.getProjectWorkspaceDir(id);
+    const projectDsRoot = this.homeStore.getProjectDesignSystemsDir(id);
     await writeJsonAtomic(manifestPath, nextManifest);
     const storeDir = this.homeStore.getDesignSystemStoreDir(ref.id, ref.version);
-    await installProjectDesignSystemSnapshot(workspaceDir, storeDir, ref.id, ref.version);
+    await installProjectDesignSystemSnapshot(projectDsRoot, storeDir, ref.id, ref.version);
     const commitSha = await commitAll(
       entry.sandboxPath,
       `chore: bind design system ${ref.id}@${ref.version}`,
@@ -612,30 +681,175 @@ export class ProjectService {
   }
 
   /**
-   * Unbind an external DesignSystem reference from `murasaki.project.json`.
+   * Unbind an external DesignSystem reference from `workspace.json` and strip its ID from all `apps[].designSystems`.
    */
   async unbindDesignSystem(
     id: string,
     designSystemId: string,
   ): Promise<{ projectId: string; designSystems: DesignSystemRef[]; commitSha: string }> {
     const entry = await this.requireProjectEntry(id);
-    const manifestPath = path.join(entry.sandboxPath, "murasaki.project.json");
+    const manifestPath = path.join(entry.sandboxPath, "workspace.json");
     const manifest = await this.readManifest(entry.sandboxPath);
     const nextRefs = getProjectDesignSystemRefs(manifest).filter((r) => r.id !== designSystemId);
+    const nextApps = manifest.apps.map((app) => ({
+      ...app,
+      designSystems: app.designSystems.filter((dsId) => dsId !== designSystemId),
+    }));
     const nextManifest: ProjectManifest = {
       ...manifest,
       designSystems: nextRefs,
-      designSystem: nextRefs[0],
+      apps: nextApps,
     };
 
-    const workspaceDir = this.homeStore.getProjectWorkspaceDir(id);
+    const projectDsRoot = this.homeStore.getProjectDesignSystemsDir(id);
     await writeJsonAtomic(manifestPath, nextManifest);
-    await removeProjectDesignSystemSnapshots(workspaceDir, designSystemId);
+    await removeProjectDesignSystemSnapshots(projectDsRoot, designSystemId);
     const commitSha = await commitAll(
       entry.sandboxPath,
       `chore: unbind design system ${designSystemId}`,
     );
     return { projectId: id, designSystems: nextRefs, commitSha };
+  }
+
+  async createApp(projectId: string, input: CreateAppInput): Promise<AppMutationResult> {
+    const entry = await this.requireProjectEntry(projectId);
+    const manifestPath = path.join(entry.sandboxPath, "workspace.json");
+    const manifest = await this.readManifest(entry.sandboxPath);
+    const trimmedName = input.name.trim();
+    if (!trimmedName) {
+      throw new Error("App name cannot be empty.");
+    }
+
+    let appId = input.id?.trim().toLowerCase();
+    if (!appId) {
+      const slug = trimmedName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 32);
+      const base = slug && /^[a-z0-9]/.test(slug) ? slug : "app";
+      let candidate = base;
+      let idx = 2;
+      while (manifest.apps.some((a) => a.id === candidate)) {
+        candidate = `${base}-${idx}`;
+        idx += 1;
+      }
+      appId = candidate;
+    }
+
+    const parsedApp = AppConfigSchema.parse({
+      id: appId,
+      name: trimmedName,
+      targets: input.targets && input.targets.length > 0 ? input.targets : ["web-desktop"],
+      designSystems: input.designSystems ?? [],
+    });
+
+    if (manifest.apps.some((a) => a.id === parsedApp.id)) {
+      throw new Error(`App "${parsedApp.id}" already exists in project "${projectId}".`);
+    }
+
+    const starterFiles = createAppStarterFiles(parsedApp.name);
+    await Promise.all(
+      Object.entries(starterFiles).map(([rel, content]) =>
+        writeFileAtomic(path.join(entry.sandboxPath, "apps", parsedApp.id, rel), content),
+      ),
+    );
+
+    const nextApps = [...manifest.apps, parsedApp];
+    const nextManifest: ProjectManifest = {
+      ...manifest,
+      apps: nextApps,
+    };
+    await writeJsonAtomic(manifestPath, nextManifest);
+    return { projectId, app: parsedApp, apps: nextApps };
+  }
+
+  async updateApp(
+    projectId: string,
+    appId: string,
+    patch: UpdateAppInput,
+  ): Promise<AppMutationResult> {
+    const entry = await this.requireProjectEntry(projectId);
+    const manifestPath = path.join(entry.sandboxPath, "workspace.json");
+    const manifest = await this.readManifest(entry.sandboxPath);
+    const idx = manifest.apps.findIndex((a) => a.id === appId);
+    if (idx === -1) {
+      throw new Error(`App "${appId}" not found in project "${projectId}".`);
+    }
+
+    const existing = manifest.apps[idx];
+    if (!existing) {
+      throw new Error(`App "${appId}" not found in project "${projectId}".`);
+    }
+    const updated = AppConfigSchema.parse({
+      ...existing,
+      ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
+      ...(patch.targets !== undefined ? { targets: patch.targets } : {}),
+      ...(patch.designSystems !== undefined
+        ? { designSystems: Array.from(new Set(patch.designSystems)) }
+        : {}),
+    });
+
+    const nextApps = manifest.apps.map((a, i) => (i === idx ? updated : a));
+    const nextManifest: ProjectManifest = {
+      ...manifest,
+      apps: nextApps,
+    };
+    await writeJsonAtomic(manifestPath, nextManifest);
+    return { projectId, app: updated, apps: nextApps };
+  }
+
+  async deleteApp(projectId: string, appId: string): Promise<DeleteAppResult> {
+    const entry = await this.requireProjectEntry(projectId);
+    const manifestPath = path.join(entry.sandboxPath, "workspace.json");
+    const manifest = await this.readManifest(entry.sandboxPath);
+    if (manifest.apps.length <= 1) {
+      throw new Error("Cannot delete the last remaining app in a project.");
+    }
+    if (!manifest.apps.some((a) => a.id === appId)) {
+      throw new Error(`App "${appId}" not found in project "${projectId}".`);
+    }
+
+    const nextApps = manifest.apps.filter((a) => a.id !== appId);
+    const nextManifest: ProjectManifest = {
+      ...manifest,
+      apps: nextApps,
+    };
+    await writeJsonAtomic(manifestPath, nextManifest);
+
+    const canvasPath = path.join(entry.sandboxPath, "canvas.json");
+    if (existsSync(canvasPath)) {
+      const rawCanvas = await readJsonFile(canvasPath);
+      const canvas = CanvasDocumentSchema.parse(rawCanvas);
+      let mutated = false;
+      const nextPages = canvas.pages.map((p) => {
+        if (p.appId === appId) {
+          mutated = true;
+          const { appId: _removed, ...rest } = p;
+          return rest;
+        }
+        return p;
+      });
+      const nextFrames = Object.fromEntries(
+        Object.entries(canvas.frames).map(([fid, frame]) => {
+          if (frame.appId === appId) {
+            mutated = true;
+            const { appId: _removed, ...rest } = frame;
+            return [fid, rest];
+          }
+          return [fid, frame];
+        }),
+      );
+      if (mutated) {
+        await writeJsonAtomic(canvasPath, {
+          ...canvas,
+          pages: nextPages,
+          frames: nextFrames,
+        });
+      }
+    }
+
+    return { projectId, deletedAppId: appId, apps: nextApps };
   }
 
   async previewUpgrade(
@@ -737,7 +951,7 @@ export class ProjectService {
     designSystemId?: string,
   ): Promise<ProjectUpgradeResult> {
     const entry = await this.requireProjectEntry(id);
-    const manifestPath = path.join(entry.sandboxPath, "murasaki.project.json");
+    const manifestPath = path.join(entry.sandboxPath, "workspace.json");
     const originalManifestRaw = await readFile(manifestPath, "utf8");
     const manifest = ProjectManifestSchema.parse(JSON.parse(originalManifestRaw));
     const refs = getProjectDesignSystemRefs(manifest);
@@ -770,15 +984,14 @@ export class ProjectService {
     const nextManifest: ProjectManifest = {
       ...manifest,
       designSystems: nextRefs,
-      ...(nextRefs[0] ? { designSystem: nextRefs[0] } : {}),
     };
 
-    const workspaceDir = this.homeStore.getProjectWorkspaceDir(id);
+    const projectDsRoot = this.homeStore.getProjectDesignSystemsDir(id);
     try {
       await writeJsonAtomic(manifestPath, nextManifest);
       const storeDir = this.homeStore.getDesignSystemStoreDir(targetRef.id, resolvedVersion);
       await installProjectDesignSystemSnapshot(
-        workspaceDir,
+        projectDsRoot,
         storeDir,
         targetRef.id,
         resolvedVersion,

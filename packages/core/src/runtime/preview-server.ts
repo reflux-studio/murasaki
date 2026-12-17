@@ -79,8 +79,8 @@ interface ActiveSandbox {
   watcher: FSWatcher | null;
   sseClients: Set<ServerResponse>;
   transformCache: Map<string, TransformCacheEntry>;
-  cachedStylesCss: string | null;
-  cachedResolvedDs: ResolvedWorkspaceDesignSystem | null;
+  cachedStylesCssByApp: Map<string, string>;
+  cachedResolvedDsByApp: Map<string, ResolvedWorkspaceDesignSystem>;
   changeVersion: number;
   lastChangeKind: "code" | "css";
   debounceTimer: ReturnType<typeof setTimeout> | null;
@@ -259,9 +259,10 @@ async function buildWorkspaceStylesCss(
   resolvedDs: ResolvedWorkspaceDesignSystem | null,
 ): Promise<string> {
   const scanPairs: Array<{ base: string; dir: string }> = [
-    { base: rootDir, dir: path.join(rootDir, "src") },
+    { base: rootDir, dir: path.join(rootDir, "apps") },
+    { base: rootDir, dir: path.join(rootDir, "packages") },
     { base: rootDir, dir: path.join(rootDir, "code") },
-    { base: rootDir, dir: path.join(rootDir, "design-system") },
+    { base: rootDir, dir: path.join(rootDir, "design-systems") },
   ];
 
   // Also scan upstream DesignSystem store React components so Tailwind classes used inside
@@ -283,7 +284,6 @@ async function buildWorkspaceStylesCss(
       collectFiles(pair.base, pair.dir, CSS_FILE_RE),
     ]);
     for (const rel of foundCode) codeAbsFiles.push(path.join(pair.base, rel));
-    // Collect upstream DS stylesheets (e.g. semantic utility classes) before workspace CSS overrides
     if (pair.base === rootDir) {
       for (const rel of foundCss) workspaceCssAbsFiles.push(path.join(pair.base, rel));
     } else {
@@ -305,14 +305,16 @@ async function buildWorkspaceStylesCss(
     readCssList(workspaceCssAbsFiles),
   ]);
 
-  // Synthesize merged CSS variables from either the resolved multi-DS tokens (for projects)
-  // or standalone DesignSystem tokens/tokens.dtcg.json
+  // Synthesize merged CSS variables from either the resolved multi-DS tokens (for projects,
+  // filtered strictly by appId) or standalone DesignSystem tokens/tokens.dtcg.json
   let mergedTokensCss = "";
-  if (resolvedDs && Object.keys(resolvedDs.snapshot.tokens).length > 0) {
-    try {
-      mergedTokensCss = exportDtcgTokens(resolvedDs.snapshot.tokens as never, "css");
-    } catch {
-      mergedTokensCss = "";
+  if (resolvedDs) {
+    if (Object.keys(resolvedDs.snapshot.tokens).length > 0) {
+      try {
+        mergedTokensCss = exportDtcgTokens(resolvedDs.snapshot.tokens as never, "css");
+      } catch {
+        mergedTokensCss = "";
+      }
     }
   } else {
     const dsTokensPath = path.join(rootDir, "tokens", "tokens.dtcg.json");
@@ -352,10 +354,14 @@ function buildSandboxImportMap(
 ): { imports: Record<string, string> } {
   const imports: Record<string, string> = {
     ...runtime.importMap.imports,
-    "@ds/local/": `${basePrefix}/__murasaki/ds/local/code/react/`,
+    "@packages/": `${basePrefix}/__murasaki/module/packages/`,
   };
 
   if (resolvedDs) {
+    for (const local of resolvedDs.localDesignSystems) {
+      imports[`@ds/${local.id}/`] =
+        `${basePrefix}/__murasaki/ds/${encodeURIComponent(local.id)}/code/react/`;
+    }
     for (const up of resolvedDs.upstreams) {
       imports[`@ds/${up.id}/`] =
         `${basePrefix}/__murasaki/ds/${encodeURIComponent(up.id)}/code/react/`;
@@ -372,6 +378,7 @@ function renderStageHtml(input: {
   file: string;
   moduleUrl?: string;
   exportName?: string;
+  appId?: string;
   mode: RenderMode;
   props?: Record<string, unknown>;
   label?: string;
@@ -389,6 +396,7 @@ function renderStageHtml(input: {
     basePrefix: input.basePrefix,
     serverVersion: input.serverVersion,
   };
+  const stylesQuery = input.appId ? `?appId=${encodeURIComponent(input.appId)}` : "";
 
   return `<!doctype html>
 <html lang="en">
@@ -397,7 +405,7 @@ function renderStageHtml(input: {
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" href="data:," />
     <title>${escapeHtmlAttr(input.title ?? input.file)}</title>
-    <link rel="stylesheet" href="${escapeHtmlAttr(input.basePrefix)}/__murasaki/styles.css" />
+    <link rel="stylesheet" href="${escapeHtmlAttr(input.basePrefix)}/__murasaki/styles.css${escapeHtmlAttr(stylesQuery)}" />
     <script type="importmap">${JSON.stringify(importMap)}</script>
   </head>
   <body>
@@ -412,14 +420,18 @@ function renderStageHtml(input: {
 `;
 }
 
-async function resolveDefaultWorkspaceEntry(
-  rootDir: string,
-): Promise<{ file: string; exportName?: string; props?: Record<string, unknown> } | null> {
-  const canvasPath = path.join(rootDir, "murasaki.canvas.json");
+async function resolveDefaultWorkspaceEntry(rootDir: string): Promise<{
+  file: string;
+  exportName?: string;
+  props?: Record<string, unknown>;
+  appId?: string;
+} | null> {
+  const canvasPath = path.join(rootDir, "canvas.json");
   if (existsSync(canvasPath)) {
     try {
       const parsed = CanvasDocumentSchema.parse(await readJsonFile(canvasPath));
       const activePageId = parsed.activePage ?? parsed.pages[0]?.id;
+      const activePage = parsed.pages.find((p) => p.id === activePageId);
       const firstFrame =
         Object.values(parsed.frames).find((f) => f.page === activePageId) ??
         Object.values(parsed.frames)[0];
@@ -428,6 +440,7 @@ async function resolveDefaultWorkspaceEntry(
           file: firstFrame.file,
           exportName: firstFrame.export,
           props: firstFrame.props,
+          appId: firstFrame.appId ?? activePage?.appId,
         };
       }
     } catch {
@@ -435,9 +448,13 @@ async function resolveDefaultWorkspaceEntry(
     }
   }
 
-  for (const candidate of ["src/App.tsx", "src/App.jsx", "src/pages/HomePage.tsx"]) {
+  for (const candidate of [
+    "apps/main/src/App.tsx",
+    "apps/main/src/App.jsx",
+    "apps/main/src/pages/HomePage.tsx",
+  ]) {
     if (existsSync(path.join(rootDir, candidate))) {
-      return { file: candidate };
+      return { file: candidate, appId: "main" };
     }
   }
   return null;
@@ -572,20 +589,24 @@ export class PreviewRuntimeManager {
 
   private async getResolvedDsForSandbox(
     sandbox: ActiveSandbox,
+    appId?: string,
   ): Promise<ResolvedWorkspaceDesignSystem | null> {
     if (sandbox.record.kind === "design-system") {
       return null;
     }
-    if (sandbox.cachedResolvedDs) {
-      return sandbox.cachedResolvedDs;
+    const cacheKey = appId ?? "__all__";
+    const cached = sandbox.cachedResolvedDsByApp.get(cacheKey);
+    if (cached) {
+      return cached;
     }
     try {
       const resolved = await resolveWorkspaceDesignSystem({
         workspaceDir: sandbox.record.dir,
         homeDir: this.homeStore.homeDir,
         designSystemService: this.designSystemService,
+        ...(appId ? { appId } : {}),
       });
-      sandbox.cachedResolvedDs = resolved;
+      sandbox.cachedResolvedDsByApp.set(cacheKey, resolved);
       return resolved;
     } catch {
       return null;
@@ -676,6 +697,7 @@ export default ${JSON.stringify(rawCss)};
         const transformed = await esbuild.transform(source, {
           loader,
           jsx: "automatic",
+          jsxDev: true,
           jsxImportSource: "react",
           format: "esm",
           target: "es2022",
@@ -801,25 +823,45 @@ export default ${JSON.stringify(rawCss)};
       return;
     }
 
-    // 2. Shared workspace stylesheet (Tailwind v4 + @ui-sdk/core/web.css + merged DTCG tokens)
+    // 2. Shared workspace stylesheet (Tailwind v4 + @ui-sdk/core/web.css + app-scoped merged DTCG tokens)
     if (subpath === "/__murasaki/styles.css") {
-      if (sandbox.cachedStylesCss === null) {
-        const resolvedDs = await this.getResolvedDsForSandbox(sandbox);
-        sandbox.cachedStylesCss = await buildWorkspaceStylesCss(
-          sandbox.record.dir,
-          runtime,
-          resolvedDs,
-        );
+      const appId = reqUrl.searchParams.get("appId")?.trim() || undefined;
+      const cssKey = appId ?? "__all__";
+      let css = sandbox.cachedStylesCssByApp.get(cssKey);
+      if (css === undefined) {
+        const resolvedDs = await this.getResolvedDsForSandbox(sandbox, appId);
+        css = await buildWorkspaceStylesCss(sandbox.record.dir, runtime, resolvedDs);
+        sandbox.cachedStylesCssByApp.set(cssKey, css);
       }
       res.writeHead(200, {
         "Content-Type": "text/css; charset=utf-8",
         "Cache-Control": "no-cache",
       });
-      res.end(sandbox.cachedStylesCss);
+      res.end(css);
       return;
     }
 
-    // 3. Unified HTML render shell (`/__murasaki/render?file=...&export=...&mode=...&props=...&source=...`)
+    // 2b. Direct app-scoped DTCG tokens CSS (`/__murasaki/tokens.css?appId=<appId>`)
+    if (subpath === "/__murasaki/tokens.css") {
+      const appId = reqUrl.searchParams.get("appId")?.trim() || undefined;
+      const resolvedDs = await this.getResolvedDsForSandbox(sandbox, appId);
+      let tokensCss = "";
+      if (resolvedDs && Object.keys(resolvedDs.snapshot.tokens).length > 0) {
+        try {
+          tokensCss = exportDtcgTokens(resolvedDs.snapshot.tokens as never, "css");
+        } catch {
+          tokensCss = "";
+        }
+      }
+      res.writeHead(200, {
+        "Content-Type": "text/css; charset=utf-8",
+        "Cache-Control": "no-cache",
+      });
+      res.end(tokensCss);
+      return;
+    }
+
+    // 3. Unified HTML render shell (`/__murasaki/render?file=...&export=...&mode=...&props=...&source=...&appId=...`)
     if (subpath === "/__murasaki/render") {
       const fileParam = reqUrl.searchParams.get("file")?.trim();
       if (!fileParam) {
@@ -829,6 +871,7 @@ export default ${JSON.stringify(rawCss)};
       }
       const exportName = reqUrl.searchParams.get("export")?.trim() || undefined;
       const sourceParam = reqUrl.searchParams.get("source")?.trim() || undefined;
+      const appIdParam = reqUrl.searchParams.get("appId")?.trim() || undefined;
       const rawMode = reqUrl.searchParams.get("mode")?.trim();
       const mode: RenderMode =
         rawMode === "component" || rawMode === "present" || rawMode === "standalone"
@@ -850,15 +893,18 @@ export default ${JSON.stringify(rawCss)};
         }
       }
 
-      const resolvedDs = await this.getResolvedDsForSandbox(sandbox);
+      const resolvedDs = await this.getResolvedDsForSandbox(sandbox, appIdParam);
 
       // Compute explicit moduleUrl when rendering a component from a specific DS layer
       let moduleUrl: string | undefined;
       const cleanFile = fileParam.replace(/^\/+/, "");
-      if (sourceParam && sourceParam !== "local") {
+      if (sourceParam?.startsWith("local:")) {
+        const localDsId = sourceParam.slice("local:".length);
+        moduleUrl = cleanFile.startsWith("design-systems/")
+          ? `${basePrefix}/__murasaki/module/${encodeURI(cleanFile)}`
+          : `${basePrefix}/__murasaki/module/design-systems/${encodeURIComponent(localDsId)}/${encodeURI(cleanFile)}`;
+      } else if (sourceParam) {
         moduleUrl = `${basePrefix}/__murasaki/ds/${encodeURIComponent(sourceParam)}/${encodeURI(cleanFile)}`;
-      } else if (sourceParam === "local" && !cleanFile.startsWith("design-system/")) {
-        moduleUrl = `${basePrefix}/__murasaki/module/design-system/${encodeURI(cleanFile)}`;
       }
 
       res.writeHead(200, {
@@ -873,6 +919,7 @@ export default ${JSON.stringify(rawCss)};
           file: fileParam,
           moduleUrl,
           exportName,
+          appId: appIdParam,
           mode,
           props: initialProps,
           label,
@@ -883,7 +930,7 @@ export default ${JSON.stringify(rawCss)};
       return;
     }
 
-    // 4. Namespaced DesignSystem modules (`/__murasaki/ds/<dsId>/<relPath>`, including `local` and bound upstreams)
+    // 4. Namespaced DesignSystem modules (`/__murasaki/ds/<dsId>/<relPath>`, local `design-systems/<dsId>` and bound upstreams)
     if (subpath.startsWith("/__murasaki/ds/")) {
       const rest = subpath.slice("/__murasaki/ds/".length);
       const slashIdx = rest.indexOf("/");
@@ -895,16 +942,17 @@ export default ${JSON.stringify(rawCss)};
       const dsId = decodeURIComponent(rest.slice(0, slashIdx));
       const relPath = rest.slice(slashIdx + 1);
 
+      const resolvedDs = await this.getResolvedDsForSandbox(sandbox);
+      const localDs = resolvedDs?.localDesignSystems.find((l) => l.id === dsId);
       let targetRootDir: string;
       let targetCache = this.storeTransformCache;
       let targetCacheKeyPrefix = dsId;
 
-      if (dsId === "local") {
-        targetRootDir = path.join(sandbox.record.dir, "design-system");
+      if (localDs) {
+        targetRootDir = localDs.rootDir;
         targetCache = sandbox.transformCache;
-        targetCacheKeyPrefix = `${sandbox.record.key}::local`;
+        targetCacheKeyPrefix = `${sandbox.record.key}::local:${localDs.id}`;
       } else {
-        const resolvedDs = await this.getResolvedDsForSandbox(sandbox);
         const upstream = resolvedDs?.upstreams.find((u) => u.id === dsId);
         if (!upstream) {
           res.writeHead(200, {
@@ -978,7 +1026,7 @@ export default ${JSON.stringify(rawCss)};
         res.end("No renderable default entry found in workspace.");
         return;
       }
-      const resolvedDs = await this.getResolvedDsForSandbox(sandbox);
+      const resolvedDs = await this.getResolvedDsForSandbox(sandbox, defaultEntry.appId);
       res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-cache",
@@ -990,6 +1038,7 @@ export default ${JSON.stringify(rawCss)};
           resolvedDs,
           file: defaultEntry.file,
           exportName: defaultEntry.exportName,
+          appId: defaultEntry.appId,
           mode: "canvas",
           props: defaultEntry.props,
           serverVersion: sandbox.changeVersion,
@@ -1139,8 +1188,8 @@ export default ${JSON.stringify(rawCss)};
         watcher: null,
         sseClients: new Set(),
         transformCache: new Map(),
-        cachedStylesCss: null,
-        cachedResolvedDs: null,
+        cachedStylesCssByApp: new Map(),
+        cachedResolvedDsByApp: new Map(),
         changeVersion: 0,
         lastChangeKind: "code",
         debounceTimer: null,
@@ -1151,14 +1200,18 @@ export default ${JSON.stringify(rawCss)};
 
       const scheduleReload = (cacheKeyToClear: string, rel: string, invalidateDs: boolean) => {
         sandbox.transformCache.delete(cacheKeyToClear);
-        if (rel.startsWith("design-system/")) {
-          sandbox.transformCache.delete(
-            `${record.key}::local:${rel.slice("design-system/".length)}`,
-          );
+        if (rel.startsWith("design-systems/")) {
+          const rest = rel.slice("design-systems/".length);
+          const slash = rest.indexOf("/");
+          if (slash > 0) {
+            const dsId = rest.slice(0, slash);
+            const innerRel = rest.slice(slash + 1);
+            sandbox.transformCache.delete(`${record.key}::local:${dsId}:${innerRel}`);
+          }
         }
-        sandbox.cachedStylesCss = null;
+        sandbox.cachedStylesCssByApp.clear();
         if (invalidateDs) {
-          sandbox.cachedResolvedDs = null;
+          sandbox.cachedResolvedDsByApp.clear();
         }
         sandbox.pendingFiles.add(rel);
         const isCssOrToken = rel.endsWith(".css") || rel.endsWith("tokens.dtcg.json");
@@ -1189,8 +1242,12 @@ export default ${JSON.stringify(rawCss)};
           scheduleReload(
             `${record.key}:${rel}`,
             rel,
-            rel === "murasaki.project.json" || rel.startsWith("design-system/"),
+            rel === "workspace.json" || rel.startsWith("design-systems/"),
           );
+        });
+        sandbox.watcher.on("error", () => {
+          sandbox.watcher?.close();
+          sandbox.watcher = null;
         });
       } catch {
         sandbox.watcher = null;

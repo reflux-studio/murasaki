@@ -17,6 +17,22 @@ export const ReleaseRecordSchema = z.object({
 
 export type ReleaseRecord = z.infer<typeof ReleaseRecordSchema>;
 
+export const DesignCollectionSchema = z.object({
+  id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "Collection id must be kebab-case."),
+  name: z.string().min(1),
+  icon: z.string().min(1).optional(),
+  description: z.string().optional(),
+  order: z.number().int().optional(),
+});
+export type DesignCollection = z.infer<typeof DesignCollectionSchema>;
+
+export const DEFAULT_DESIGN_COLLECTIONS: DesignCollection[] = [
+  { id: "components", name: "组件", icon: "component", order: 1 },
+  { id: "patterns", name: "页面模式", icon: "layout-template", order: 2 },
+  { id: "exemplars", name: "参考页", icon: "layout-grid", order: 3 },
+  { id: "motions", name: "动效", icon: "sparkles", order: 4 },
+];
+
 export const DesignSystemManifestSchema = z.object({
   schemaVersion: z.literal("1"),
   id: DesignSystemIdSchema,
@@ -25,6 +41,7 @@ export const DesignSystemManifestSchema = z.object({
   createdAt: z.string().min(1),
   currentVersion: z.string().min(1).nullable(),
   releases: z.array(ReleaseRecordSchema),
+  collections: z.array(DesignCollectionSchema).optional(),
 });
 
 export type DesignSystemManifest = z.infer<typeof DesignSystemManifestSchema>;
@@ -48,6 +65,7 @@ export const PrincipleItemSchema = z.object({
   statement: z.string().min(1),
   priority: z.number().int().positive(),
   example: z.string().optional(),
+  specimen: RenderTargetSchema.optional(),
 });
 export type PrincipleItem = z.infer<typeof PrincipleItemSchema>;
 
@@ -78,6 +96,7 @@ export type ColorRatioItem = z.infer<typeof ColorRatioItemSchema>;
 export const InteractionStateRuleSchema = z.object({
   state: z.string().min(1),
   rule: z.string().min(1),
+  specimen: RenderTargetSchema.optional(),
 });
 export type InteractionStateRule = z.infer<typeof InteractionStateRuleSchema>;
 
@@ -150,6 +169,7 @@ export const MotionPatternSpecSchema = z.object({
   kind: MotionPatternKindSchema,
   property: z.string().min(1),
   usage: z.string().min(1),
+  specimen: RenderTargetSchema.optional(),
 });
 export type MotionPatternSpec = z.infer<typeof MotionPatternSpecSchema>;
 
@@ -601,8 +621,22 @@ export const DdrIndexSchema = z.object({
   ddrs: z.array(DdrSchema),
 });
 
+export const DesignAssetSchema = z.object({
+  id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "Asset id must be kebab-case."),
+  collectionId: z.string().regex(/^[a-z0-9][a-z0-9-]*$/),
+  name: z.string().min(1),
+  category: z.string().min(1).optional(),
+  description: z.string().min(1),
+  specimen: RenderTargetSchema.optional(),
+  sourceFile: z.string().min(1).optional(),
+  usage: AssetUsageSchema.optional(),
+  related: z.array(z.string().min(1)).default([]),
+});
+export type DesignAsset = z.infer<typeof DesignAssetSchema>;
+
 export interface DesignSystemSnapshot {
   manifest: DesignSystemManifest;
+  collections?: DesignCollection[];
   foundation: Foundation & { principlesMarkdown: string };
   perceptual?: PerceptualPatterns;
   tokens: DtcgTokenGroup;
@@ -610,6 +644,7 @@ export interface DesignSystemSnapshot {
   patterns: Pattern[];
   exemplars: Exemplar[];
   motions: MotionAsset[];
+  assets?: DesignAsset[];
   ddrs: Ddr[];
   glossary?: GlossaryTerm[];
   experiments?: ExperimentNote[];

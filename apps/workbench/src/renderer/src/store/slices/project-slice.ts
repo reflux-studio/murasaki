@@ -2,7 +2,6 @@ import { tCurrent } from "@/i18n/core";
 import type { AssetKind } from "../../../../shared/ipc-types";
 import {
   matchesProjectServer,
-  resolveProjectEditId,
   toErrMessage,
   type WorkbenchSliceGet,
   type WorkbenchSliceSet,
@@ -27,6 +26,9 @@ export function createProjectSlice(
   | "rebindProjectDesignSystem"
   | "previewProjectDsUpgrade"
   | "upgradeProjectDesignSystem"
+  | "createProjectApp"
+  | "updateProjectApp"
+  | "deleteProjectApp"
   | "setTimelineOpen"
   | "refreshTimeline"
   | "commitTimelineMilestone"
@@ -42,7 +44,7 @@ export function createProjectSlice(
         const currentSystems = await window.murasaki.ds.list();
         const created = await window.murasaki.project.init(input);
         const projects = await window.murasaki.project.list();
-        const primaryRef = created.designSystems[0] ?? created.designSystem;
+        const primaryRef = created.designSystems[0];
         set({
           designSystems: currentSystems,
           projects,
@@ -132,7 +134,6 @@ export function createProjectSlice(
                 projectResolvedDs: null,
                 exceptionsResult: null,
                 drafts: [],
-                activeDraftId: null,
                 canvasDoc: null,
                 canvasContextKey: null,
                 canvasPersisted: false,
@@ -277,11 +278,10 @@ export function createProjectSlice(
       set({ busy: true, errorMessage: null });
       try {
         await window.murasaki.project.bindDesignSystem(projectId, designSystemId, version);
-        const draftId = resolveProjectEditId(get()) ?? undefined;
-        const running = get().servers.some((s) => matchesProjectServer(s, projectId, draftId));
+        const running = get().servers.some((s) => matchesProjectServer(s, projectId));
         if (running) {
-          await window.murasaki.runtime.stop(projectId, draftId).catch(() => undefined);
-          await window.murasaki.runtime.start(projectId, draftId).catch(() => undefined);
+          await window.murasaki.runtime.stop(projectId).catch(() => undefined);
+          await window.murasaki.runtime.start(projectId).catch(() => undefined);
         }
         const projects = await window.murasaki.project.list();
         set({
@@ -305,11 +305,10 @@ export function createProjectSlice(
       set({ busy: true, errorMessage: null });
       try {
         await window.murasaki.project.unbindDesignSystem(projectId, designSystemId);
-        const draftId = resolveProjectEditId(get()) ?? undefined;
-        const running = get().servers.some((s) => matchesProjectServer(s, projectId, draftId));
+        const running = get().servers.some((s) => matchesProjectServer(s, projectId));
         if (running) {
-          await window.murasaki.runtime.stop(projectId, draftId).catch(() => undefined);
-          await window.murasaki.runtime.start(projectId, draftId).catch(() => undefined);
+          await window.murasaki.runtime.stop(projectId).catch(() => undefined);
+          await window.murasaki.runtime.start(projectId).catch(() => undefined);
         }
         const projects = await window.murasaki.project.list();
         set({
@@ -334,11 +333,10 @@ export function createProjectSlice(
       try {
         await window.murasaki.project.unbindDesignSystem(projectId, oldDsId);
         await window.murasaki.project.bindDesignSystem(projectId, newDsId, version);
-        const draftId = resolveProjectEditId(get()) ?? undefined;
-        const running = get().servers.some((s) => matchesProjectServer(s, projectId, draftId));
+        const running = get().servers.some((s) => matchesProjectServer(s, projectId));
         if (running) {
-          await window.murasaki.runtime.stop(projectId, draftId).catch(() => undefined);
-          await window.murasaki.runtime.start(projectId, draftId).catch(() => undefined);
+          await window.murasaki.runtime.stop(projectId).catch(() => undefined);
+          await window.murasaki.runtime.start(projectId).catch(() => undefined);
         }
         const projects = await window.murasaki.project.list();
         set({
@@ -367,11 +365,10 @@ export function createProjectSlice(
           targetVersion,
           designSystemId,
         );
-        const draftId = resolveProjectEditId(get()) ?? undefined;
-        const running = get().servers.some((s) => matchesProjectServer(s, projectId, draftId));
+        const running = get().servers.some((s) => matchesProjectServer(s, projectId));
         if (running) {
-          await window.murasaki.runtime.stop(projectId, draftId).catch(() => undefined);
-          await window.murasaki.runtime.start(projectId, draftId).catch(() => undefined);
+          await window.murasaki.runtime.stop(projectId).catch(() => undefined);
+          await window.murasaki.runtime.start(projectId).catch(() => undefined);
         }
         const projects = await window.murasaki.project.list();
         set({
@@ -386,6 +383,66 @@ export function createProjectSlice(
       } catch (error) {
         set({ errorMessage: toErrMessage(error) });
         return null;
+      } finally {
+        set({ busy: false });
+      }
+    },
+
+    createProjectApp: async (projectId, input) => {
+      set({ busy: true, errorMessage: null });
+      try {
+        await window.murasaki.project.createApp(projectId, input);
+        const projects = await window.murasaki.project.list();
+        set({ projects });
+        if (get().selectedProjectId === projectId) {
+          await get().refreshProjectAndDrafts(projectId);
+        }
+        return true;
+      } catch (error) {
+        set({ errorMessage: toErrMessage(error) });
+        return false;
+      } finally {
+        set({ busy: false });
+      }
+    },
+
+    updateProjectApp: async (projectId, appId, patch) => {
+      set({ busy: true, errorMessage: null });
+      try {
+        await window.murasaki.project.updateApp(projectId, appId, patch);
+        const projects = await window.murasaki.project.list();
+        set({ projects });
+        if (get().selectedProjectId === projectId) {
+          const inspection = await window.murasaki.project.inspect(projectId).catch(() => null);
+          if (inspection) {
+            set({
+              projectInspection: inspection,
+              projectResolvedDs: inspection.resolvedDesignSystem,
+            });
+          }
+        }
+        return true;
+      } catch (error) {
+        set({ errorMessage: toErrMessage(error) });
+        return false;
+      } finally {
+        set({ busy: false });
+      }
+    },
+
+    deleteProjectApp: async (projectId, appId) => {
+      set({ busy: true, errorMessage: null });
+      try {
+        await window.murasaki.project.deleteApp(projectId, appId);
+        const projects = await window.murasaki.project.list();
+        set({ projects });
+        if (get().selectedProjectId === projectId) {
+          await get().refreshProjectAndDrafts(projectId);
+        }
+        return true;
+      } catch (error) {
+        set({ errorMessage: toErrMessage(error) });
+        return false;
       } finally {
         set({ busy: false });
       }

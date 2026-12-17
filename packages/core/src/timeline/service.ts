@@ -4,6 +4,7 @@ import {
   commitAll,
   createAutoCheckpoint,
   getHeadSha,
+  getWorkingDiffSummary,
   hasWorkingChanges,
   listAutoCheckpoints,
   listChangedWorkingFiles,
@@ -12,6 +13,11 @@ import {
 } from "../infra/git-sandbox.js";
 import { ProjectService } from "../project/service.js";
 import { HomeStore } from "../registry/home-store.js";
+import {
+  type GeneratedMilestoneSummary,
+  SummaryGeneratorService,
+  type UtilityModelCompleter,
+} from "./summary-generator.js";
 
 export type AssetKind = "project" | "design-system";
 
@@ -192,6 +198,7 @@ export class TimelineService {
   readonly homeStore: HomeStore;
   readonly designSystemService: DesignSystemService;
   readonly projectService: ProjectService;
+  readonly summaryGenerator: SummaryGeneratorService;
 
   constructor(options: TimelineServiceOptions = {}) {
     this.homeStore = new HomeStore(options.homeDir);
@@ -203,6 +210,23 @@ export class TimelineService {
         homeDir: options.homeDir,
         designSystemService: this.designSystemService,
       });
+    this.summaryGenerator = new SummaryGeneratorService();
+  }
+
+  async generateCommitSummary(input: {
+    assetKind: AssetKind;
+    assetId: string;
+    llmFn?: UtilityModelCompleter;
+  }): Promise<GeneratedMilestoneSummary> {
+    const dir = await this.resolveWorkspaceDir(input.assetKind, input.assetId);
+    const [changedFiles, diffText] = await Promise.all([
+      listChangedWorkingFiles(dir),
+      getWorkingDiffSummary(dir),
+    ]);
+    const generator = input.llmFn
+      ? new SummaryGeneratorService({ complete: input.llmFn })
+      : this.summaryGenerator;
+    return generator.generateMilestoneSummary({ changedFiles, diffText });
   }
 
   async resolveWorkspaceDir(assetKind: AssetKind, assetId: string): Promise<string> {

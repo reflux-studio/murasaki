@@ -4,6 +4,7 @@ import {
   type AssetKind,
   CommentService,
   DesignCommentStatusSchema,
+  DesignSystemRegistryService,
   DesignSystemService,
   LivePreviewDiagnostics,
   MurasakiError,
@@ -11,6 +12,7 @@ import {
   PreviewRuntimeManager,
   ProjectService,
   resolveMurasakiHome,
+  SummaryGeneratorService,
   TimelineService,
 } from "@murasaki/core";
 import { z } from "zod";
@@ -186,6 +188,8 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
       previewManager,
     });
   const commentService = options.commentService ?? new CommentService({ homeDir, projectService });
+  const dsRegistry = new DesignSystemRegistryService({ homeDir });
+  const summaryGenerator = new SummaryGeneratorService();
   const ownsDiagnostics = !options.diagnostics;
   const diagnostics =
     options.diagnostics ??
@@ -778,6 +782,111 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
           stepCount: cleared ? 0 : normalizedSteps.length,
           cleared,
         });
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+
+  // 12. Read-only Design System query (components, tokens, motions, whenToUse specs)
+  server.registerTool(
+    "murasaki_ds_query",
+    {
+      description:
+        "Query components (spec.json / *.component.json), tokens, and motions inside a Design System or Project local design-system layer.",
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      inputSchema: {
+        assetKind: AssetKindSchema,
+        assetId: z.string().min(1),
+        query: z.string().optional(),
+        componentSlug: z.string().optional(),
+      },
+    },
+    async (args) => {
+      try {
+        const workspaceDir = await timelineService.resolveWorkspaceDir(
+          args.assetKind,
+          args.assetId,
+        );
+        const dsDir =
+          args.assetKind === "design-system" ? workspaceDir : `${workspaceDir}/design-system`;
+        const items = await dsRegistry.queryDesignSystem({
+          dsDir,
+          query: args.query,
+          componentSlug: args.componentSlug,
+        });
+        return okResult({ ok: true, count: items.length, items });
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+
+  // 13. Publish an immutable SemVer Design System snapshot to global Registry (ALWAYS inline-confirmed)
+  server.registerTool(
+    "murasaki_ds_publish",
+    {
+      description:
+        "Publish a Design System to the global immutable SemVer Registry (decoupled from daily commits, no git tags). Always triggers inline human confirmation.",
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        openWorldHint: false,
+      },
+      inputSchema: {
+        designSystemId: z.string().min(1),
+        bump: z.enum(["patch", "minor", "major"]).default("minor"),
+        title: z.string().optional(),
+        notes: z.array(z.string()).optional(),
+        sessionKey: z.string().optional(),
+      },
+    },
+    async (args, extra) => {
+      try {
+        const entry = await dsService.requireDesignSystemEntry(args.designSystemId);
+        const nextVersion = await dsRegistry.computeNextVersion(args.designSystemId, args.bump);
+        if (options.requestInlineApproval) {
+          const approval = await options.requestInlineApproval({
+            kind: "commit",
+            assetKind: "design-system",
+            assetId: args.designSystemId,
+            title: `发布设计体系：${args.designSystemId} v${nextVersion}`,
+            summary: args.title ?? `发布 ${args.bump} 版本至全局 Design System Registry`,
+            highImpact: true,
+            sessionKey: args.sessionKey,
+            signal: extra?.signal,
+          });
+          if (!approval.approved) {
+            return okResult({
+              ok: false,
+              cancelled: true,
+              reason: approval.reason ?? "User cancelled Design System publish.",
+            });
+          }
+        }
+
+        const autoSummary = await summaryGenerator.generateReleaseSummary({
+          dsName: entry.name,
+          changedFiles: [],
+          isFirstRelease:
+            (await dsRegistry.getLatestPublishedVersion(args.designSystemId)) === null,
+        });
+        const record = await dsRegistry.publish({
+          dsId: args.designSystemId,
+          sourceDir: entry.sandboxPath,
+          bump: args.bump,
+          summary: {
+            ...autoSummary,
+            ...(args.title ? { title: args.title } : {}),
+            ...(args.notes?.length ? { notes: args.notes } : {}),
+          },
+        });
+        return okResult({ ok: true, release: record });
       } catch (error) {
         return errorResult(error);
       }

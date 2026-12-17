@@ -66,7 +66,7 @@ describe("Seam 2: ACP Stdio Client, Linear Workspace, Permissions, Context Injec
         selector: '[data-murasaki-component="button"]',
         componentName: "Button",
         productComponentId: "button",
-        sourceFile: "src/pages/HomePage.tsx",
+        sourceFile: "apps/main/src/pages/HomePage.tsx",
         sourceLine: 14,
       },
       body: "Align CTA button with DesignSystem spacing",
@@ -170,7 +170,7 @@ describe("Seam 2: ACP Stdio Client, Linear Workspace, Permissions, Context Injec
           tagName: "button",
           componentName: "Button",
           productComponentId: "button",
-          sourceFile: "src/pages/HomePage.tsx",
+          sourceFile: "apps/main/src/pages/HomePage.tsx",
           sourceLine: 14,
           textSnippet: "Create Record",
           bounds: { x: 10, y: 10, width: 100, height: 32 },
@@ -179,7 +179,7 @@ describe("Seam 2: ACP Stdio Client, Linear Workspace, Permissions, Context Injec
           selector: "header > h1",
           tagName: "h1",
           componentName: "HomePage",
-          sourceFile: "src/pages/HomePage.tsx",
+          sourceFile: "apps/main/src/pages/HomePage.tsx",
           sourceLine: 8,
           textSnippet: "Overview",
           bounds: { x: 10, y: 0, width: 180, height: 28 },
@@ -198,8 +198,8 @@ describe("Seam 2: ACP Stdio Client, Linear Workspace, Permissions, Context Injec
     expect(resContext.message?.text).toContain("mcp=murasaki");
     expect(resContext.message?.text).toContain("attachments=1");
     expect(resContext.message?.text).toContain("Selected Elements (2)");
-    expect(resContext.message?.text).toContain("src/pages/HomePage.tsx:14");
-    expect(resContext.message?.text).toContain("src/pages/HomePage.tsx:8");
+    expect(resContext.message?.text).toContain("apps/main/src/pages/HomePage.tsx:14");
+    expect(resContext.message?.text).toContain("apps/main/src/pages/HomePage.tsx:8");
     expect(resContext.message?.text).toContain("Align CTA button with DesignSystem spacing");
     expect(resContext.message?.text).toContain("design-craft");
     expect(observedEvents.some((e) => e.type === "chunk" && e.draftKey === "acp-app")).toBe(true);
@@ -262,18 +262,20 @@ describe("Seam 2: ACP Stdio Client, Linear Workspace, Permissions, Context Injec
     const cancelRes = await cancelTurnPromise;
     expect(cancelRes.stopReason).toBe("cancelled");
 
-    // Sandboxed FS write inside main/ + CoT thought streaming + escape blocking + PageCheck + Timeline commit
+    // Sandboxed FS write inside workspace root + CoT thought streaming + escape blocking + PageCheck + Timeline commit
     const writeRes = await acpManager.sendPrompt(
-      "TRIGGER_THOUGHT WRITE_DRAFT_FILE:main/src/pages/Req11Page.tsx and WRITE_ESCAPE_FILE",
+      "TRIGGER_THOUGHT WRITE_DRAFT_FILE:apps/main/src/pages/Req11Page.tsx and WRITE_ESCAPE_FILE",
       {
         projectId: "acp-app",
         permissionMode: "auto",
       },
     );
     expect(writeRes.message?.thoughtText).toContain("Evaluating layout hierarchy...");
-    expect(writeRes.message?.text).toContain("[fs:wrote:main/src/pages/Req11Page.tsx]");
+    expect(writeRes.message?.text).toContain("[fs:wrote:apps/main/src/pages/Req11Page.tsx]");
     expect(writeRes.message?.text).toContain("[fs:escape:BLOCKED]");
-    expect(existsSync(path.join(proj.sandboxPath, "src", "pages", "Req11Page.tsx"))).toBe(true);
+    expect(
+      existsSync(path.join(proj.sandboxPath, "apps", "main", "src", "pages", "Req11Page.tsx")),
+    ).toBe(true);
     expect(existsSync(path.resolve(workspaceRoot, "../../outside-escape.txt"))).toBe(false);
 
     const pageCheckService = new PageCheckService({ homeDir, projectService });
@@ -283,7 +285,7 @@ describe("Seam 2: ACP Stdio Client, Linear Workspace, Permissions, Context Injec
       runTypecheck: false,
     });
     expect(checkReport.floor.syntaxErrors).toEqual([]);
-    expect(checkReport.delta.changedPages).toContain("src/pages/Req11Page.tsx");
+    expect(checkReport.delta.changedPages).toContain("apps/main/src/pages/Req11Page.tsx");
 
     const timelineService = new TimelineService({
       homeDir,
@@ -303,7 +305,7 @@ describe("Seam 2: ACP Stdio Client, Linear Workspace, Permissions, Context Injec
     await acpManager.disposeAll();
     expect(acpManager.getSessionSnapshot("acp-app")).toBeNull();
     const createdPage = await readFile(
-      path.join(proj.sandboxPath, "src", "pages", "Req11Page.tsx"),
+      path.join(proj.sandboxPath, "apps", "main", "src", "pages", "Req11Page.tsx"),
       "utf8",
     );
     expect(createdPage).toContain("Generated Req 11 Action");

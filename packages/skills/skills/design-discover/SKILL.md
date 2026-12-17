@@ -23,6 +23,6 @@ Use this skill at the start of a new product, design system, or major visual dir
 4. **Render 2–3 Element Collages on Canvas (Mandatory for open-ended direction)**:
    - Inspired by *Design Systems* (Style Tiles & Element Collages), do NOT jump straight into 3 full multi-section pages.
    - Render **2–3 compact Element Collage frames** (`~560 × 480` each) side-by-side on the Canvas. Each collage shows: typography hierarchy sample, color proportion bar, one primary + secondary button pair, one representative card/row, and one status badge.
-   - Put them in a `murasaki.canvas.json` group with `"kind": "variants"`, `"choose": true`, and `"recommend": "<best-frame-id>"` so the user can visually compare and click their preferred direction right on the Canvas.
+   - Put them in a `canvas.json` group with `"kind": "variants"`, `"choose": true`, and `"recommend": "<best-frame-id>"` so the user can visually compare and click their preferred direction right on the Canvas.
 5. **Confirm & Hand Off**:
    - Once the user submits their Canvas choice, carry the confirmed direction into **`design-architect`**.

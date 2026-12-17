@@ -68,8 +68,6 @@ import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/store/workbench-store";
 import type { ChatAttachmentDraft } from "../../../shared/ipc-types";
 
-type HomeScope = "all" | "projects" | "design-systems";
-
 interface ConfirmAssetTarget {
   kind: "project" | "design-system";
   id: string;
@@ -130,9 +128,7 @@ export function StudioHomeView() {
     busy,
   } = useWorkbenchStore();
 
-  const [scope, setScope] = useState<HomeScope>("all");
   const [query, setQuery] = useState("");
-  const [promptKind, setPromptKind] = useState<"project" | "design-system">("project");
   const [promptText, setPromptText] = useState("");
   const [creatingFromPrompt, setCreatingFromPrompt] = useState(false);
   const [promptDesignSystems, setPromptDesignSystems] = useState<DesignSystemSelectionItem[]>([]);
@@ -175,39 +171,45 @@ export function StudioHomeView() {
     };
   }, [isTrashView, projects, ensureProjectPreview]);
 
+  const unifiedSidebarItems = useMemo(() => {
+    const projectItems = projects.map((project) => ({
+      kind: "project" as const,
+      id: project.id,
+      name: project.name,
+      updatedAt: project.updatedAt || project.createdAt,
+    }));
+    const dsItems = designSystems.map((ds) => ({
+      kind: "design-system" as const,
+      id: ds.id,
+      name: ds.name,
+      updatedAt: ds.updatedAt || ds.createdAt,
+    }));
+    return [...projectItems, ...dsItems].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }, [projects, designSystems]);
+
   const filteredGalleryItems = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const projectItems =
-      scope === "design-systems"
-        ? []
-        : projects
-            .filter(
-              (project) =>
-                !q ||
-                project.name.toLowerCase().includes(q) ||
-                project.id.toLowerCase().includes(q),
-            )
-            .map((project) => ({
-              kind: "project" as const,
-              key: `project:${project.id}`,
-              updatedAt: project.updatedAt || project.createdAt,
-              project,
-            }));
-    const dsItems =
-      scope === "projects"
-        ? []
-        : designSystems
-            .filter(
-              (ds) => !q || ds.name.toLowerCase().includes(q) || ds.id.toLowerCase().includes(q),
-            )
-            .map((ds) => ({
-              kind: "design-system" as const,
-              key: `design-system:${ds.id}`,
-              updatedAt: ds.updatedAt || ds.createdAt,
-              ds,
-            }));
+    const projectItems = projects
+      .filter(
+        (project) =>
+          !q || project.name.toLowerCase().includes(q) || project.id.toLowerCase().includes(q),
+      )
+      .map((project) => ({
+        kind: "project" as const,
+        key: `project:${project.id}`,
+        updatedAt: project.updatedAt || project.createdAt,
+        project,
+      }));
+    const dsItems = designSystems
+      .filter((ds) => !q || ds.name.toLowerCase().includes(q) || ds.id.toLowerCase().includes(q))
+      .map((ds) => ({
+        kind: "design-system" as const,
+        key: `design-system:${ds.id}`,
+        updatedAt: ds.updatedAt || ds.createdAt,
+        ds,
+      }));
     return [...projectItems, ...dsItems].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  }, [projects, designSystems, scope, query]);
+  }, [projects, designSystems, query]);
 
   const isMultiSelectActive = selectionMode || selectedAssetKeys.size > 0;
 
@@ -318,11 +320,9 @@ export function StudioHomeView() {
     setCreatingFromPrompt(true);
     try {
       const ok = await createFromHomePrompt({
-        kind: promptKind,
+        kind: "project",
         prompt: text,
-        ...(promptKind === "project" && promptDesignSystems.length > 0
-          ? { designSystems: promptDesignSystems }
-          : {}),
+        ...(promptDesignSystems.length > 0 ? { designSystems: promptDesignSystems } : {}),
         ...(homeReferenceDirs.length > 0 ? { referenceDirs: homeReferenceDirs } : {}),
         ...(homeAttachments.length > 0 ? { attachments: homeAttachments } : {}),
       });
@@ -344,10 +344,7 @@ export function StudioHomeView() {
           <nav className="flex flex-col gap-0.5 pb-6" aria-label={t("home.workspaceIndex")}>
             <button
               type="button"
-              onClick={() => {
-                setHomeSection("overview");
-                setScope("all");
-              }}
+              onClick={() => setHomeSection("overview")}
               className={cn(
                 "flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[13px] transition-colors",
                 !isTrashView
@@ -363,32 +360,40 @@ export function StudioHomeView() {
             </button>
 
             <div className="mt-5 mb-1.5 px-2.5 text-[11.5px] font-medium text-muted-foreground/80">
-              {t("home.projects")}
+              {t("nav.workspace")}
             </div>
 
-            {projects.length === 0 ? (
+            {unifiedSidebarItems.length === 0 ? (
               <p className="px-2.5 py-1 text-xs text-muted-foreground/70">
                 {t("home.noProjectsYet")}
               </p>
             ) : (
-              projects.map((project) => (
+              unifiedSidebarItems.map((item) => (
                 <div
-                  key={project.id}
+                  key={`${item.kind}:${item.id}`}
                   className="group relative flex h-8 items-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-foreground"
                 >
                   <button
                     type="button"
-                    onClick={() => void openProjectWorkspace(project.id)}
+                    onClick={() =>
+                      void (item.kind === "project"
+                        ? openProjectWorkspace(item.id)
+                        : openDesignSystemWorkspace(item.id))
+                    }
                     className="flex h-full min-w-0 flex-1 items-center gap-2 px-2.5 pr-7 text-left text-[13px]"
                   >
-                    <BoxIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                    <span className="min-w-0 flex-1 truncate">{project.name}</span>
+                    {item.kind === "project" ? (
+                      <BoxIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    ) : (
+                      <BookOpenIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    )}
+                    <span className="min-w-0 flex-1 truncate">{item.name}</span>
                   </button>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <button
                         type="button"
-                        aria-label={t("home.itemActionsAria", { name: project.name })}
+                        aria-label={t("home.itemActionsAria", { name: item.name })}
                         className="absolute right-1 flex size-6 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-background/70 hover:text-foreground group-hover:opacity-100 data-[state=open]:opacity-100"
                       >
                         <MoreHorizontalIcon className="size-3.5" />
@@ -397,12 +402,12 @@ export function StudioHomeView() {
                     <DropdownMenuContent align="end" className="w-44">
                       <DropdownMenuItem
                         onSelect={() => {
-                          setRenameValue(project.name);
+                          setRenameValue(item.name);
                           requestAnimationFrame(() =>
                             setRenameTarget({
-                              kind: "project",
-                              id: project.id,
-                              name: project.name,
+                              kind: item.kind,
+                              id: item.id,
+                              name: item.name,
                             }),
                           );
                         }}
@@ -410,80 +415,13 @@ export function StudioHomeView() {
                         <PencilIcon className="size-3.5" />
                         <span>{t("home.rename")}</span>
                       </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => void duplicateProject(project.id)}>
-                        <CopyIcon className="size-3.5" />
-                        <span>{t("home.duplicate")}</span>
-                      </DropdownMenuItem>
                       <DropdownMenuItem
-                        onSelect={() =>
-                          requestAnimationFrame(() =>
-                            setConfirmTrash({
-                              kind: "project",
-                              id: project.id,
-                              name: project.name,
-                            }),
-                          )
+                        onClick={() =>
+                          void (item.kind === "project"
+                            ? duplicateProject(item.id)
+                            : duplicateDesignSystem(item.id))
                         }
-                        className="text-destructive focus:text-destructive"
                       >
-                        <Trash2Icon className="size-3.5" />
-                        <span>{t("home.moveToTrash")}</span>
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </div>
-              ))
-            )}
-
-            <div className="mt-5 mb-1.5 px-2.5 text-[11px] font-medium text-muted-foreground">
-              {t("home.designSystems")}
-            </div>
-
-            {designSystems.length === 0 ? (
-              <p className="px-2.5 py-1 text-xs text-muted-foreground/70">
-                {t("home.noSystemsYet")}
-              </p>
-            ) : (
-              designSystems.map((ds) => (
-                <div
-                  key={ds.id}
-                  className="group relative flex h-8 items-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-foreground"
-                >
-                  <button
-                    type="button"
-                    onClick={() => void openDesignSystemWorkspace(ds.id)}
-                    className="flex h-full min-w-0 flex-1 items-center gap-2 px-2.5 pr-7 text-left text-[13px]"
-                  >
-                    <BookOpenIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                    <span className="min-w-0 flex-1 truncate">{ds.name}</span>
-                  </button>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <button
-                        type="button"
-                        aria-label={t("home.itemActionsAria", { name: ds.name })}
-                        className="absolute right-1 flex size-6 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-background/70 hover:text-foreground group-hover:opacity-100 data-[state=open]:opacity-100"
-                      >
-                        <MoreHorizontalIcon className="size-3.5" />
-                      </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-44">
-                      <DropdownMenuItem
-                        onSelect={() => {
-                          setRenameValue(ds.name);
-                          requestAnimationFrame(() =>
-                            setRenameTarget({
-                              kind: "design-system",
-                              id: ds.id,
-                              name: ds.name,
-                            }),
-                          );
-                        }}
-                      >
-                        <PencilIcon className="size-3.5" />
-                        <span>{t("home.rename")}</span>
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => void duplicateDesignSystem(ds.id)}>
                         <CopyIcon className="size-3.5" />
                         <span>{t("home.duplicate")}</span>
                       </DropdownMenuItem>
@@ -491,9 +429,9 @@ export function StudioHomeView() {
                         onSelect={() =>
                           requestAnimationFrame(() =>
                             setConfirmTrash({
-                              kind: "design-system",
-                              id: ds.id,
-                              name: ds.name,
+                              kind: item.kind,
+                              id: item.id,
+                              name: item.name,
                             }),
                           )
                         }
@@ -546,18 +484,7 @@ export function StudioHomeView() {
                 <span className="tabular-nums text-[12.5px] text-muted-foreground">
                   {isTrashView
                     ? t("home.trashCountSummary", { count: trashedCount })
-                    : t("home.summaryCounts", {
-                        projects: projects.length,
-                        projectUnit:
-                          projects.length === 1
-                            ? t("home.projectSingular")
-                            : t("home.projectPlural"),
-                        systems: designSystems.length,
-                        systemUnit:
-                          designSystems.length === 1
-                            ? t("home.systemSingular")
-                            : t("home.systemPlural"),
-                      })}
+                    : `${totalCount} 个工作区`}
                 </span>
               </div>
 
@@ -605,28 +532,6 @@ export function StudioHomeView() {
                         setHomeReferenceDirs((prev) => prev.filter((d) => d !== dir))
                       }
                     />
-                    <div className="studio-segmented text-xs">
-                      <button
-                        type="button"
-                        disabled={creatingFromPrompt}
-                        data-active={promptKind === "project"}
-                        onClick={() => setPromptKind("project")}
-                        className="studio-segmented-item inline-flex h-6 items-center gap-1.5 px-2.5 text-[12px]"
-                      >
-                        <BoxIcon className="size-3" />
-                        <span>{t("home.promptModeProject")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={creatingFromPrompt}
-                        data-active={promptKind === "design-system"}
-                        onClick={() => setPromptKind("design-system")}
-                        className="studio-segmented-item inline-flex h-6 items-center gap-1.5 px-2.5 text-[12px]"
-                      >
-                        <BookOpenIcon className="size-3" />
-                        <span>{t("home.promptModeDs")}</span>
-                      </button>
-                    </div>
                   </div>
                 </div>
 
@@ -679,11 +584,7 @@ export function StudioHomeView() {
                       void handlePromptCreate();
                     }
                   }}
-                  placeholder={
-                    promptKind === "design-system"
-                      ? t("home.promptPlaceholderDs")
-                      : t("home.promptPlaceholderProject")
-                  }
+                  placeholder={t("home.promptPlaceholderProject")}
                   className="min-h-20 resize-none rounded-xl border-0 bg-preview p-3.5 text-[13.5px] shadow-[inset_0_0_0_1px_var(--card-stroke)] focus-visible:ring-1"
                 />
 
@@ -705,17 +606,15 @@ export function StudioHomeView() {
                     >
                       <PaperclipIcon className="size-3.5" />
                     </button>
-                    {promptKind === "project" && (
-                      <DesignSystemPicker
-                        multiple
-                        designSystems={designSystems}
-                        value={promptDesignSystems}
-                        onChange={setPromptDesignSystems}
-                        allowStandalone
-                        side="bottom"
-                        align="start"
-                      />
-                    )}
+                    <DesignSystemPicker
+                      multiple
+                      designSystems={designSystems}
+                      value={promptDesignSystems}
+                      onChange={setPromptDesignSystems}
+                      allowStandalone
+                      side="bottom"
+                      align="start"
+                    />
                     <AgentHarnessPicker side="bottom" align="start" />
                   </div>
                   <Button
@@ -918,37 +817,14 @@ export function StudioHomeView() {
               )
             ) : (
               <>
-                {/* Filter & Search Bar */}
+                {/* Unified Workspace Gallery Header & Search Bar (D2) */}
                 {!isEmpty && (
                   <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="studio-segmented">
-                      {(
-                        [
-                          { id: "all", label: t("home.tabAll"), count: totalCount },
-                          { id: "projects", label: t("home.tabProjects"), count: projects.length },
-                          {
-                            id: "design-systems",
-                            label: t("home.tabDesignSystems"),
-                            count: designSystems.length,
-                          },
-                        ] as const
-                      ).map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          data-active={scope === item.id}
-                          onClick={() => {
-                            setHomeSection("overview");
-                            setScope(item.id);
-                          }}
-                          className="studio-segmented-item inline-flex h-7 items-center gap-1.5 px-3 text-[12.5px]"
-                        >
-                          <span>{item.label}</span>
-                          <span className="tabular-nums text-[11px] text-muted-foreground/75">
-                            {item.count}
-                          </span>
-                        </button>
-                      ))}
+                    <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+                      <span>全部工作区</span>
+                      <span className="rounded-full bg-muted px-2 py-0.5 font-mono text-[11px] tabular-nums">
+                        {filteredGalleryItems.length}
+                      </span>
                     </div>
 
                     <div className="flex items-center gap-2">

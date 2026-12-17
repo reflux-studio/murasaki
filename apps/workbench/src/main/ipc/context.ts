@@ -8,6 +8,7 @@ import type {
   CanvasService,
   CommentService,
   DesignSystemEditorService,
+  DesignSystemRegistryService,
   DesignSystemService,
   PageCheckService,
   PreviewRuntimeManager,
@@ -20,6 +21,7 @@ import type { McpTimelineChangedEvent, MurasakiLoopbackMcpServer } from "@murasa
 import { listBundledSkills, type MurasakiSkillId, readBundledSkill } from "@murasaki/skills";
 import type { BrowserWindow } from "electron";
 import type { CommentsChangedEvent, WorkbenchSettings } from "../../shared/ipc-types.js";
+import type { WorkspaceWatcher } from "../workspace-watcher.js";
 
 export const MAX_DIALOG_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 export const IMAGE_MIME_BY_EXT: Record<string, string> = {
@@ -151,7 +153,7 @@ export function deriveHeuristicMeta(
   }
   const firstClause = (stripped || normalized).split(/[。！？\n,.!?;]/)[0]?.trim() ?? "";
   const fallbackTitle =
-    kind === "design-system" ? "新设计体系" : kind === "draft" ? "新改稿" : "新项目";
+    kind === "design-system" ? "新设计体系" : kind === "draft" ? "新工作区" : "新项目";
   const maxTitleLen = /[\u4e00-\u9fff]/.test(firstClause) ? 16 : 28;
   const title = (firstClause || fallbackTitle).slice(0, maxTitleLen).trim() || fallbackTitle;
 
@@ -184,9 +186,11 @@ export interface IpcHandlerContext {
   mcpBin: string | undefined;
   getWindow: () => BrowserWindow | null;
   designSystemService: DesignSystemService;
+  dsRegistryService: DesignSystemRegistryService;
   projectService: ProjectService;
   timelineService: TimelineService;
   dsEditorService: DesignSystemEditorService;
+  workspaceWatcher: WorkspaceWatcher;
   previewManager: PreviewRuntimeManager;
   pageCheckService: PageCheckService;
   canvasService: CanvasService;

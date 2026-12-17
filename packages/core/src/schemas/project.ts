@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { TargetPlatformSchema } from "./canvas.js";
 import { DdrIndexSchema } from "./design-system.js";
 
 export const ProjectIdSchema = z
@@ -16,6 +17,16 @@ export const DesignSystemRefSchema = z.object({
 
 export type DesignSystemRef = z.infer<typeof DesignSystemRefSchema>;
 
+export const AppConfigSchema = z.object({
+  id: ProjectIdSchema,
+  name: z.string().min(1),
+  targets: z.array(TargetPlatformSchema).default([]),
+  /** Explicitly bound DesignSystem IDs (external pool or local `design-systems/<id>`). Empty means no DS bound. */
+  designSystems: z.array(z.string().min(1)).default([]),
+});
+
+export type AppConfig = z.infer<typeof AppConfigSchema>;
+
 export const ProjectManifestSchema = z.object({
   schemaVersion: z.literal("1"),
   id: ProjectIdSchema,
@@ -23,19 +34,16 @@ export const ProjectManifestSchema = z.object({
   description: z.string(),
   createdAt: z.string().min(1),
   runtime: z.literal("murasaki-ui-sdk").optional(),
-  /** Ordered list of pinned external DesignSystem packages (npm-style read-only refs, last wins). */
-  designSystems: z.array(DesignSystemRefSchema).optional(),
-  /** Primary DesignSystem reference (mirrors `designSystems[0]` for single-DS compatibility). */
-  designSystem: DesignSystemRefSchema.optional(),
+  /** Apps inside this workspace (`apps/<appId>/`), each owning its own targets and explicit DS bindings. */
+  apps: z.array(AppConfigSchema).default([]),
+  /** Ordered list of pinned external DesignSystem packages available in this workspace. */
+  designSystems: z.array(DesignSystemRefSchema).default([]),
 });
 
 export type ProjectManifest = z.infer<typeof ProjectManifestSchema>;
 
 export function getProjectDesignSystemRefs(manifest: ProjectManifest): DesignSystemRef[] {
-  if (Array.isArray(manifest.designSystems)) {
-    return manifest.designSystems;
-  }
-  return manifest.designSystem ? [manifest.designSystem] : [];
+  return manifest.designSystems ?? [];
 }
 
 export const PresentationFlowStepSchema = z.object({

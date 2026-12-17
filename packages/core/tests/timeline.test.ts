@@ -54,7 +54,7 @@ describe("TimelineService: Structured Milestones, Non-Invasive Auto-Checkpoints 
 
     // Modify workspace and commit structured milestone
     await writeFile(
-      path.join(proj.sandboxPath, "src", "pages", "BillingPage.tsx"),
+      path.join(proj.sandboxPath, "apps", "main", "src", "pages", "BillingPage.tsx"),
       "export function BillingPage() { return <main>Billing</main>; }\n",
       "utf8",
     );
@@ -92,11 +92,16 @@ describe("TimelineService: Structured Milestones, Non-Invasive Auto-Checkpoints 
       designSystemService: dsService,
     });
 
+    const gitDir = projectService.homeStore.getGitStoreDir("project", "cp-app");
     const logBefore = (
-      await execFileAsync("git", ["rev-list", "--count", "HEAD"], { cwd: proj.sandboxPath })
+      await execFileAsync(
+        "git",
+        ["--git-dir", gitDir, "--work-tree", proj.sandboxPath, "rev-list", "--count", "HEAD"],
+        { cwd: proj.sandboxPath },
+      )
     ).stdout.trim();
 
-    const targetFile = path.join(proj.sandboxPath, "src", "pages", "HomePage.tsx");
+    const targetFile = path.join(proj.sandboxPath, "apps", "main", "src", "pages", "HomePage.tsx");
     for (let i = 1; i <= 34; i += 1) {
       await writeFile(targetFile, `export function HomePage() { return <main>v${i}</main>; }\n`);
       await timeline.captureAutoCheckpoint({
@@ -108,7 +113,11 @@ describe("TimelineService: Structured Milestones, Non-Invasive Auto-Checkpoints 
 
     // git log count MUST remain unchanged
     const logAfter = (
-      await execFileAsync("git", ["rev-list", "--count", "HEAD"], { cwd: proj.sandboxPath })
+      await execFileAsync(
+        "git",
+        ["--git-dir", gitDir, "--work-tree", proj.sandboxPath, "rev-list", "--count", "HEAD"],
+        { cwd: proj.sandboxPath },
+      )
     ).stdout.trim();
     expect(logAfter).toBe(logBefore);
 
@@ -130,7 +139,7 @@ describe("TimelineService: Structured Milestones, Non-Invasive Auto-Checkpoints 
       designSystemService: dsService,
     });
 
-    const homePath = path.join(proj.sandboxPath, "src", "pages", "HomePage.tsx");
+    const homePath = path.join(proj.sandboxPath, "apps", "main", "src", "pages", "HomePage.tsx");
     await writeFile(homePath, "export function HomePage() { return <main>Version 1</main>; }\n");
     const m1 = await timeline.commitMilestone({
       assetKind: "project",
@@ -159,6 +168,8 @@ describe("TimelineService: Structured Milestones, Non-Invasive Auto-Checkpoints 
     expect(forked.newAssetName).toBe("Restore App Fork");
     const forkedHome = path.join(
       projectService.homeStore.getProjectSandboxDir(forked.newAssetId),
+      "apps",
+      "main",
       "src",
       "pages",
       "HomePage.tsx",

@@ -556,7 +556,7 @@ export async function mount(options: MurasakiMountOptions): Promise<void> {
     (window.parent === window && window.__MURASAKI_ROUTES__ ? "standalone" : "canvas");
   const initialProps = readUrlProps(options.props);
 
-  // Inside embedded Workbench iframes (Canvas, DesignSystemView, Present Modal), the host
+  // Inside embedded Workbench iframes (Unified Canvas, Focused Preview / Present Modal), the host
   // manages ONE shared SSE EventSource and coordinates reloads, avoiding Chromium's 6-socket cap.
   const isEmbeddedIframe = typeof window !== "undefined" && window.parent !== window;
   if (options.liveReload !== false && !isEmbeddedIframe) {

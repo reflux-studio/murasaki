@@ -24,7 +24,7 @@ describe("CanvasService and Native ESM RenderTarget Runtime (ADR-0005)", () => {
     }
   });
 
-  it("discovers workspace modules, loads/saves file+props murasaki.canvas.json & murasaki.flows.json, synthesizes fallback, and serves Native ESM render HTML with zero node_modules", async () => {
+  it("discovers workspace modules, loads/saves file+props canvas.json & flows.json, synthesizes fallback, and serves Native ESM render HTML with zero node_modules", async () => {
     homeDir = await mkdtemp(path.join(os.tmpdir(), "murasaki-canvas-esm-"));
     const dsService = new DesignSystemService({ homeDir });
     const projectService = new ProjectService({ homeDir, designSystemService: dsService });
@@ -47,7 +47,9 @@ describe("CanvasService and Native ESM RenderTarget Runtime (ADR-0005)", () => {
 
     const loaded = await canvasService.load({ projectId: proj.id });
     expect(loaded.persisted).toBe(true);
-    expect(loaded.discoveredModules.some((m) => m.file === "src/pages/HomePage.tsx")).toBe(true);
+    expect(
+      loaded.discoveredModules.some((m) => m.file === "apps/main/src/pages/HomePage.tsx"),
+    ).toBe(true);
     expect(Object.keys(loaded.canvas.frames)).toHaveLength(0);
 
     const flows = await canvasService.loadFlows({ projectId: proj.id });
@@ -71,8 +73,8 @@ describe("CanvasService and Native ESM RenderTarget Runtime (ADR-0005)", () => {
     const saved = await canvasService.save({ projectId: proj.id, canvas: updatedCanvas });
     expect(saved.canvas.notes["custom-note"]?.text).toContain("DDR-001");
 
-    // Fallback synthesis when murasaki.canvas.json is absent
-    await unlink(path.join(proj.sandboxPath, "murasaki.canvas.json"));
+    // Fallback synthesis when canvas.json is absent
+    await unlink(path.join(proj.sandboxPath, "canvas.json")).catch(() => undefined);
     const synthesized = await canvasService.load({ projectId: proj.id });
     expect(synthesized.persisted).toBe(false);
     expect(Object.keys(synthesized.canvas.frames).length).toBe(2);
@@ -80,7 +82,7 @@ describe("CanvasService and Native ESM RenderTarget Runtime (ADR-0005)", () => {
     // Zero node_modules: Native ESM single-file transform + importmap + mount()
     const server = await previewManager.start({ projectId: proj.id });
     const renderRes = await fetch(
-      `${server.url}/__murasaki/render?file=src/pages/HomePage.tsx&export=HomePage&mode=canvas`,
+      `${server.url}/__murasaki/render?file=apps/main/src/pages/HomePage.tsx&export=HomePage&mode=canvas`,
     );
     expect(renderRes.status).toBe(200);
     const renderHtml = await renderRes.text();
@@ -88,10 +90,10 @@ describe("CanvasService and Native ESM RenderTarget Runtime (ADR-0005)", () => {
     expect(renderHtml).toContain("@murasaki/runtime");
     expect(renderHtml).toContain("/__murasaki/styles.css");
 
-    const modRes = await fetch(`${server.url}/__murasaki/module/src/pages/HomePage.tsx`);
+    const modRes = await fetch(`${server.url}/__murasaki/module/apps/main/src/pages/HomePage.tsx`);
     expect(modRes.status).toBe(200);
     const modJs = await modRes.text();
-    expect(modJs).toContain("react/jsx-runtime");
+    expect(modJs).toMatch(/react\/jsx-(?:dev-)?runtime/);
 
     const rtRes = await fetch(
       `${new URL(server.url).origin}/__murasaki/runtime/murasaki-runtime.js`,

@@ -24,5 +24,9 @@ Use this skill after `design-discover` (or before designing a new page in an est
    - Inventory existing Components and Patterns from `murasaki_inspect`.
    - Before merging two similar blocks into one generic component, apply the **Change Test**: *"If I change the style of A tomorrow, do I want B to change too?"* If not, keep them distinct with specific names.
    - First-time page-specific UI stays local as a small-scale experiment; only clearly general primitives belong in the shared Design System immediately.
-5. **Align & Proceed**:
+5. **Multi-App & Multi-Surface Architecture (When Spanning Devices)**:
+   - Split distinct client surfaces (e.g., Web, iOS, Watch) into separate Apps in `workspace.json#apps[]` (`apps/<appId>/src/pages/`), each with its own `targets` and explicit `designSystems[]` bindings.
+   - Extract shared domain state machines, data fixtures, or workflow engines into `packages/<pkg>/` (`@packages/<pkg>/*`) rather than duplicating them across Apps.
+   - Use cross-app Canvas pages (`page.appId` omitted) with `edges` to visualize end-to-end multi-device journeys (e.g., Watch trigger -> iOS detail screen), while keeping single-App screens under their App's pages.
+6. **Align & Proceed**:
    - Present the concise architecture plan to the user (or use `murasaki_ask_user` if a structural trade-off remains), then move to **`design-craft`**.

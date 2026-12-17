@@ -3,7 +3,13 @@ import { ipcMain } from "electron";
 import type { IpcHandlerContext } from "./context.js";
 
 export function registerDesignSystemIpcHandlers(ctx: IpcHandlerContext): void {
-  const { designSystemService, dsEditorService, previewManager, acpSessionManager } = ctx;
+  const {
+    designSystemService,
+    dsRegistryService,
+    dsEditorService,
+    previewManager,
+    acpSessionManager,
+  } = ctx;
 
   ipcMain.handle("murasaki:ds:list", () => designSystemService.list());
   ipcMain.handle("murasaki:ds:listTrashed", () => designSystemService.list({ trashed: "trashed" }));
@@ -55,5 +61,33 @@ export function registerDesignSystemIpcHandlers(ctx: IpcHandlerContext): void {
   );
   ipcMain.handle("murasaki:ds:deleteDdr", (_e, id: string, ddrId: string) =>
     designSystemService.deleteDdr(id, ddrId),
+  );
+  ipcMain.handle(
+    "murasaki:ds:publishRegistry",
+    async (_e, id: string, input?: { bump?: "patch" | "minor" | "major"; summary?: string }) => {
+      const entry = await designSystemService.requireDesignSystemEntry(id);
+      return dsRegistryService.publish({
+        dsId: id,
+        sourceDir: entry.sandboxPath,
+        bump: input?.bump ?? "patch",
+        ...(input?.summary
+          ? {
+              summary: {
+                recommendedBump: input.bump ?? "patch",
+                title: `${entry.name} release`,
+                breaking: [],
+                tokens: [],
+                components: [],
+                motions: [],
+                notes: [input.summary],
+                source: "deterministic",
+              },
+            }
+          : {}),
+      });
+    },
+  );
+  ipcMain.handle("murasaki:ds:checkUpdateStatus", (_e, id: string, currentVersion: string) =>
+    dsRegistryService.checkUpdateStatus(id, currentVersion),
   );
 }

@@ -10,8 +10,8 @@ Use this skill ONLY after Human UAT has passed. Its job is to ensure every itera
 ## Workflow
 
 ### 1. Review What Emerged This Round
-Inspect `murasaki_check_page` (`delta.unregisteredComponents`, `delta.changedPages`) and `murasaki_inspect` to list every candidate asset created or refined in this iteration:
-- New or refined **Functional Components** (using All-in-One `specimen` + `sourceFile` + `props` + `usage.whenToUse` / `whenNotToUse` / `instead`) or **Business Patterns** (isomorphic `specimen`, `slots`, `triggers`, `components`, `usage`)
+Inspect `murasaki_check_page` (`delta.unregisteredComponents`, `delta.changedPages`), `murasaki_inspect`, and `murasaki_ds_query` to list every candidate asset created or refined in this iteration:
+- New or refined **Functional Components** under `components/<slug>/{spec.json,index.tsx,board.tsx}` (with `specimen`, `props`, `usage.whenToUse` / `whenNotToUse` / `instead`) or **Business Patterns** (isomorphic `specimen`, `slots`, `triggers`, `components`, `usage`)
 - Refined **Perceptual Patterns** (color ratios, density tiers, iconography, focus, layers, motion specs, signature moments, anti-patterns)
 - Reusable **Motion** primitives in `motions/index.json` (`duration`, `easing`, `reducedMotion`, `specimen`)
 - New **Shared Language** terms or design conventions
@@ -25,12 +25,12 @@ Inspect `murasaki_check_page` (`delta.unregisteredComponents`, `delta.changedPag
 - Present the concise distillation list to the user (using `murasaki_ask_user` when there are multiple candidates to pick from).
 - Write the user-confirmed assets directly into the Design System (or project-local `design-system/`) and clean up any temporary comparison frames if no longer needed.
 
-### 4. Finalize via `murasaki_commit` (Mandatory Inline Confirmation)
+### 4. Finalize via `murasaki_commit` & Optional `murasaki_ds_publish` (Mandatory Inline Confirmation)
 - Call `murasaki_commit` with structured fields:
   - `type`: `page` | `system` | `polish` | `refactor` | `milestone`
   - `title`: crisp, human-readable title in the user's language
   - `summary`: concise Markdown release notes (prefer short `- ...` bullet list explaining what was added, refined, or distilled; rendered natively in the Timeline)
   - `pages`: affected page names
   - `systemUpdates`: promoted components, patterns, or perceptual rules
-  - `releaseBump` (for standalone `design-system` assets): `patch` | `minor` | `major` when publishing a version
-- `murasaki_commit` always opens an inline confirmation card. If the user cancels, stop and ask what they would like to adjust.
+- For standalone Design Systems ready to share with other projects, publish an immutable SemVer release to the global Registry via `murasaki_ds_publish` (`bump`: `patch` | `minor` | `major`, `summary`). Publishing is decoupled from daily `murasaki_commit`.
+- Both `murasaki_commit` and `murasaki_ds_publish` always open an inline confirmation card. If the user cancels, stop and ask what they would like to adjust.

@@ -37,7 +37,6 @@ function StepIcon({ status }: { status: AcpPlanStep["status"] }) {
 
 export function AgentPlanCard({ plan }: { plan: AcpSessionPlan }) {
   const { t } = useI18n();
-  const [expanded, setExpanded] = useState(true);
   const [now, setNow] = useState(() => Date.now());
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const morphRef = useMorphHeight(bodyRef);
@@ -47,6 +46,22 @@ export function AgentPlanCard({ plan }: { plan: AcpSessionPlan }) {
   const doneCount = plan.steps.filter((s) => s.status === "done" || s.status === "skipped").length;
   const totalCount = plan.steps.length;
   const allDone = totalCount > 0 && doneCount === totalCount && !hasFailed;
+
+  const [expanded, setExpanded] = useState(() => !allDone);
+  const prevAllDoneRef = useRef(allDone);
+
+  useEffect(() => {
+    const wasDone = prevAllDoneRef.current;
+    prevAllDoneRef.current = allDone;
+    if (!wasDone && allDone) {
+      const timer = window.setTimeout(() => setExpanded(false), 600);
+      return () => window.clearTimeout(timer);
+    }
+    if (wasDone && !allDone) {
+      setExpanded(true);
+    }
+    return undefined;
+  }, [allDone]);
 
   useEffect(() => {
     if (!hasActive) return;
