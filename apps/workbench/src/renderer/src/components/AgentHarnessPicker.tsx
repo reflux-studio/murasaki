@@ -16,7 +16,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { resolveActiveAcpTarget, useWorkbenchStore } from "@/store/workbench-store";
+import { useWorkbenchStore } from "@/store/workbench-store";
 import type { AcpConfigOptionView } from "../../../shared/ipc-types";
 
 export interface AgentHarnessPickerValue {
@@ -65,9 +65,7 @@ export function AgentHarnessPicker({
 }: AgentHarnessPickerProps = {}) {
   const { t } = useI18n();
   const {
-    workspaceMode,
-    selectedProjectId,
-    selectedDsId,
+    activeWorkspaceId,
     adapters,
     probingAdapters,
     selectedAdapterId,
@@ -87,15 +85,8 @@ export function AgentHarnessPicker({
 
   const isControlled = Boolean(onChange);
   const enabledAdapters = useMemo(() => adapters.filter((a) => a.enabled), [adapters]);
-  const acpTarget = isControlled
-    ? null
-    : resolveActiveAcpTarget({
-        workspaceMode,
-        selectedProjectId,
-        selectedDsId,
-      });
-  const draftKey = acpTarget?.draftKey ?? null;
-  const session = draftKey ? acpSessions[draftKey] : undefined;
+  const workspaceId = isControlled ? null : activeWorkspaceId;
+  const session = workspaceId ? acpSessions[workspaceId] : undefined;
 
   const isNoneSelected = Boolean(isControlled && allowNone && !value?.adapterId);
   const activeAdapter = useMemo(() => {
@@ -309,7 +300,7 @@ export function AgentHarnessPicker({
             <>
               <SlidersHorizontalIcon className="size-3.5 shrink-0 text-muted-foreground" />
               <span className="truncate font-medium text-muted-foreground">
-                {noneLabel ?? t("settings.utilityModelNone")}
+                {noneLabel ?? t("common.none")}
               </span>
             </>
           ) : (
@@ -392,7 +383,7 @@ export function AgentHarnessPicker({
                       )}
                       <SlidersHorizontalIcon className="size-3.5 shrink-0 text-muted-foreground" />
                       <span className="min-w-0 flex-1 truncate">
-                        {noneLabel ?? t("settings.utilityModelNone")}
+                        {noneLabel ?? t("common.none")}
                       </span>
                     </button>
                   )}
@@ -490,9 +481,7 @@ export function AgentHarnessPicker({
                     <div className="flex flex-col items-start gap-2 p-3 text-xs text-muted-foreground">
                       <div className="flex items-center gap-1.5 text-foreground">
                         <SlidersHorizontalIcon className="size-3.5 text-muted-foreground" />
-                        <span className="font-medium">
-                          {noneLabel ?? t("settings.utilityModelNone")}
-                        </span>
+                        <span className="font-medium">{noneLabel ?? t("common.none")}</span>
                       </div>
                       {noneDescription && (
                         <p className="leading-relaxed text-[11px]">{noneDescription}</p>

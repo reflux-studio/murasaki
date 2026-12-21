@@ -19,7 +19,6 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
-import { AgentHarnessPicker } from "@/components/AgentHarnessPicker";
 import { ProviderIcon } from "@/components/BrandIcons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -97,7 +96,15 @@ function shortenHomePath(fullPath: string): string {
   return fullPath.replace(/^\/Users\/[^/]+/, "~").replace(/^\/home\/[^/]+/, "~");
 }
 
-function PageHead({ title, desc, actions }: { title: string; desc?: string; actions?: ReactNode }) {
+export function PageHead({
+  title,
+  desc,
+  actions,
+}: {
+  title: string;
+  desc?: string;
+  actions?: ReactNode;
+}) {
   return (
     <div className="mb-6 flex items-start justify-between gap-5">
       <div className="min-w-0 flex-1">
@@ -109,11 +116,11 @@ function PageHead({ title, desc, actions }: { title: string; desc?: string; acti
   );
 }
 
-function SetCard({ children, className }: { children: ReactNode; className?: string }) {
+export function SetCard({ children, className }: { children: ReactNode; className?: string }) {
   return <div className={cn("rounded-xl border bg-card p-5", className)}>{children}</div>;
 }
 
-function ConfigRow({
+export function ConfigRow({
   label,
   desc,
   children,
@@ -284,6 +291,8 @@ export function SettingsView() {
         return t("settings.desc.antigravity");
       case "deepseek-harness":
         return t("settings.desc.deepseekHarness");
+      case "minimax-code":
+        return t("settings.desc.minimaxCode");
       case "gemini":
         return t("settings.desc.gemini");
       default:
@@ -1111,35 +1120,6 @@ export function SettingsView() {
                             {t("settings.sendShortcutCmdEnter")}
                           </ToggleGroupItem>
                         </ToggleGroup>
-                      </ConfigRow>
-                    </SetCard>
-
-                    <SetCard className="py-1.5">
-                      <ConfigRow
-                        label={t("settings.utilityModelLabel")}
-                        desc={t("settings.utilityModelDesc")}
-                        isLast
-                      >
-                        <AgentHarnessPicker
-                          side="bottom"
-                          align="end"
-                          allowNone
-                          noneLabel={t("settings.utilityModelNone")}
-                          noneDescription={t("settings.utilityModelNoneDesc")}
-                          triggerClassName="h-8 max-w-[300px] border-border bg-background hover:bg-muted/70"
-                          value={{
-                            adapterId: settings.utilityAdapterId,
-                            model: settings.utilityModel,
-                            effort: settings.utilityEffort,
-                          }}
-                          onChange={(next) =>
-                            void updateSettings({
-                              utilityAdapterId: next.adapterId,
-                              utilityModel: next.model,
-                              utilityEffort: next.adapterId ? next.effort : undefined,
-                            })
-                          }
-                        />
                       </ConfigRow>
                     </SetCard>
                   </div>

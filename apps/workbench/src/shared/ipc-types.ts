@@ -3,7 +3,6 @@ import type {
   AcpConfigOptionChoice,
   AcpConfigOptionView,
   AcpContextPayload,
-  AcpDraftSessionSnapshot,
   AcpElementContextOptions,
   AcpMarkerKind,
   AcpMarkerMeta,
@@ -20,24 +19,21 @@ import type {
   AcpQueuedPromptView,
   AcpSessionEvent,
   AcpSessionPlan,
+  AcpSessionSnapshot,
   AcpThreadSummary,
   AcpToolCallRecord,
   AgentAdapterSpec,
-  AgentPermissionMode,
   AgentProtocol,
   AgentProviderOverride,
   AppConfig,
   AppMutationResult,
-  AssetKind,
   AssetProp,
   AssetUsage,
-  CanvasDocument,
   CanvasEdge,
   CanvasFrame,
   CanvasGroup,
   CanvasGroupKind,
   CanvasNote,
-  CanvasPage,
   CanvasPageKind,
   CaptureRouteResult,
   CheckPageInput,
@@ -45,6 +41,8 @@ import type {
   CommentMessage,
   CommitMilestoneInput,
   CommitMilestoneResult,
+  CanvasDocument as CoreCanvasDocument,
+  CanvasPage as CoreCanvasPage,
   CreateAppInput,
   CreateCommentInput,
   Ddr,
@@ -55,62 +53,43 @@ import type {
   DesignCommentStatus,
   DesignSystemDiff,
   DesignSystemManifest,
-  DesignSystemRef,
   DesignSystemSnapshot,
   DesignSystemSourceMeta,
-  DesignSystemSummary,
   DiscoveredAgentAdapter,
   DiscoveredModule,
   DomNodeSnapshot,
   DsUpdateStatus,
-  ExportProjectResult,
+  ExportWorkspaceResult,
   ForkSnapshotResult,
   Foundation,
   FrameShell,
   GeneratedMilestoneSummary,
-  InitDesignSystemInput,
-  InitProjectInput,
-  InspectDesignSystemResult,
+  InitWorkspaceInput,
   LoadedCanvasResult,
   LocalDesignSystemMeta,
+  LocalDesignSystemReleasePreview,
   ManagedServerRecord,
   MilestoneType,
-  MotionAsset,
   PageCheckReport,
   PerceptualPatterns,
   PresentationFlow,
   PresentationFlowStep,
   PresentationFlowsDocument,
   PreviewServerStatusItem,
-  ProductComponent,
-  ProjectInspection,
-  ProjectSummary,
-  ProjectTemplateId,
-  ProjectTemplateMeta,
-  ProjectUpgradePreview,
-  ProjectUpgradeResult,
   ProviderEffortChoice,
   ProviderModelChoice,
   ProviderProbeSnapshot,
+  RegistryDesignSystemSummary,
   RegistryReleaseRecord,
   ReleaseBumpKind,
-  ReleaseDesignSystemInput,
-  ReleaseDesignSystemResult,
-  ReleaseRecord,
   RenderMode,
   RenderTarget,
   ReplyCommentInput,
-  ResolvedComponentItem,
   ResolvedDdrItem,
   ResolvedDesignAssetItem,
-  ResolvedExemplarItem,
-  ResolvedMotionItem,
-  ResolvedPatternItem,
   ResolvedTokenSourceInfo,
   ResolvedWorkspaceDesignSystem,
   RestoreSnapshotResult,
-  SaveComponentAndSyncInput,
-  SaveComponentAndSyncResult,
   SelectedElementAnchor,
   TargetPlatform,
   TimelineEntry,
@@ -122,8 +101,12 @@ import type {
   UpstreamDesignSystemStatus,
   UserTurnIntent,
   ValidationResult,
+  WorkspaceInspection,
+  WorkspaceManifest,
+  WorkspaceSummary,
+  WorkspaceUpgradePreview,
+  WorkspaceUpgradeResult,
 } from "@murasaki/core";
-import type { McpTimelineChangedEvent } from "@murasaki/mcp";
 import type { MurasakiSkillEntry, MurasakiSkillId } from "@murasaki/skills";
 
 export type {
@@ -131,7 +114,6 @@ export type {
   AcpConfigOptionChoice,
   AcpConfigOptionView,
   AcpContextPayload,
-  AcpDraftSessionSnapshot,
   AcpElementContextOptions,
   AcpMarkerKind,
   AcpMarkerMeta,
@@ -148,24 +130,21 @@ export type {
   AcpQueuedPromptView,
   AcpSessionEvent,
   AcpSessionPlan,
+  AcpSessionSnapshot,
   AcpThreadSummary,
   AcpToolCallRecord,
   AgentAdapterSpec,
-  AgentPermissionMode,
   AgentProtocol,
   AgentProviderOverride,
   AppConfig,
   AppMutationResult,
-  AssetKind,
   AssetProp,
   AssetUsage,
-  CanvasDocument,
   CanvasEdge,
   CanvasFrame,
   CanvasGroup,
   CanvasGroupKind,
   CanvasNote,
-  CanvasPage,
   CanvasPageKind,
   CaptureRouteResult,
   CheckPageInput,
@@ -183,27 +162,22 @@ export type {
   DesignCommentStatus,
   DesignSystemDiff,
   DesignSystemManifest,
-  DesignSystemRef,
   DesignSystemSnapshot,
   DesignSystemSourceMeta,
-  DesignSystemSummary,
   DiscoveredAgentAdapter,
   DiscoveredModule,
   DomNodeSnapshot,
   DsUpdateStatus,
-  ExportProjectResult,
+  ExportWorkspaceResult,
   ForkSnapshotResult,
   Foundation,
   FrameShell,
   GeneratedMilestoneSummary,
-  InitDesignSystemInput,
-  InitProjectInput,
-  InspectDesignSystemResult,
+  InitWorkspaceInput,
   LoadedCanvasResult,
   LocalDesignSystemMeta,
   ManagedServerRecord,
   MilestoneType,
-  MotionAsset,
   MurasakiSkillEntry,
   MurasakiSkillId,
   PageCheckReport,
@@ -212,35 +186,20 @@ export type {
   PresentationFlowStep,
   PresentationFlowsDocument,
   PreviewServerStatusItem,
-  ProductComponent,
-  ProjectInspection,
-  ProjectSummary,
-  ProjectTemplateId,
-  ProjectTemplateMeta,
-  ProjectUpgradePreview,
-  ProjectUpgradeResult,
   ProviderEffortChoice,
   ProviderModelChoice,
   ProviderProbeSnapshot,
+  RegistryDesignSystemSummary,
   RegistryReleaseRecord,
   ReleaseBumpKind,
-  ReleaseDesignSystemInput,
-  ReleaseDesignSystemResult,
-  ReleaseRecord,
   RenderMode,
   RenderTarget,
   ReplyCommentInput,
-  ResolvedComponentItem,
   ResolvedDdrItem,
   ResolvedDesignAssetItem,
-  ResolvedExemplarItem,
-  ResolvedMotionItem,
-  ResolvedPatternItem,
   ResolvedTokenSourceInfo,
   ResolvedWorkspaceDesignSystem,
   RestoreSnapshotResult,
-  SaveComponentAndSyncInput,
-  SaveComponentAndSyncResult,
   SelectedElementAnchor,
   TargetPlatform,
   TimelineEntry,
@@ -252,15 +211,31 @@ export type {
   UpstreamDesignSystemStatus,
   UserTurnIntent,
   ValidationResult,
+  WorkspaceInspection,
+  WorkspaceManifest,
+  WorkspaceSummary,
+  WorkspaceUpgradePreview,
+  WorkspaceUpgradeResult,
 };
 
-export type TimelineChangedEvent = McpTimelineChangedEvent;
+/**
+ * Workbench-side CanvasPage adds optional JSON-driven page grouping.
+ * `@murasaki/core`'s strict schema strips unknown keys, so workbench preserves
+ * `group` at the IPC boundary.
+ */
+export type CanvasPage = CoreCanvasPage & {
+  group?: string;
+};
 
-export interface UtilityDeriveMetaResult {
-  kind?: "project" | "design-system";
-  title: string;
-  slug: string;
-  usedUtilityModel: boolean;
+export type CanvasDocument = Omit<CoreCanvasDocument, "pages"> & {
+  pages: CanvasPage[];
+};
+
+export interface TimelineChangedEvent {
+  action: "committed" | "restored";
+  workspaceId: string;
+  sha?: string;
+  title?: string;
 }
 
 export type ThemePreference = "system" | "light" | "dark";
@@ -277,12 +252,8 @@ export interface WorkbenchSettings {
   defaultViewport: CanvasViewportPreference;
   defaultExpandWorkSteps: boolean;
   sendShortcut: "enter" | "cmd-enter";
-  defaultPermissionMode: AgentPermissionMode;
   defaultAdapterId: string;
   defaultSkillIds: MurasakiSkillId[];
-  utilityAdapterId?: string;
-  utilityModel?: string;
-  utilityEffort?: string;
   customAdapters: AgentAdapterSpec[];
   providerOverrides: Record<string, AgentProviderOverride>;
 }
@@ -298,184 +269,149 @@ export interface WorkbenchSystemInfo {
 }
 
 export interface CommentsChangedEvent {
-  projectId: string;
-  draftId: string;
+  workspaceId: string;
   commentId?: string;
 }
 
 export type WorkspaceDeltaBucket = "meta" | "css" | "code";
 
 export interface WorkspaceDeltaEvent {
-  assetKind: AssetKind;
-  assetId: string;
+  workspaceId: string;
   bucket: WorkspaceDeltaBucket;
   paths: string[];
   timestamp: number;
 }
 
+export interface WorkspaceTokensExportOptions {
+  dsId?: string;
+  version?: string;
+  appId?: string;
+}
+
 export interface MurasakiDesktopApi {
-  ds: {
-    list: () => Promise<DesignSystemSummary[]>;
-    listTrashed: () => Promise<DesignSystemSummary[]>;
-    init: (input: InitDesignSystemInput) => Promise<DesignSystemSummary>;
-    rename: (id: string, name: string) => Promise<DesignSystemSummary>;
-    duplicate: (id: string, name?: string) => Promise<DesignSystemSummary>;
-    trash: (id: string) => Promise<DesignSystemSummary>;
-    restore: (id: string) => Promise<DesignSystemSummary>;
-    deletePermanently: (
-      id: string,
-    ) => Promise<{ id: string; deleted: boolean; removedStoreDirs: string[] }>;
-    inspect: (
-      id: string,
-      options?: { version?: string; draftId?: string },
-    ) => Promise<InspectDesignSystemResult>;
-    readSourceFile: (
-      id: string,
-      relPath: string,
-      options?: { version?: string },
-    ) => Promise<string>;
-    deleteDdr: (id: string, ddrId: string) => Promise<void>;
-    validate: (id: string) => Promise<ValidationResult>;
-    listVersions: (id: string) => Promise<ReleaseRecord[]>;
-    release: (id: string, input?: ReleaseDesignSystemInput) => Promise<ReleaseDesignSystemResult>;
-    diffVersions: (id: string, fromVersion: string, toVersion: string) => Promise<DesignSystemDiff>;
-    exportTokens: (
-      id: string,
-      format: TokenExportFormat,
-      version?: string,
-    ) => Promise<{ format: TokenExportFormat; output: string }>;
-    saveFoundation: (input: {
-      designSystemId: string;
-      foundation: Foundation;
-      principlesMarkdown?: string;
-    }) => Promise<DesignSystemSnapshot>;
-    saveComponentAndSync: (input: SaveComponentAndSyncInput) => Promise<SaveComponentAndSyncResult>;
-    publishRegistry: (
-      id: string,
-      input?: { bump?: ReleaseBumpKind; summary?: string },
-    ) => Promise<RegistryReleaseRecord>;
-    checkUpdateStatus: (id: string, currentVersion: string) => Promise<DsUpdateStatus>;
-  };
-  project: {
-    list: () => Promise<ProjectSummary[]>;
-    listTrashed: () => Promise<ProjectSummary[]>;
-    init: (input: InitProjectInput) => Promise<ProjectSummary>;
-    rename: (id: string, name: string) => Promise<ProjectSummary>;
-    duplicate: (id: string, name?: string) => Promise<ProjectSummary>;
-    trash: (id: string) => Promise<ProjectSummary>;
-    restore: (id: string) => Promise<ProjectSummary>;
+  workspace: {
+    list: () => Promise<WorkspaceSummary[]>;
+    listTrashed: () => Promise<WorkspaceSummary[]>;
+    init: (input: InitWorkspaceInput) => Promise<WorkspaceSummary>;
+    rename: (id: string, name: string) => Promise<WorkspaceSummary>;
+    duplicate: (id: string, name?: string) => Promise<WorkspaceSummary>;
+    trash: (id: string) => Promise<WorkspaceSummary>;
+    restore: (id: string) => Promise<WorkspaceSummary>;
     deletePermanently: (id: string) => Promise<{ id: string; deleted: boolean }>;
-    inspect: (id: string, targetDirOverride?: string) => Promise<ProjectInspection>;
-    inspectResolvedDs: (
-      id: string,
-      draftOrChangeId?: string,
-    ) => Promise<ResolvedWorkspaceDesignSystem>;
+    inspect: (id: string, targetDirOverride?: string) => Promise<WorkspaceInspection>;
+    inspectResolvedDs: (id: string, appId?: string) => Promise<ResolvedWorkspaceDesignSystem>;
     readResolvedDsSourceFile: (id: string, sourceId: string, relPath: string) => Promise<string>;
-    exportResolvedTokens: (
-      id: string,
-      format: TokenExportFormat,
-      draftOrChangeId?: string,
-    ) => Promise<{ format: TokenExportFormat; output: string }>;
     bindDesignSystem: (
       id: string,
       designSystemId: string,
       version?: string,
-    ) => Promise<{ projectId: string; designSystems: DesignSystemRef[]; commitSha: string }>;
+    ) => Promise<{
+      workspaceId: string;
+      designSystems: WorkspaceManifest["designSystems"];
+      commitSha: string;
+    }>;
     unbindDesignSystem: (
       id: string,
       designSystemId: string,
-    ) => Promise<{ projectId: string; designSystems: DesignSystemRef[]; commitSha: string }>;
+    ) => Promise<{
+      workspaceId: string;
+      designSystems: WorkspaceManifest["designSystems"];
+      commitSha: string;
+    }>;
     previewUpgrade: (
       id: string,
+      designSystemId: string,
       targetVersion: string,
-      designSystemId?: string,
-    ) => Promise<ProjectUpgradePreview>;
+    ) => Promise<WorkspaceUpgradePreview>;
     upgradeDesignSystem: (
       id: string,
+      designSystemId: string,
       targetVersion: string,
-      designSystemId?: string,
-    ) => Promise<ProjectUpgradeResult>;
-    createApp: (projectId: string, input: CreateAppInput) => Promise<AppMutationResult>;
+    ) => Promise<WorkspaceUpgradeResult>;
+    createApp: (workspaceId: string, input: CreateAppInput) => Promise<AppMutationResult>;
     updateApp: (
-      projectId: string,
+      workspaceId: string,
       appId: string,
       patch: UpdateAppInput,
     ) => Promise<AppMutationResult>;
-    deleteApp: (projectId: string, appId: string) => Promise<DeleteAppResult>;
+    deleteApp: (workspaceId: string, appId: string) => Promise<DeleteAppResult>;
     capturePreview: (
-      projectId: string,
+      workspaceId: string,
       options?: { force?: boolean },
     ) => Promise<{ saved: boolean; previewDataUrl?: string }>;
-    exportProject: (id: string, outputDir: string) => Promise<ExportProjectResult>;
+    exportWorkspace: (id: string, outputDir: string) => Promise<ExportWorkspaceResult>;
+    exportTokens: (
+      id: string,
+      format: TokenExportFormat,
+      options?: WorkspaceTokensExportOptions,
+    ) => Promise<{ format: TokenExportFormat; output: string }>;
+    validateLocalDs: (id: string, dsId?: string) => Promise<ValidationResult>;
+    previewLocalDsRelease: (
+      workspaceId: string,
+      dsId?: string,
+      bump?: ReleaseBumpKind,
+    ) => Promise<LocalDesignSystemReleasePreview>;
+    publishLocalDs: (
+      workspaceId: string,
+      dsId: string,
+      input: { bump: ReleaseBumpKind; title?: string; notes?: string },
+    ) => Promise<RegistryReleaseRecord>;
+    watchStart: (workspaceId: string) => Promise<{ watching: boolean }>;
+    watchStop: (workspaceId: string) => Promise<{ stopped: boolean }>;
+    onDelta: (listener: (event: WorkspaceDeltaEvent) => void) => () => void;
+  };
+  registry: {
+    list: () => Promise<RegistryDesignSystemSummary[]>;
+    listVersions: (dsId: string) => Promise<RegistryReleaseRecord[]>;
+    checkUpdateStatus: (dsId: string, pinnedVersion: string) => Promise<DsUpdateStatus>;
   };
   dialog: {
-    pickFiles: (assetId: string) => Promise<ChatAttachmentDraft[]>;
+    pickFiles: (workspaceId: string) => Promise<ChatAttachmentDraft[]>;
     pickDirectory: () => Promise<string | null>;
     savePastedAttachment: (input: {
-      assetId: string;
+      workspaceId: string;
       name: string;
       mimeType: string;
       dataUrl: string;
     }) => Promise<ChatAttachmentDraft>;
   };
   timeline: {
-    list: (assetKind: AssetKind, assetId: string, limit?: number) => Promise<TimelineSnapshot>;
+    list: (workspaceId: string, limit?: number) => Promise<TimelineSnapshot>;
     commit: (input: CommitMilestoneInput) => Promise<CommitMilestoneResult>;
-    captureCheckpoint: (
-      assetKind: AssetKind,
-      assetId: string,
-      label: string,
-    ) => Promise<TimelineEntry>;
-    restore: (assetKind: AssetKind, assetId: string, ref: string) => Promise<RestoreSnapshotResult>;
-    fork: (
-      assetKind: AssetKind,
-      assetId: string,
-      ref: string,
-      name?: string,
-    ) => Promise<ForkSnapshotResult>;
-    generateSummary: (
-      assetKind: AssetKind,
-      assetId: string,
-      type?: MilestoneType,
-    ) => Promise<GeneratedMilestoneSummary>;
+    captureCheckpoint: (workspaceId: string, label: string) => Promise<TimelineEntry>;
+    restore: (workspaceId: string, ref: string) => Promise<RestoreSnapshotResult>;
+    fork: (workspaceId: string, ref: string, name?: string) => Promise<ForkSnapshotResult>;
+    generateSummary: (workspaceId: string) => Promise<GeneratedMilestoneSummary>;
     onChanged: (listener: (event: TimelineChangedEvent) => void) => () => void;
   };
-  workspace: {
-    watchStart: (assetKind: AssetKind, assetId: string) => Promise<{ watching: boolean }>;
-    watchStop: (assetKind: AssetKind, assetId: string) => Promise<{ stopped: boolean }>;
-    onDelta: (listener: (event: WorkspaceDeltaEvent) => void) => () => void;
-  };
   runtime: {
-    start: (projectId: string, draftId?: string) => Promise<ManagedServerRecord>;
-    startDesignSystem: (designSystemId: string, draftId?: string) => Promise<ManagedServerRecord>;
-    stop: (projectId: string, draftId?: string) => Promise<{ stopped: boolean }>;
-    stopDesignSystem: (designSystemId: string, draftId?: string) => Promise<{ stopped: boolean }>;
+    start: (workspaceId: string) => Promise<ManagedServerRecord>;
+    stop: (workspaceId: string) => Promise<{ stopped: boolean }>;
     status: () => Promise<PreviewServerStatusItem[]>;
-    captureRoute: (input: {
-      projectId: string;
-      draftId?: string;
-      route?: string;
-    }) => Promise<CaptureRouteResult>;
+    captureRoute: (input: { workspaceId: string; route?: string }) => Promise<CaptureRouteResult>;
   };
   canvas: {
-    load: (projectId: string, draftId?: string) => Promise<LoadedCanvasResult>;
-    save: (input: {
-      projectId: string;
-      draftId?: string;
-      canvas: CanvasDocument;
-    }) => Promise<LoadedCanvasResult>;
-    listModules: (projectId: string, draftId?: string) => Promise<DiscoveredModule[]>;
-    loadFlows: (projectId: string, draftId?: string) => Promise<PresentationFlowsDocument>;
-    getInspectorOverlayScript: (selectionEnabled?: boolean) => Promise<string>;
+    load: (workspaceId: string) => Promise<LoadedCanvasResult>;
+    save: (input: { workspaceId: string; canvas: CanvasDocument }) => Promise<LoadedCanvasResult>;
+    listModules: (workspaceId: string) => Promise<DiscoveredModule[]>;
+    loadFlows: (workspaceId: string) => Promise<PresentationFlowsDocument>;
+    saveFlows: (input: {
+      workspaceId: string;
+      document: PresentationFlowsDocument;
+    }) => Promise<PresentationFlowsDocument>;
     resolveElement: (input: {
-      projectId: string;
-      draftId?: string;
+      workspaceId: string;
       selector: string;
       tagName?: string;
       componentName?: string;
+      componentBreadcrumb?: string[];
       productComponentId?: string;
       textSnippet?: string;
       bounds?: { x: number; y: number; width: number; height: number };
+      isDesignSystem?: boolean;
+      sizingMode?: SelectedElementAnchor["sizingMode"];
+      boxModel?: SelectedElementAnchor["boxModel"];
+      ancestors?: SelectedElementAnchor["ancestors"];
       dataSource?: string;
       debugStack?: string;
       computedStyles?: Record<string, string>;
@@ -483,44 +419,32 @@ export interface MurasakiDesktopApi {
       cropImagePath?: string;
     }) => Promise<SelectedElementAnchor>;
     captureCrop: (input: {
-      projectId: string;
-      draftId: string;
+      workspaceId: string;
       label?: string;
       rect: { x: number; y: number; width: number; height: number };
     }) => Promise<{ path: string; mimeType: string; bytes: number }>;
   };
   comments: {
-    list: (projectId: string, draftId: string) => Promise<DesignComment[]>;
-    create: (
-      projectId: string,
-      draftId: string,
-      input: CreateCommentInput,
-    ) => Promise<DesignComment>;
+    list: (workspaceId: string) => Promise<DesignComment[]>;
+    create: (workspaceId: string, input: CreateCommentInput) => Promise<DesignComment>;
     reply: (
-      projectId: string,
-      draftId: string,
+      workspaceId: string,
       commentId: string,
       input: ReplyCommentInput,
     ) => Promise<DesignComment>;
     update: (
-      projectId: string,
-      draftId: string,
+      workspaceId: string,
       commentId: string,
       input: UpdateCommentInput,
     ) => Promise<DesignComment>;
     updateStatus: (
-      projectId: string,
-      draftId: string,
+      workspaceId: string,
       commentId: string,
       status: DesignCommentStatus,
     ) => Promise<DesignComment>;
-    resolve: (projectId: string, draftId: string, commentId: string) => Promise<DesignComment>;
-    reopen: (projectId: string, draftId: string, commentId: string) => Promise<DesignComment>;
-    remove: (
-      projectId: string,
-      draftId: string,
-      commentId: string,
-    ) => Promise<{ removed: boolean }>;
+    resolve: (workspaceId: string, commentId: string) => Promise<DesignComment>;
+    reopen: (workspaceId: string, commentId: string) => Promise<DesignComment>;
+    remove: (workspaceId: string, commentId: string) => Promise<{ removed: boolean }>;
     onChanged: (listener: (event: CommentsChangedEvent) => void) => () => void;
   };
   pageCheck: {
@@ -538,61 +462,48 @@ export interface MurasakiDesktopApi {
     ) => Promise<DiscoveredAgentAdapter[]>;
     registerAdapter: (spec: AgentAdapterSpec) => Promise<DiscoveredAgentAdapter[]>;
     removeAdapter: (id: string) => Promise<DiscoveredAgentAdapter[]>;
-    loadSession: (
-      projectId: string,
-      draftId?: string | null,
-    ) => Promise<AcpDraftSessionSnapshot | null>;
-    listThreads: (projectId: string, draftId?: string | null) => Promise<AcpThreadSummary[]>;
+    loadSession: (workspaceId: string) => Promise<AcpSessionSnapshot | null>;
+    listThreads: (workspaceId: string) => Promise<AcpThreadSummary[]>;
     createThread: (input: {
-      projectId: string;
-      draftId?: string | null;
+      workspaceId: string;
       title?: string;
       adapterId?: string;
       model?: string;
       effort?: string;
-    }) => Promise<{ snapshot: AcpDraftSessionSnapshot | null; threads: AcpThreadSummary[] }>;
+    }) => Promise<{ snapshot: AcpSessionSnapshot | null; threads: AcpThreadSummary[] }>;
     switchThread: (input: {
-      projectId: string;
-      draftId?: string | null;
+      workspaceId: string;
       threadId: string;
-    }) => Promise<{ snapshot: AcpDraftSessionSnapshot | null; threads: AcpThreadSummary[] }>;
+    }) => Promise<{ snapshot: AcpSessionSnapshot | null; threads: AcpThreadSummary[] }>;
     deleteThread: (input: {
-      projectId: string;
-      draftId?: string | null;
+      workspaceId: string;
       threadId: string;
-    }) => Promise<{ snapshot: AcpDraftSessionSnapshot | null; threads: AcpThreadSummary[] }>;
+    }) => Promise<{ snapshot: AcpSessionSnapshot | null; threads: AcpThreadSummary[] }>;
     selectPreference: (input: {
-      projectId: string;
-      draftId?: string | null;
+      workspaceId: string;
       adapterId: string;
       model?: string;
       effort?: string;
-    }) => Promise<AcpDraftSessionSnapshot | null>;
+    }) => Promise<AcpSessionSnapshot | null>;
     ensureSession: (input: {
-      projectId: string;
-      draftId?: string | null;
+      workspaceId: string;
       adapterId: string;
       threadId?: string;
       model?: string;
       effort?: string;
       skillIds?: string[];
-    }) => Promise<AcpDraftSessionSnapshot>;
+    }) => Promise<AcpSessionSnapshot>;
     syncSkills: (input: {
-      projectId: string;
-      draftId?: string | null;
+      workspaceId: string;
       adapterId: string;
       skillIds: string[];
     }) => Promise<{ skillsDir: string; count: number }>;
-    getSession: (
-      projectId: string,
-      draftId?: string | null,
-    ) => Promise<AcpDraftSessionSnapshot | null>;
+    getSession: (workspaceId: string) => Promise<AcpSessionSnapshot | null>;
     setConfigOption: (
-      projectId: string,
-      draftId: string | null | undefined,
+      workspaceId: string,
       configId: string,
       value: string | boolean,
-    ) => Promise<AcpDraftSessionSnapshot>;
+    ) => Promise<AcpSessionSnapshot>;
     sendPrompt: (
       userText: string,
       context: AcpContextPayload,
@@ -603,34 +514,29 @@ export interface MurasakiDesktopApi {
       message?: AcpChatMessage;
     }>;
     removeQueuedPrompt: (
-      projectId: string,
-      draftId: string | null | undefined,
+      workspaceId: string,
       queueId: string,
-    ) => Promise<AcpDraftSessionSnapshot | null>;
+    ) => Promise<AcpSessionSnapshot | null>;
     promoteQueuedPrompt: (
-      projectId: string,
-      draftId: string | null | undefined,
+      workspaceId: string,
       queueId: string,
-    ) => Promise<AcpDraftSessionSnapshot | null>;
+    ) => Promise<AcpSessionSnapshot | null>;
     resolvePermission: (
-      projectId: string,
-      draftId: string | null | undefined,
+      workspaceId: string,
       requestId: string,
       decision: { optionId?: string; cancelled?: boolean },
-    ) => Promise<AcpDraftSessionSnapshot>;
+    ) => Promise<void>;
     resolveQuestion: (
-      projectId: string,
-      draftId: string | null | undefined,
+      workspaceId: string,
       requestId: string,
       decision: { answers?: AcpQuestionAnswerItem[]; cancelled?: boolean },
     ) => Promise<void>;
-    cancelTurn: (projectId: string, draftId?: string | null) => Promise<{ cancelled: boolean }>;
+    cancelTurn: (workspaceId: string, threadId?: string) => Promise<{ cancelled: boolean }>;
     rollbackToMessage: (
-      projectId: string,
-      draftId: string | null | undefined,
+      workspaceId: string,
       messageId: string,
-    ) => Promise<{ snapshot: AcpDraftSessionSnapshot | null; restoredText: string }>;
-    disposeSession: (projectId: string, draftId?: string | null) => Promise<{ disposed: boolean }>;
+    ) => Promise<{ snapshot: AcpSessionSnapshot | null; restoredText: string }>;
+    disposeSession: (workspaceId: string, threadId?: string) => Promise<void>;
     onEvent: (listener: (event: AcpSessionEvent) => void) => () => void;
   };
   skills: {
@@ -638,15 +544,7 @@ export interface MurasakiDesktopApi {
     read: (id: MurasakiSkillId) => Promise<string>;
   };
   trash: {
-    empty: () => Promise<{ deletedProjects: number; deletedDesignSystems: number }>;
-  };
-  utility: {
-    deriveMeta: (input: {
-      kind: "auto" | "project" | "design-system" | "draft";
-      assetId?: string;
-      prompt: string;
-      hasSelectedDesignSystem?: boolean;
-    }) => Promise<UtilityDeriveMetaResult>;
+    empty: () => Promise<{ deletedWorkspaces: number }>;
   };
   system: {
     getInfo: () => Promise<WorkbenchSystemInfo>;

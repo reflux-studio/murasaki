@@ -185,13 +185,16 @@ export function analyzeTsxSource(
   const usedPatternIds = new Set<string>();
   const unregisteredComponents = new Set<string>();
 
+  const components = designSystem.assets.filter((a) => a.collectionId === "components");
   const componentByTag = new Map<string, string>();
-  for (const comp of designSystem.components) {
+  for (const comp of components) {
     componentByTag.set(toPascalName(comp.id), comp.id);
     componentByTag.set(comp.name, comp.id);
   }
-  const knownPatternIds = new Set(designSystem.patterns.map((p) => p.id));
-  const hasRegisteredButton = designSystem.components.some((c) => c.id === "button");
+  const knownPatternIds = new Set(
+    designSystem.assets.filter((a) => a.collectionId === "patterns").map((p) => p.id),
+  );
+  const hasRegisteredButton = components.some((c) => c.id === "button");
   const isPageFile = /^apps\/[^/]+\/src\/pages\//.test(relPath);
 
   // Collect icon / library imports so we don't flag Lucide icons or @ui-sdk primitives as unregistered custom components
@@ -297,7 +300,7 @@ export function analyzeTsxSource(
       }
 
       const dataComp = getStringLiteralAttr(nodePath.node, "data-murasaki-component");
-      if (dataComp && designSystem.components.some((c) => c.id === dataComp)) {
+      if (dataComp && components.some((c) => c.id === dataComp)) {
         usedComponentIds.add(dataComp);
       }
 

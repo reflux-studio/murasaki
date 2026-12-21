@@ -26,36 +26,28 @@ export class InvalidDesignSystemIdError extends MurasakiError {
   }
 }
 
-export class DesignSystemAlreadyExistsError extends MurasakiError {
-  constructor(id: string, options?: { inTrash?: boolean }) {
-    super(
-      "DESIGN_SYSTEM_EXISTS",
-      options?.inTrash
-        ? `DesignSystem "${id}" is currently in Trash. Restore it or delete it permanently before reusing this id.`
-        : `DesignSystem "${id}" already exists in the local registry.`,
-      options?.inTrash ? { id, inTrash: true } : { id },
-    );
-  }
-}
-
 export class DesignSystemNotFoundError extends MurasakiError {
   constructor(id: string) {
-    super("DESIGN_SYSTEM_NOT_FOUND", `DesignSystem "${id}" was not found in the local registry.`, {
-      id,
-    });
+    super(
+      "DESIGN_SYSTEM_NOT_FOUND",
+      `DesignSystem "${id}" was not found in the global registry or workspace.`,
+      { id },
+    );
   }
 }
 
 export class DesignSystemValidationError extends MurasakiError {
   readonly issues: ValidationIssue[];
+  readonly rootDir?: string;
 
-  constructor(id: string, issues: ValidationIssue[]) {
+  constructor(id: string, issues: ValidationIssue[], rootDir?: string) {
     super(
       "DESIGN_SYSTEM_VALIDATION_FAILED",
       `DesignSystem "${id}" failed contract validation (${issues.length} issue(s)).`,
-      { id, issues },
+      rootDir ? { id, issues, rootDir } : { id, issues },
     );
     this.issues = issues;
+    this.rootDir = rootDir;
   }
 }
 
@@ -90,31 +82,31 @@ export class GitSandboxError extends MurasakiError {
   }
 }
 
-export class InvalidProjectIdError extends MurasakiError {
+export class InvalidWorkspaceIdError extends MurasakiError {
   constructor(id: string) {
     super(
-      "INVALID_PROJECT_ID",
-      `Invalid Project id "${id}". Must be 2-63 lowercase alphanumeric characters or hyphens, starting with [a-z0-9].`,
+      "INVALID_WORKSPACE_ID",
+      `Invalid Workspace id "${id}". Must be 2-63 lowercase alphanumeric characters or hyphens, starting with [a-z0-9].`,
       { id },
     );
   }
 }
 
-export class ProjectAlreadyExistsError extends MurasakiError {
+export class WorkspaceAlreadyExistsError extends MurasakiError {
   constructor(id: string, options?: { inTrash?: boolean }) {
     super(
-      "PROJECT_EXISTS",
+      "WORKSPACE_EXISTS",
       options?.inTrash
-        ? `Project "${id}" is currently in Trash. Restore it or delete it permanently before reusing this id.`
-        : `Project "${id}" already exists in the local registry.`,
+        ? `Workspace "${id}" is currently in Trash. Restore it or delete it permanently before reusing this id.`
+        : `Workspace "${id}" already exists.`,
       options?.inTrash ? { id, inTrash: true } : { id },
     );
   }
 }
 
-export class ProjectNotFoundError extends MurasakiError {
+export class WorkspaceNotFoundError extends MurasakiError {
   constructor(id: string) {
-    super("PROJECT_NOT_FOUND", `Project "${id}" was not found in the local registry.`, { id });
+    super("WORKSPACE_NOT_FOUND", `Workspace "${id}" was not found.`, { id });
   }
 }
 
@@ -122,26 +114,26 @@ export class UnreleasedDesignSystemError extends MurasakiError {
   constructor(designSystemId: string) {
     super(
       "UNRELEASED_DESIGN_SYSTEM",
-      `DesignSystem "${designSystemId}" has no published SemVer release yet. Release a version before binding a Project.`,
+      `DesignSystem "${designSystemId}" has no published SemVer release yet. Release a version before binding it.`,
       { designSystemId },
     );
   }
 }
 
 export class NothingToCommitError extends MurasakiError {
-  constructor(assetId: string) {
-    super("NOTHING_TO_COMMIT", `Workspace "${assetId}" has no uncommitted changes to commit.`, {
-      assetId,
+  constructor(workspaceId: string) {
+    super("NOTHING_TO_COMMIT", `Workspace "${workspaceId}" has no uncommitted changes to commit.`, {
+      workspaceId,
     });
   }
 }
 
 export class TurnBusyError extends MurasakiError {
-  constructor(assetId: string) {
+  constructor(workspaceId: string) {
     super(
       "TURN_BUSY",
-      `Cannot restore timeline snapshot for "${assetId}" while an Agent turn is running.`,
-      { assetId },
+      `Cannot restore timeline snapshot for "${workspaceId}" while an Agent turn is running.`,
+      { workspaceId },
     );
   }
 }

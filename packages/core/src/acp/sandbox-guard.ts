@@ -21,13 +21,8 @@ function canonicalizePath(targetPath: string): string {
   return tail.length > 0 ? path.join(base, ...tail) : base;
 }
 
-export type AgentPermissionMode = "ask" | "supervised" | "auto";
-
 export interface AgentSandboxPolicy {
-  permissionMode: AgentPermissionMode;
-  isBaseline?: boolean;
   workspaceRoot?: string;
-  activeDraftId?: string | null;
   allowedReadRoots?: string[];
   allowedWriteRoots: string[];
   murasakiHomeDir: string;
@@ -37,11 +32,7 @@ export interface AgentSandboxPolicy {
 export type ToolGuardDecision =
   | { action: "allow" }
   | { action: "prompt"; reason: string; highImpact?: boolean }
-  | {
-      action: "deny";
-      code: "ASK_MODE" | "OUTSIDE_WORKSPACE";
-      reason: string;
-    };
+  | { action: "deny"; code: "OUTSIDE_WORKSPACE"; reason: string };
 
 const MUTATING_TOOL_KINDS = new Set(["edit", "write", "delete", "execute", "run", "command"]);
 const MUTATING_TOOL_NAME_RE =
@@ -86,8 +77,9 @@ function collectCandidatePaths(rawInput: unknown, out: string[] = []): string[] 
 }
 
 /**
- * Protocol/application-level 3-mode permission guard (`ask` | `supervised` | `auto`),
- * orthogonal to workspace version while preserving baseline integrity and high-impact approval gates.
+ * Minimal path-boundary sandbox guard: blocks writes outside the workspace, into `.git` / `.murasaki`
+ * metadata, or into the global read-only Registry, while forcing inline confirmation for
+ * `murasaki_commit` / `murasaki_ds_publish`.
  */
 export function evaluateToolPermissionGuard(
   req: { title: string; kind?: string; rawInput?: unknown },
@@ -102,9 +94,6 @@ export function evaluateToolPermissionGuard(
     return { action: "allow" };
   }
 
-  // Codex / external runtimes may request an outer MCP elicitation before invoking Murasaki's
-  // built-in inline-approved lifecycle tools (`murasaki_open_draft` / `finalize` / `discard`).
-  // Defer confirmation to the MCP tool's own inline approval card unless Ask mode blocks writes.
   if (kindLower === "mcp-elicitation") {
     const rawRec =
       req.rawInput && typeof req.rawInput === "object"
@@ -121,13 +110,6 @@ export function evaluateToolPermissionGuard(
   }
 
   if (HIGH_IMPACT_COMMIT_MCP_RE.test(titleTrimmed)) {
-    if (policy.permissionMode === "ask") {
-      return {
-        action: "deny",
-        code: "ASK_MODE",
-        reason: "Currently in Ask (read-only) mode. Switch permission mode before committing.",
-      };
-    }
     return {
       action: "prompt",
       highImpact: true,
@@ -142,14 +124,6 @@ export function evaluateToolPermissionGuard(
 
   if (!isMutating) {
     return { action: "allow" };
-  }
-
-  if (policy.permissionMode === "ask") {
-    return {
-      action: "deny",
-      code: "ASK_MODE",
-      reason: "Currently in Ask (read-only) mode.",
-    };
   }
 
   const rawPaths = collectCandidatePaths(req.rawInput);
@@ -170,18 +144,11 @@ export function evaluateToolPermissionGuard(
     }
   }
 
-  if (policy.permissionMode === "supervised") {
-    return {
-      action: "prompt",
-      reason: "Confirmation required in Supervised mode.",
-    };
-  }
-
   return { action: "allow" };
 }
 
 /**
- * Resolve any path inside a set of allowed Draft roots while protecting `.git` and `.murasaki`.
+ * Resolve any path inside a set of allowed roots while protecting `.git` and `.murasaki`.
  */
 export function resolveInsideAllowedRoots(
   allowedRoots: string[],

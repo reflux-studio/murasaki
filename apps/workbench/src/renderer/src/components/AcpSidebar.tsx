@@ -1,23 +1,18 @@
 import {
   ArrowUpIcon,
-  CameraIcon,
   CheckIcon,
   ChevronDownIcon,
   CopyIcon,
-  CrosshairIcon,
-  FileIcon,
   FolderOpenIcon,
   HistoryIcon,
   LayersIcon,
   ListPlusIcon,
   Loader2Icon,
-  MessageSquareIcon,
   MoreHorizontalIcon,
   PaperclipIcon,
   PlusIcon,
   SquareIcon,
   Trash2Icon,
-  XIcon,
 } from "lucide-react";
 import { type ClipboardEvent, type DragEvent, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -47,7 +42,7 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { resolveActiveAcpTarget, useWorkbenchStore } from "@/store/workbench-store";
+import { useWorkbenchStore } from "@/store/workbench-store";
 
 interface AcpSidebarProps {
   width?: number;
@@ -65,15 +60,13 @@ interface SlashCommandItem {
 export function AcpSidebar({ width }: AcpSidebarProps) {
   const { t } = useI18n();
   const {
-    workspaceMode,
-    selectedProjectId,
-    selectedDsId,
+    activeWorkspaceId,
     adapters,
     selectedAdapterId,
     acpSessions,
     acpThreads,
-    referenceDirsByAsset,
-    pendingAttachmentsByAsset,
+    referenceDirsByWorkspace,
+    pendingAttachmentsByWorkspace,
     acpConnecting,
     connectingAdapterId,
     settings,
@@ -112,14 +105,9 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
   const [slashIndex, setSlashIndex] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
-  const acpTarget = resolveActiveAcpTarget({
-    workspaceMode,
-    selectedProjectId,
-    selectedDsId,
-  });
-  const draftKey = acpTarget?.draftKey ?? null;
-  const session = draftKey ? acpSessions[draftKey] : undefined;
-  const threads = draftKey ? (acpThreads[draftKey] ?? []) : [];
+  const workspaceId = activeWorkspaceId;
+  const session = workspaceId ? acpSessions[workspaceId] : undefined;
+  const threads = workspaceId ? (acpThreads[workspaceId] ?? []) : [];
   const activeThread =
     (session?.threadId ? threads.find((th) => th.id === session.threadId) : undefined) ??
     threads.find((th) => th.isActive) ??
@@ -137,7 +125,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
       ?.name ?? t("acp.title");
 
   const handleNewThread = async () => {
-    if (!acpTarget) return;
+    if (!workspaceId) return;
     if (isCurrentThreadEmpty) {
       textareaRef.current?.focus();
       return;
@@ -152,7 +140,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
 
   const slashMatch = promptInput.startsWith("/") && !/\s/.test(promptInput);
   const slashQuery = slashMatch ? promptInput.slice(1).toLowerCase() : "";
-  const showSlashMenu = Boolean(acpTarget) && slashMatch && dismissedSlashFor !== promptInput;
+  const showSlashMenu = Boolean(workspaceId) && slashMatch && dismissedSlashFor !== promptInput;
 
   const slashItems = useMemo<SlashCommandItem[]>(() => {
     const items: SlashCommandItem[] = [];
@@ -212,8 +200,8 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
     }
   };
 
-  const pendingAttachments = draftKey ? (pendingAttachmentsByAsset[draftKey] ?? []) : [];
-  const referenceDirs = draftKey ? (referenceDirsByAsset[draftKey] ?? []) : [];
+  const pendingAttachments = workspaceId ? (pendingAttachmentsByWorkspace[workspaceId] ?? []) : [];
+  const referenceDirs = workspaceId ? (referenceDirsByWorkspace[workspaceId] ?? []) : [];
   const hasAttachments =
     selectedElements.length > 0 ||
     activeCheckedCount > 0 ||
@@ -223,7 +211,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
   const slashSkillItems = slashItems.filter((i) => i.group === "skills");
 
   const ingestNativeFiles = async (files: File[]) => {
-    if (!acpTarget || files.length === 0) return;
+    if (!workspaceId || files.length === 0) return;
     const saved = await Promise.all(
       files.map(
         (file) =>
@@ -239,7 +227,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
               }
               void window.murasaki.dialog
                 .savePastedAttachment({
-                  assetId: acpTarget.projectId,
+                  workspaceId,
                   name: file.name || "pasted-file",
                   mimeType: file.type || "application/octet-stream",
                   dataUrl,
@@ -266,7 +254,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
   };
 
   const handleComposerDragOver = (e: DragEvent<HTMLDivElement>) => {
-    if (!acpTarget) return;
+    if (!workspaceId) return;
     if (Array.from(e.dataTransfer?.types ?? []).includes("Files")) {
       e.preventDefault();
       e.dataTransfer.dropEffect = "copy";
@@ -276,7 +264,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
 
   const handleComposerDrop = (e: DragEvent<HTMLDivElement>) => {
     setIsDraggingFiles(false);
-    if (!acpTarget) return;
+    if (!workspaceId) return;
     const dropped = Array.from(e.dataTransfer?.files ?? []);
     if (dropped.length === 0) return;
     e.preventDefault();
@@ -293,7 +281,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
       {/* Clean Single-Row Header (40px) with Thread History */}
       <div className="flex h-10 shrink-0 items-center justify-between gap-1.5 px-2">
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          {acpTarget ? (
+          {workspaceId ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button
@@ -383,7 +371,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
-          {acpTarget && (
+          {workspaceId && (
             <>
               {!isCurrentThreadEmpty && (
                 <Button
@@ -445,7 +433,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
                         {(session?.threadId || activeThread?.id) && <DropdownMenuSeparator />}
                         <DropdownMenuItem
                           onClick={() => {
-                            const targetDir = `${session.cwd}/main`;
+                            const targetDir = session.cwd;
                             void window.murasaki.system.openPath(targetDir).then((res) => {
                               if (!res.ok && res.error) {
                                 toast.error(res.error);
@@ -458,7 +446,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
                         </DropdownMenuItem>
                         <DropdownMenuItem
                           onClick={() => {
-                            const targetDir = `${session.cwd}/main`;
+                            const targetDir = session.cwd;
                             void navigator.clipboard.writeText(targetDir).then(() => {
                               toast.success(t("acp.copiedWorkingDir"));
                             });
@@ -482,7 +470,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
         <MessageScroller className="min-h-0 flex-1">
           <MessageScrollerViewport>
             <MessageScrollerContent className="gap-4 p-3.5">
-              {!acpTarget ? (
+              {!workspaceId ? (
                 <div className="flex flex-col items-start gap-3 rounded-xl border bg-card p-4">
                   <div className="flex size-8 items-center justify-center rounded-lg bg-muted text-muted-foreground">
                     <LayersIcon className="size-4" />
@@ -734,18 +722,20 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
                   void handleSend();
                 }
               }}
-              placeholder={!acpTarget ? t("acp.placeholderNoWorkspace") : t("acp.placeholderReady")}
-              disabled={!acpTarget}
+              placeholder={
+                !workspaceId ? t("acp.placeholderNoWorkspace") : t("acp.placeholderReady")
+              }
+              disabled={!workspaceId}
               className="min-h-[60px] max-h-44 resize-none border-0 bg-transparent px-0.5 py-0 text-[13px] leading-relaxed shadow-none focus-visible:ring-0"
             />
             <div className="mt-2 flex items-center justify-between gap-2">
               <div className="flex min-w-0 flex-1 items-center gap-1.5">
                 <button
                   type="button"
-                  disabled={!acpTarget}
+                  disabled={!workspaceId}
                   onClick={() => {
-                    if (!acpTarget) return;
-                    void window.murasaki.dialog.pickFiles(acpTarget.projectId).then((items) => {
+                    if (!workspaceId) return;
+                    void window.murasaki.dialog.pickFiles(workspaceId).then((items) => {
                       if (items.length > 0) addChatAttachments(items);
                     });
                   }}
@@ -756,7 +746,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
                   <PaperclipIcon className="size-3.5" />
                 </button>
                 <AgentHarnessPicker
-                  disabled={!acpTarget}
+                  disabled={!workspaceId}
                   triggerClassName="min-w-0 max-w-[240px] h-7 bg-muted/55 hover:bg-muted"
                 />
               </div>
@@ -764,7 +754,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
                 <div className="flex shrink-0 items-center gap-1">
                   <button
                     type="button"
-                    disabled={!acpTarget || !promptInput.trim()}
+                    disabled={!workspaceId || !promptInput.trim()}
                     onClick={() => void handleSend()}
                     title={t("acp.queueBtn")}
                     aria-label={t("acp.queueBtn")}
@@ -785,7 +775,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
               ) : (
                 <button
                   type="button"
-                  disabled={!acpTarget || (!promptInput.trim() && !hasAttachments)}
+                  disabled={!workspaceId || (!promptInput.trim() && !hasAttachments)}
                   onClick={() => void handleSend()}
                   aria-label={t("common.send")}
                   title={
@@ -801,7 +791,7 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
             </div>
           </div>
 
-          {acpTarget && (
+          {workspaceId && (
             <div className="flex items-center justify-between gap-2 px-2 pt-1.5 pb-1">
               <div className="flex items-center gap-1.5 text-[10.5px] text-muted-foreground">
                 <span className="truncate opacity-80">

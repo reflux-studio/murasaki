@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import type * as acp from "@agentclientprotocol/sdk";
 import type { AgentProtocol, DiscoveredAgentAdapter, ProviderModelChoice } from "../adapters.js";
-import type { AgentPermissionMode, AgentSandboxPolicy } from "../sandbox-guard.js";
+import type { AgentSandboxPolicy } from "../sandbox-guard.js";
 
 export type McpLaunchSpec =
   | {
@@ -92,7 +92,6 @@ export interface AgentDriverSession {
   isAlive(): boolean;
   sendTurn(input: AgentTurnInput, callbacks: AgentTurnCallbacks): Promise<AgentTurnResult>;
   setConfigOption(configId: string, value: string | boolean): Promise<AcpConfigOptionView[]>;
-  setPermissionMode?(mode: AgentPermissionMode): void;
   setSandboxPolicy?(policy: AgentSandboxPolicy): void;
   cancelTurn(): Promise<void>;
   dispose(): Promise<void>;

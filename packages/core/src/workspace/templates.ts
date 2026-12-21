@@ -2,23 +2,29 @@ import path from "node:path";
 import { writeFileAtomic, writeJsonAtomic } from "../infra/atomic-file.js";
 import type { CanvasDocument, TargetPlatform } from "../schemas/canvas.js";
 import type {
-  AppConfig,
-  DesignSystemRef,
-  PresentationFlowsDocument,
-  ProjectManifest,
-} from "../schemas/project.js";
+  DesignSystemManifest,
+  DtcgTokenGroup,
+  Foundation,
+  PerceptualPatterns,
+} from "../schemas/design-system.js";
+import {
+  type ExternalDsRef,
+  type PresentationFlowsDocument,
+  PresentationFlowsDocumentSchema,
+  type WorkspaceManifest,
+} from "../schemas/workspace.js";
 
-export type ProjectTemplateId = "blank" | "pitch-deck" | "event-poster" | "saas-app";
+export type WorkspaceTemplateId = "blank" | "pitch-deck" | "event-poster" | "saas-app";
 
-export interface ProjectTemplateMeta {
-  id: Exclude<ProjectTemplateId, "blank">;
+export interface WorkspaceTemplateMeta {
+  id: Exclude<WorkspaceTemplateId, "blank">;
   category: "deck" | "poster" | "app";
   frameCount: number;
   aspectLabel: string;
   previewColors: [string, string, string];
 }
 
-export const PROJECT_TEMPLATES: ProjectTemplateMeta[] = [
+export const WORKSPACE_TEMPLATES: WorkspaceTemplateMeta[] = [
   {
     id: "pitch-deck",
     category: "deck",
@@ -42,18 +48,18 @@ export const PROJECT_TEMPLATES: ProjectTemplateMeta[] = [
   },
 ];
 
-export interface StarterProjectInput {
+export interface StarterWorkspaceInput {
   id: string;
   name: string;
   description: string;
   createdAt: string;
-  designSystems: DesignSystemRef[];
-  template?: ProjectTemplateId;
+  designSystems: ExternalDsRef[];
+  template?: WorkspaceTemplateId;
 }
 
-export function createProjectPackageJson(id: string): unknown {
+export function createWorkspacePackageJson(id: string): unknown {
   return {
-    name: `murasaki-project-${id}`,
+    name: `murasaki-workspace-${id}`,
     version: "0.1.0",
     private: true,
     type: "module",
@@ -64,7 +70,7 @@ export function createProjectPackageJson(id: string): unknown {
   };
 }
 
-function createProjectGitignore(): string {
+export function createWorkspaceGitignore(): string {
   return [
     "node_modules",
     "dist/",
@@ -74,6 +80,7 @@ function createProjectGitignore(): string {
     ".agents/",
     ".codex/",
     ".gemini/",
+    ".minimax/",
     ".cursor/",
     "AGENTS.md",
     "CLAUDE.md",
@@ -84,7 +91,7 @@ function createProjectGitignore(): string {
   ].join("\n");
 }
 
-function createTsConfig(): unknown {
+export function createTsConfig(): unknown {
   return {
     compilerOptions: {
       target: "ES2022",
@@ -105,10 +112,57 @@ function createTsConfig(): unknown {
   };
 }
 
-function createHomePageTsx(projectName: string, primaryDsId?: string): string {
-  const safeName = JSON.stringify(projectName);
-  void primaryDsId;
-  return `export function HomePage() {
+export function createBlankCanvasJson(): CanvasDocument {
+  return {
+    schemaVersion: "1",
+    pages: [],
+    groups: {},
+    frames: {},
+    edges: [],
+    notes: {},
+  };
+}
+
+export function createInitialFlowsJson(): PresentationFlowsDocument {
+  return { schemaVersion: "1", flows: [] };
+}
+
+export function createSaasAppFlowsJson(): PresentationFlowsDocument {
+  return PresentationFlowsDocumentSchema.parse({
+    schemaVersion: "1",
+    flows: [
+      {
+        id: "saas-app-overview-tour",
+        title: "SaaS 应用总览导览",
+        description: "从桌面端工作区总览出发，展示核心指标并切换到移动端伴侣页查看部署健康度。",
+        startFrameId: "desktop-overview",
+        steps: [
+          {
+            ref: "main h1",
+            narrate: "桌面端工作区总览展示页面标题与核心指标。",
+            delayMs: 2200,
+          },
+          {
+            ref: "header button",
+            narrate: "点击 Open Mobile View，可以切换到移动端伴侣页。",
+            delayMs: 2200,
+          },
+          {
+            navigate: "mobile-summary",
+            ref: "div.bg-zinc-950",
+            narrate: "移动端伴侣页同步展示部署健康度与实时状态。",
+            delayMs: 2600,
+          },
+        ],
+      },
+    ],
+  });
+}
+
+export function createAppStarterFiles(appName: string): Record<string, string> {
+  const safeName = JSON.stringify(appName);
+  return {
+    "src/pages/HomePage.tsx": `export function HomePage() {
   return (
     <main
       className="min-h-screen p-8 flex items-center justify-center"
@@ -124,36 +178,19 @@ function createHomePageTsx(projectName: string, primaryDsId?: string): string {
     </main>
   );
 }
-`;
-}
-
-function createInitialCanvasJson(): CanvasDocument {
-  return {
-    schemaVersion: "1",
-    activePage: "overview",
-    pages: [{ id: "overview", name: "Overview", appId: "main" }],
-    groups: {},
-    frames: {},
-    edges: [],
-    notes: {},
-  };
-}
-
-function createInitialFlowsJson(): PresentationFlowsDocument {
-  return {
-    schemaVersion: "1",
-    flows: [],
-  };
-}
-
-function createAppTsx(): string {
-  return `import { HomePage } from "./pages/HomePage";
+`,
+    "src/App.tsx": `import { HomePage } from "./pages/HomePage";
 
 export function App() {
   return <HomePage />;
 }
-`;
+`,
+  };
 }
+
+// ---------------------------------------------------------------------------
+// Presets (pitch-deck / event-poster / saas-app)
+// ---------------------------------------------------------------------------
 
 function createPitchDeckFiles(projectName: string): {
   canvas: CanvasDocument;
@@ -785,36 +822,67 @@ export function MobileSummaryPage() {
   };
 }
 
-export function createAppStarterFiles(appName: string): Record<string, string> {
+function createPresetApp(
+  name: string,
+  designSystemIds: string[],
+): {
+  id: string;
+  name: string;
+  targets: TargetPlatform[];
+  designSystems: string[];
+} {
   return {
-    "src/pages/HomePage.tsx": createHomePageTsx(appName),
-    "src/App.tsx": createAppTsx(),
+    id: "main",
+    name,
+    targets: ["web-desktop"],
+    designSystems: designSystemIds,
   };
 }
 
 /**
- * Write a clean zero-node_modules Murasaki Monorepo workspace powered by the pre-bundled @ui-sdk runtime.
+ * Write the unified single blank Workspace starter (or a curated Preset) into a fresh sandbox.
  */
-export async function writeStarterProject(
+export async function writeStarterWorkspace(
   sandboxDir: string,
-  input: StarterProjectInput,
+  input: StarterWorkspaceInput,
 ): Promise<void> {
   const templateKind = input.template ?? "blank";
-  const defaultTargets: TargetPlatform[] =
-    templateKind === "pitch-deck" || templateKind === "event-poster"
-      ? ["responsive"]
-      : templateKind === "saas-app"
-        ? ["web-desktop", "ios-mobile"]
-        : ["web-desktop"];
+  const designSystemIds = input.designSystems.map((r) => r.id);
 
-  const defaultApp: AppConfig = {
-    id: "main",
-    name: input.name || "Main App",
-    targets: defaultTargets,
-    designSystems: input.designSystems.map((r) => r.id),
-  };
+  let canvas: CanvasDocument;
+  let flows: PresentationFlowsDocument = createInitialFlowsJson();
+  let files: Record<string, string> = {};
+  let apps: WorkspaceManifest["apps"] = [];
 
-  const manifest: ProjectManifest = {
+  if (templateKind === "pitch-deck") {
+    const bundle = createPitchDeckFiles(input.name);
+    canvas = bundle.canvas;
+    files = bundle.files;
+    apps = [createPresetApp(input.name || "Pitch Deck", designSystemIds)];
+  } else if (templateKind === "event-poster") {
+    const bundle = createEventPosterFiles(input.name);
+    canvas = bundle.canvas;
+    files = bundle.files;
+    apps = [createPresetApp(input.name || "Event Poster", designSystemIds)];
+  } else if (templateKind === "saas-app") {
+    const bundle = createSaasAppFiles(input.name);
+    canvas = bundle.canvas;
+    flows = createSaasAppFlowsJson();
+    files = bundle.files;
+    apps = [
+      {
+        id: "main",
+        name: input.name || "SaaS App",
+        targets: ["web-desktop", "ios-mobile"] as TargetPlatform[],
+        designSystems: designSystemIds,
+      },
+    ];
+  } else {
+    canvas = createBlankCanvasJson();
+    apps = [];
+  }
+
+  const manifest: WorkspaceManifest = {
     schemaVersion: "1",
     id: input.id,
     name: input.name,
@@ -822,37 +890,317 @@ export async function writeStarterProject(
     createdAt: input.createdAt,
     runtime: "murasaki-ui-sdk",
     designSystems: input.designSystems,
-    apps: [defaultApp],
+    apps,
   };
-
-  const emptyDdr = { ddrs: [] };
-
-  const templateBundle =
-    templateKind === "pitch-deck"
-      ? createPitchDeckFiles(input.name)
-      : templateKind === "event-poster"
-        ? createEventPosterFiles(input.name)
-        : templateKind === "saas-app"
-          ? createSaasAppFiles(input.name)
-          : {
-              canvas: createInitialCanvasJson(),
-              files: {
-                "apps/main/src/pages/HomePage.tsx": createHomePageTsx(input.name),
-                "apps/main/src/App.tsx": createAppTsx(),
-              },
-            };
 
   await Promise.all([
     writeJsonAtomic(path.join(sandboxDir, "workspace.json"), manifest),
-    writeJsonAtomic(path.join(sandboxDir, "package.json"), createProjectPackageJson(input.id)),
-    writeFileAtomic(path.join(sandboxDir, ".gitignore"), createProjectGitignore()),
+    writeJsonAtomic(path.join(sandboxDir, "package.json"), createWorkspacePackageJson(input.id)),
+    writeFileAtomic(path.join(sandboxDir, ".gitignore"), createWorkspaceGitignore()),
     writeJsonAtomic(path.join(sandboxDir, "tsconfig.json"), createTsConfig()),
-    writeJsonAtomic(path.join(sandboxDir, "canvas.json"), templateBundle.canvas),
-    writeJsonAtomic(path.join(sandboxDir, "flows.json"), createInitialFlowsJson()),
+    writeJsonAtomic(path.join(sandboxDir, "canvas.json"), canvas),
+    writeJsonAtomic(path.join(sandboxDir, "flows.json"), flows),
+    writeFileAtomic(path.join(sandboxDir, "apps", ".gitkeep"), ""),
     writeFileAtomic(path.join(sandboxDir, "packages", ".gitkeep"), ""),
-    ...Object.entries(templateBundle.files).map(([rel, content]) =>
+    writeFileAtomic(path.join(sandboxDir, "design-systems", ".gitkeep"), ""),
+    ...Object.entries(files).map(([rel, content]) =>
       writeFileAtomic(path.join(sandboxDir, rel), content),
     ),
-    writeJsonAtomic(path.join(sandboxDir, ".murasaki", "ddr.json"), emptyDdr),
+  ]);
+}
+
+// ---------------------------------------------------------------------------
+// Starter local DesignSystem
+// ---------------------------------------------------------------------------
+
+export function createStarterManifest(input: {
+  id: string;
+  name: string;
+  description: string;
+  createdAt: string;
+}): DesignSystemManifest {
+  return {
+    schemaVersion: "1",
+    id: input.id,
+    name: input.name,
+    description: input.description,
+    createdAt: input.createdAt,
+  };
+}
+
+function createStarterFoundation(): Foundation {
+  return {
+    principles: [
+      {
+        id: "clarity-first",
+        title: "清晰优先于装饰",
+        statement: "优先通过字阶、留白与对齐建立视觉层次，避免多余的边框、阴影与装饰渐变。",
+        priority: 1,
+        example: "卡片与数据区优先用留白和微弱底色区分，而非层层嵌套描边。",
+      },
+      {
+        id: "predictable-semantics",
+        title: "一致的交互语义",
+        statement: "相同视觉形态在不同页面必须传达一致的交互预期：按钮触发动作，链接负责导航。",
+        priority: 2,
+      },
+    ],
+    productGoals: [
+      "在持续迭代中保持清晰的视觉秩序与跨页连贯性。",
+      "让设计语言、纯 UI 组件与工程实现保持单一事实来源。",
+    ],
+    toneOfVoice: "克制、直接、面向行动，不堆砌空泛形容词。",
+    surfaceMode: "operate",
+    strictness: "balanced",
+    dials: { variance: 3, motion: 2, density: 3 },
+    layoutFramework: {
+      shell: "sidebar-top-header",
+      gridColumns: 12,
+      density: "comfortable",
+      headerPattern: "page-title-breadcrumb-primary-actions",
+    },
+  };
+}
+
+function createStarterPerceptualPatterns(): PerceptualPatterns {
+  return {
+    signaturePatterns: [
+      "以克制的中性纸面底色为主，仅在核心主操作使用高辨识度强调色",
+      "清晰的排版字阶对比与 4/8pt 间距韵律",
+    ],
+    antiPatterns: [
+      "禁止使用无意义的蓝紫渐变、发光阴影和卡片套卡片",
+      "禁止使用 Lorem ipsum 或 John Doe / Sarah Chen 等假占位文案",
+    ],
+    colorRatio: [
+      { role: "中性底面与留白", proportion: "80%", guidance: "画布背景与卡片表面保持呼吸感" },
+      { role: "文字与结构线", proportion: "15%", guidance: "高对比主文与柔和次级说明" },
+      { role: "品牌强调色", proportion: "5%", guidance: "严格保留给主行动召唤与选中态" },
+    ],
+    interactionStates: [
+      { state: "Hover", rule: "轻微降低不透明度或提亮表层，不做夸张位移动画" },
+      { state: "Focus", rule: "清晰的 2px 强调色焦点环，保证键盘可达性" },
+      { state: "Selected", rule: "使用强调色描边或浅色底面明确标识当前选中项" },
+    ],
+    motionFeel: "干脆克制（150–220ms ease-out），服务于空间反馈，不做夸张弹跳。",
+    signatureMoments: [],
+  };
+}
+
+function createStarterTokens(): DtcgTokenGroup {
+  return {
+    primitive: {
+      color: {
+        slate50: { $type: "color", $value: "#f8fafc" },
+        slate100: { $type: "color", $value: "#f1f5f9" },
+        slate200: { $type: "color", $value: "#e2e8f0" },
+        slate300: { $type: "color", $value: "#cbd5e1" },
+        slate500: { $type: "color", $value: "#64748b" },
+        slate900: { $type: "color", $value: "#0f172a" },
+        blue600: { $type: "color", $value: "#2563eb" },
+        blue700: { $type: "color", $value: "#1d4ed8" },
+        emerald600: { $type: "color", $value: "#16a34a" },
+        amber600: { $type: "color", $value: "#d97706" },
+        red600: { $type: "color", $value: "#dc2626" },
+        white: { $type: "color", $value: "#ffffff" },
+      },
+      font: {
+        sans: {
+          $type: "fontFamily",
+          $value: "Inter, ui-sans-serif, system-ui, -apple-system, sans-serif",
+        },
+        mono: {
+          $type: "fontFamily",
+          $value: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+        },
+      },
+      fontSize: {
+        xs: { $type: "dimension", $value: "12px" },
+        sm: { $type: "dimension", $value: "13px" },
+        base: { $type: "dimension", $value: "14px" },
+        lg: { $type: "dimension", $value: "16px" },
+        xl: { $type: "dimension", $value: "20px" },
+      },
+      space: {
+        "0_5": { $type: "dimension", $value: "2px" },
+        1: { $type: "dimension", $value: "4px" },
+        "1_5": { $type: "dimension", $value: "6px" },
+        2: { $type: "dimension", $value: "8px" },
+        3: { $type: "dimension", $value: "12px" },
+        4: { $type: "dimension", $value: "16px" },
+        6: { $type: "dimension", $value: "24px" },
+      },
+      radius: {
+        sm: { $type: "borderRadius", $value: "5px" },
+        md: { $type: "borderRadius", $value: "7px" },
+        lg: { $type: "borderRadius", $value: "10px" },
+      },
+      shadow: {
+        card: {
+          $type: "shadow",
+          $value: "0 0 0 0.5px rgba(0, 0, 0, 0.06), 0 1px 2px 0 rgba(0, 0, 0, 0.05)",
+        },
+        popover: {
+          $type: "shadow",
+          $value: "0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 8px 24px -6px rgba(0, 0, 0, 0.14)",
+        },
+      },
+      duration: {
+        instant: { $type: "duration", $value: "120ms" },
+        quick: { $type: "duration", $value: "160ms" },
+        standard: { $type: "duration", $value: "220ms" },
+      },
+    },
+    semantic: {
+      bg: {
+        canvas: { $type: "color", $value: "{primitive.color.slate50}" },
+        surface: { $type: "color", $value: "{primitive.color.white}" },
+        subtle: { $type: "color", $value: "{primitive.color.slate100}" },
+      },
+      text: {
+        primary: { $type: "color", $value: "{primitive.color.slate900}" },
+        muted: { $type: "color", $value: "{primitive.color.slate500}" },
+        onAccent: { $type: "color", $value: "{primitive.color.white}" },
+      },
+      border: {
+        default: { $type: "color", $value: "{primitive.color.slate200}" },
+        strong: { $type: "color", $value: "{primitive.color.slate300}" },
+      },
+      accent: {
+        primary: { $type: "color", $value: "{primitive.color.blue600}" },
+        primaryHover: { $type: "color", $value: "{primitive.color.blue700}" },
+      },
+      status: {
+        success: { $type: "color", $value: "{primitive.color.emerald600}" },
+        warning: { $type: "color", $value: "{primitive.color.amber600}" },
+        danger: { $type: "color", $value: "{primitive.color.red600}" },
+      },
+    },
+    component: {
+      button: {
+        radius: { $type: "borderRadius", $value: "{primitive.radius.md}" },
+        paddingX: { $type: "dimension", $value: "{primitive.space.4}" },
+        paddingY: { $type: "dimension", $value: "{primitive.space.2}" },
+      },
+    },
+  };
+}
+
+function createStarterButtonAsset() {
+  return {
+    id: "button",
+    name: "Button",
+    category: "Buttons",
+    description: "Primary interactive trigger for mutations, confirmations, and dialog actions.",
+    sourceFile: "code/react/Button.tsx",
+    specimen: { file: "code/react/Button.specimen.tsx", export: "ButtonSpecimen" },
+    props: [
+      {
+        name: "variant",
+        type: '"primary" | "secondary" | "ghost" | "destructive"',
+        default: '"primary"',
+        description: "Visual hierarchy of the action.",
+      },
+    ],
+    usage: {
+      whenToUse: [
+        "Triggering a form submission, record mutation, or opening a creation/edit workflow.",
+      ],
+      whenNotToUse: ["Pure route navigation without state mutation."],
+      instead: [],
+    },
+    motion: [],
+    responsive: [],
+    keyboard: ["Enter / Space: Activate the button"],
+    a11y: ["Built on native button semantics for focus and keyboard activation."],
+    related: [],
+  };
+}
+
+function createStarterButtonTsx(): string {
+  return `import { Button as UiButton } from "@ui-sdk/react/button";
+import type { ButtonHTMLAttributes, ReactNode } from "react";
+
+export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+  variant?: "primary" | "secondary" | "ghost" | "destructive";
+  children?: ReactNode;
+}
+
+export function Button({ variant = "primary", children = "Button", ...rest }: ButtonProps) {
+  return (
+    <UiButton
+      data-murasaki-component="button"
+      data-variant={variant}
+      style={{ borderRadius: "var(--component-button-radius)" }}
+      {...rest}
+    >
+      {children}
+    </UiButton>
+  );
+}
+`;
+}
+
+function createStarterButtonSpecimenTsx(): string {
+  return `import { Button } from "./Button";
+
+export function ButtonSpecimen() {
+  return (
+    <div className="flex flex-wrap items-center gap-2.5 p-6">
+      <Button variant="primary">Save changes</Button>
+      <Button variant="secondary">Secondary</Button>
+      <Button variant="ghost">Ghost</Button>
+      <Button variant="destructive">Delete</Button>
+    </div>
+  );
+}
+`;
+}
+
+/**
+ * Write a minimal progressive DesignSystem starter into `<workspace>/design-systems/<dsId>/`.
+ */
+export async function writeStarterLocalDesignSystem(
+  targetDsDir: string,
+  input: { id: string; name: string; description: string; createdAt?: string },
+): Promise<void> {
+  const createdAt = input.createdAt ?? new Date().toISOString();
+  const manifest = createStarterManifest({
+    id: input.id,
+    name: input.name,
+    description: input.description,
+    createdAt,
+  });
+  const foundation = createStarterFoundation();
+  const perceptual = createStarterPerceptualPatterns();
+  const tokens = createStarterTokens();
+  const button = createStarterButtonAsset();
+
+  await Promise.all([
+    writeJsonAtomic(path.join(targetDsDir, "ds.json"), manifest),
+    writeJsonAtomic(path.join(targetDsDir, "foundation", "foundation.json"), foundation),
+    writeJsonAtomic(path.join(targetDsDir, "foundation", "perceptual.json"), perceptual),
+    writeFileAtomic(
+      path.join(targetDsDir, "foundation", "principles.md"),
+      `# ${input.name} — Foundation Principles\n\n1. Clarity over decoration.\n2. Predictable semantics.\n`,
+    ),
+    writeJsonAtomic(path.join(targetDsDir, "tokens", "tokens.dtcg.json"), tokens),
+    writeJsonAtomic(path.join(targetDsDir, "components", "button.component.json"), button),
+    writeFileAtomic(
+      path.join(targetDsDir, "code", "react", "Button.tsx"),
+      createStarterButtonTsx(),
+    ),
+    writeFileAtomic(
+      path.join(targetDsDir, "code", "react", "Button.specimen.tsx"),
+      createStarterButtonSpecimenTsx(),
+    ),
+    writeJsonAtomic(path.join(targetDsDir, "patterns", "index.json"), { patterns: [] }),
+    writeJsonAtomic(path.join(targetDsDir, "exemplars", "index.json"), { exemplars: [] }),
+    writeJsonAtomic(path.join(targetDsDir, "motions", "index.json"), { motions: [] }),
+    writeJsonAtomic(path.join(targetDsDir, "ddr", "index.json"), { ddrs: [] }),
+    writeJsonAtomic(path.join(targetDsDir, "shared-language", "glossary.json"), { terms: [] }),
+    writeJsonAtomic(path.join(targetDsDir, "shared-language", "experiments.json"), {
+      experiments: [],
+    }),
   ]);
 }

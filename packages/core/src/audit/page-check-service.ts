@@ -4,13 +4,17 @@ import { execa } from "execa";
 import { chromium } from "playwright-core";
 import { resolveWorkspaceDesignSystem } from "../design-system/resolver.js";
 import { listChangedWorkingFiles } from "../infra/git-sandbox.js";
-import { ProjectService } from "../project/service.js";
 import type { PreviewRuntimeManager } from "../runtime/preview-server.js";
 import {
   DEFAULT_VIEWPORTS,
   resolveChromiumExecutablePath,
   type ViewportSpec,
 } from "../runtime/viewport-capture.js";
+import {
+  DEFAULT_DESIGN_SYSTEM_FOUNDATION,
+  type DesignSystemSnapshot,
+} from "../schemas/design-system.js";
+import { WorkspaceService } from "../workspace/service.js";
 import {
   analyzeCssSource,
   analyzeTsxSource,
@@ -67,7 +71,7 @@ export interface PageCheckDelta {
 }
 
 export interface PageCheckReport {
-  projectId: string;
+  workspaceId: string;
   route: string;
   viewports: ViewportSpec[];
   floor: PageCheckFloor;
@@ -78,13 +82,13 @@ export interface PageCheckReport {
 
 export interface PageCheckServiceOptions {
   homeDir?: string;
-  projectService?: ProjectService;
+  workspaceService?: WorkspaceService;
   previewManager?: PreviewRuntimeManager;
   chromiumExecutablePath?: string;
 }
 
 export interface CheckPageInput {
-  projectId: string;
+  workspaceId: string;
   route?: string;
   frameId?: string;
   viewports?: ViewportSpec[];
@@ -120,35 +124,92 @@ function normalizeRoute(route?: string, frameId?: string): string {
   return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
 }
 
+function formatConfigError(error: unknown): string {
+  if (error instanceof Error) {
+    const issues = (
+      error as Error & {
+        issues?: Array<{ layer: string; path: string; message: string }>;
+        rootDir?: string;
+      }
+    ).issues;
+    const rootDir = (error as Error & { rootDir?: string }).rootDir;
+    const lines = [error.message];
+    if (rootDir) lines.push(`DesignSystem directory: ${rootDir}`);
+    if (Array.isArray(issues)) {
+      for (const issue of issues.slice(0, 20)) {
+        let filePath: string | undefined;
+        if (rootDir) {
+          if (issue.layer === "manifest") filePath = path.join(rootDir, "ds.json");
+          else if (issue.layer === "tokens") {
+            const dtcg = path.join(rootDir, "tokens", "tokens.dtcg.json");
+            filePath = existsSync(dtcg) ? dtcg : path.join(rootDir, "tokens.json");
+          } else if (issue.layer === "perceptual") {
+            filePath = path.join(rootDir, "foundation", "perceptual.json");
+          } else if (issue.layer === "foundation") {
+            filePath = issue.path.endsWith(".md")
+              ? path.join(rootDir, issue.path)
+              : path.join(rootDir, "foundation", "foundation.json");
+          }
+        }
+        const location =
+          filePath && filePath !== issue.path
+            ? `${filePath} (${issue.path})`
+            : (filePath ?? issue.path);
+        lines.push(`  - [${issue.layer}] ${location}: ${issue.message}`);
+      }
+    }
+    return lines.join("\n");
+  }
+  return String(error);
+}
+
 /**
  * Deterministic page health sensor combining static AST/CSS/slop analysis with
  * headless Chromium multi-viewport rendering inspection (overflow, broken images,
  * WCAG contrast, console/page errors). Reports objective facts without hard blocking.
  */
 export class PageCheckService {
-  readonly projectService: ProjectService;
+  readonly workspaceService: WorkspaceService;
   readonly previewManager?: PreviewRuntimeManager;
   private readonly explicitChromiumPath?: string;
 
   constructor(options: PageCheckServiceOptions = {}) {
-    this.projectService =
-      options.projectService ?? new ProjectService({ homeDir: options.homeDir });
+    this.workspaceService =
+      options.workspaceService ?? new WorkspaceService({ homeDir: options.homeDir });
     this.previewManager = options.previewManager;
     this.explicitChromiumPath = options.chromiumExecutablePath;
   }
 
   async checkPage(input: CheckPageInput): Promise<PageCheckReport> {
-    const entry = await this.projectService.requireProjectEntry(input.projectId);
+    const entry = await this.workspaceService.requireWorkspaceEntry(input.workspaceId);
     const targetDir = entry.sandboxPath;
     const viewports = input.viewports ?? DEFAULT_VIEWPORTS;
     const route = normalizeRoute(input.route, input.frameId);
 
-    const resolvedDs = await resolveWorkspaceDesignSystem({
-      workspaceDir: targetDir,
-      homeDir: this.projectService.homeStore.homeDir,
-      designSystemService: this.projectService.designSystemService,
-    });
-    const dsSnapshot = resolvedDs.snapshot;
+    let configError: string | undefined;
+    let dsSnapshot: DesignSystemSnapshot;
+    try {
+      const resolvedDs = await resolveWorkspaceDesignSystem({
+        workspaceDir: targetDir,
+        homeDir: this.workspaceService.homeStore.homeDir,
+      });
+      dsSnapshot = resolvedDs.snapshot;
+    } catch (error) {
+      configError = formatConfigError(error);
+      dsSnapshot = {
+        manifest: {
+          schemaVersion: "1",
+          id: "unknown",
+          name: "Unresolved DesignSystem",
+          description: "DesignSystem resolution failed",
+          createdAt: new Date(0).toISOString(),
+        },
+        foundation: DEFAULT_DESIGN_SYSTEM_FOUNDATION,
+        tokens: {},
+        assets: [],
+        ddrs: [],
+      };
+    }
 
     const [targetAppsFiles, targetPackagesFiles, targetLocalDsFiles] = await Promise.all([
       collectWorkspaceSourceFiles(targetDir, "apps"),
@@ -195,6 +256,14 @@ export class PageCheckService {
     const consoleErrors: string[] = [];
     const pageErrors: string[] = [];
     const failedRequests: Array<{ url: string; status: number | null; reason: string }> = [];
+    if (configError) {
+      consoleErrors.push(`[config] ${configError}`);
+      failedRequests.push({
+        url: "workspace.json / design-system configuration",
+        status: 500,
+        reason: configError,
+      });
+    }
     const brokenImages: BrokenImageFinding[] = [];
     const horizontalOverflows: HorizontalOverflowFinding[] = [];
     const lowContrastTexts: LowContrastFinding[] = [];
@@ -204,7 +273,7 @@ export class PageCheckService {
       const executablePath = resolveChromiumExecutablePath(this.explicitChromiumPath);
       let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
       try {
-        const server = await this.previewManager.start({ projectId: input.projectId });
+        const server = await this.previewManager.start({ workspaceId: input.workspaceId });
         const targetUrl = `${server.url.replace(/\/+$/, "")}${route === "/" ? "" : route}`;
         browser = await chromium.launch({
           headless: true,
@@ -399,7 +468,7 @@ export class PageCheckService {
     }
 
     return {
-      projectId: input.projectId,
+      workspaceId: input.workspaceId,
       route,
       viewports,
       floor: {

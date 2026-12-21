@@ -1,11 +1,10 @@
 import type * as acp from "@agentclientprotocol/sdk";
-import type { DesignSystemService } from "../design-system/service.js";
 import type { PersistedAgentThread } from "../infra/state-db.js";
-import type { ProjectService } from "../project/service.js";
 import type { CapturedScreenshot } from "../runtime/viewport-capture.js";
 import type { TimelineService } from "../timeline/service.js";
 import type { DesignComment } from "../workbench/comments-service.js";
 import type { SelectedElementAnchor } from "../workbench/source-resolver.js";
+import type { WorkspaceService } from "../workspace/service.js";
 import type { AgentAdapterRegistry } from "./adapters.js";
 import type {
   AcpConfigOptionChoice,
@@ -14,16 +13,10 @@ import type {
   AgentDriverSession,
   McpLaunchSpec,
 } from "./drivers/types.js";
-import type { AgentPermissionMode, AgentSandboxPolicy } from "./sandbox-guard.js";
+import type { AgentSandboxPolicy } from "./sandbox-guard.js";
 import type { SkillMaterializeItem } from "./skill-injector.js";
 
 export type { AcpConfigOptionChoice, AcpConfigOptionView, AcpToolCallRecord, McpLaunchSpec };
-
-export const BASELINE_DRAFT_ID = "__baseline__";
-
-export function makeDesignSystemBaselineProjectId(designSystemId: string): string {
-  return `ds:${designSystemId}`;
-}
 
 export interface AcpPromptAttachment {
   id: string;
@@ -58,22 +51,17 @@ export interface AcpMessageElementEcho {
 }
 
 export interface AcpContextPayload {
-  projectId: string;
-  draftId?: string | null;
+  workspaceId: string;
   threadId?: string;
-  assetKind?: "project" | "design-system";
-  assetTitle?: string;
-  readOnlyBaseline?: boolean;
   hasDesignSystem?: boolean;
   designSystemId?: string;
-  permissionMode?: AgentPermissionMode;
   adapterId?: string;
   model?: string;
   effort?: string;
   skillIds?: string[];
   route?: string;
   activeAppId?: string;
-  projectApps?: Array<{
+  workspaceApps?: Array<{
     id: string;
     name: string;
     targets: string[];
@@ -90,17 +78,10 @@ export interface AcpContextPayload {
   skillHints?: Array<{ id: string; summary?: string }>;
 }
 
-export type AcpMarkerKind =
-  | "draft_opened"
-  | "draft_switched"
-  | "draft_finalized"
-  | "draft_discarded"
-  | "harness_switched";
+export type AcpMarkerKind = "harness_switched";
 
 export interface AcpMarkerMeta {
-  draftId?: string | null;
   title?: string;
-  versionTag?: string;
   adapterName?: string;
 }
 
@@ -138,7 +119,7 @@ export interface AcpQuestionItem {
 export interface AcpQuestionRequestView {
   requestId: string;
   sessionId: string;
-  draftKey: string;
+  workspaceId: string;
   title?: string;
   questions: AcpQuestionItem[];
   status: "pending" | "answered" | "cancelled";
@@ -153,7 +134,7 @@ export interface AcpQuestionAnswerItem {
 export interface AcpPermissionRequestView {
   requestId: string;
   sessionId: string;
-  draftKey: string;
+  workspaceId: string;
   toolCallId: string;
   title: string;
   description?: string;
@@ -205,15 +186,9 @@ export type AcpThreadSummary = PersistedAgentThread & {
   pendingPermissionCount?: number;
 };
 
-export interface AcpDraftSessionSnapshot {
-  draftKey: string;
+export interface AcpSessionSnapshot {
+  workspaceId: string;
   threadId: string;
-  projectId: string;
-  draftId: string | null;
-  boundDraftId: string | null;
-  permissionMode: AgentPermissionMode;
-  isBaseline: boolean;
-  allowedWriteRoots?: string[];
   sessionId: string;
   adapterId: string;
   cwd: string;
@@ -235,58 +210,58 @@ export interface AcpDraftSessionSnapshot {
 export type AcpSessionEvent =
   | {
       type: "session_state";
-      snapshot: AcpDraftSessionSnapshot;
+      snapshot: AcpSessionSnapshot;
     }
   | {
       type: "chunk";
-      draftKey: string;
+      workspaceId: string;
       threadId?: string;
       messageId: string;
       delta: string;
     }
   | {
       type: "thought_chunk";
-      draftKey: string;
+      workspaceId: string;
       threadId?: string;
       messageId: string;
       delta: string;
     }
   | {
       type: "tool_call";
-      draftKey: string;
+      workspaceId: string;
       threadId?: string;
       messageId?: string;
       toolCall: AcpToolCallRecord;
     }
   | {
       type: "permission_requested";
-      draftKey: string;
+      workspaceId: string;
       threadId?: string;
       permission: AcpPermissionRequestView;
     }
   | {
       type: "permission_resolved";
-      draftKey: string;
+      workspaceId: string;
       threadId?: string;
       requestId: string;
       outcome: string;
     }
   | {
       type: "question_requested";
-      draftKey: string;
+      workspaceId: string;
       threadId?: string;
       question: AcpQuestionRequestView;
     }
   | {
       type: "question_resolved";
-      draftKey: string;
+      workspaceId: string;
       threadId?: string;
       requestId: string;
       outcome: string;
     }
   | {
       type: "turn_finished";
-      draftKey: string;
+      workspaceId: string;
       threadId?: string;
       stopReason: string;
     };
@@ -294,9 +269,7 @@ export type AcpSessionEvent =
 export interface AcpSessionManagerOptions {
   homeDir?: string;
   timelineService?: TimelineService;
-  designSystemService?: DesignSystemService;
-  projectService?: ProjectService;
-  defaultPermissionMode?: AgentPermissionMode;
+  workspaceService?: WorkspaceService;
   adapterRegistry?: AgentAdapterRegistry;
   defaultMcpServer?: McpLaunchSpec;
   resolveSkills?: (skillIds?: string[]) => Promise<SkillMaterializeItem[]>;
@@ -326,11 +299,8 @@ export interface QueuedPrompt {
 }
 
 export interface ManagedSessionState {
-  draftKey: string;
+  workspaceId: string;
   threadId: string;
-  projectId: string;
-  draftId: string | null;
-  boundDraftId: string | null;
   sandboxPolicy: AgentSandboxPolicy;
   sessionId: string;
   adapterId: string;
@@ -352,6 +322,5 @@ export interface ManagedSessionState {
 }
 
 /**
- * Manages project-scoped Agent conversations (each standing on a mutable active Draft worktree
- * or read-only `main/`) inside a permanent workspace root cwd, across 4 native driver protocols.
+ * Manages workspace-scoped Agent conversations across 4 native driver protocols.
  */

@@ -60,12 +60,8 @@ export const en = {
   "home.templateSaasTitle": "SaaS App Starter",
   "home.templateSaasDesc": "Desktop overview & mobile companion with live routing",
   "home.templateSaasBadge": "App · 2 screens",
-  "home.promptModeProject": "Project",
-  "home.promptModeDs": "Design System",
   "home.promptPlaceholderProject":
-    "Describe the app, page flow, or presentation you want to build… Press Enter to create & start",
-  "home.promptPlaceholderDs":
-    "Describe your Design System's visual voice, palette, and component style… Press Enter to create & start",
+    "Describe the app, page flow, Design System, or presentation you want to build… Press Enter to create a blank Workspace and start",
   "home.promptDsStandalone": "Standalone Project (no Design System)",
   "home.promptSubmit": "Start building",
   "home.baselineBadge": "Official",
@@ -145,6 +141,9 @@ export const en = {
   // Canvas View
   "canvas.noProjectTitle": "No project open",
   "canvas.noProjectDesc": "Open a Project from Studio Home to explore its live multi-state canvas.",
+  "canvas.emptyTitle": "Your canvas is empty",
+  "canvas.emptyDesc":
+    "Describe the pages or design system you want in the left AI panel to start building the canvas.",
   "canvas.goToHome": "Go to Studio Home",
   "canvas.overviewFallback": "Overview",
   "canvas.addFrameMenu": "Add frame to canvas…",
@@ -430,7 +429,6 @@ export const en = {
   "ds.densityComfortable": "Comfortable",
   "ds.densitySpacious": "Spacious",
   "ds.voicePhilosophy": "Voice & visual philosophy",
-  "ds.saveFoundation": "Save foundation",
   "ds.noPatterns": "No page patterns registered yet.",
   "ds.noExemplars": "No reference pages recorded yet.",
   "ds.ddrAll": "All",
@@ -470,16 +468,6 @@ export const en = {
 
   // Review Diff View
 
-  // 3-Mode Permission Switcher (T3Code style)
-  "permissions.ariaLabel": "AI Execution Permission Mode",
-  "permissions.ask": "Ask",
-  "permissions.supervised": "Supervised",
-  "permissions.auto": "Auto",
-  "permissions.askHint": "Read-only consultation without modifying workspace files",
-  "permissions.supervisedHint": "Ask for inline confirmation before editing files or committing",
-  "permissions.autoHint":
-    "Edit workspace files automatically; finalizing still asks for confirmation",
-
   // ACP Sidebar
   "acp.ariaLabel": "AI Design Partner",
   "acp.statusWorking": "AI working",
@@ -518,7 +506,6 @@ export const en = {
   "acp.permissionPreviewTitle": "What will happen",
   "acp.permissionShowLess": "Show less",
   "acp.permissionShowMore": "{{count}} more",
-  "acp.permissionModeToggleTooltip": "Click to cycle permission mode (Auto / Supervised / Ask)",
   "acp.modeAutoShort": "Auto",
   "acp.modeSupervisedShort": "Supervised",
   "acp.modeAskShort": "Ask",
@@ -624,7 +611,7 @@ export const en = {
   // Settings Modal
   "settings.title": "Settings",
   "settings.srDesc":
-    "Configure Workbench language, appearance, default viewport size, permissions, and utility model.",
+    "Configure Workbench language, appearance, default viewport size, and chat preferences.",
   "settings.navGeneral": "General",
   "settings.navAgents": "AI Assistants",
   "settings.navSkills": "Design Skills",
@@ -659,13 +646,6 @@ export const en = {
   "settings.autoReleaseLabel": "Auto-publish v0.1.0 on Design System init",
   "settings.autoReleaseDesc":
     "Publish an initial version automatically so Projects can bind immediately.",
-  "settings.defaultPermissionLabel": "Default execution permission",
-  "settings.utilityModelLabel": "Utility model (optional)",
-  "settings.utilityModelDesc":
-    "Optional fast local engine (e.g. DeepSeek Harness) for auto-titling & slugging on Home; falls back to instant local rules when off.",
-  "settings.utilityModelNone": "Off (instant local rules)",
-  "settings.utilityModelNoneDesc":
-    "Use instant local rules for naming and IDs without invoking a local model.",
   "settings.agentsHeader": "Local Agent Harnesses",
   "settings.agentsSub":
     "Enable installed local CLIs on demand. Disabled harnesses are hidden from the picker and skipped during probing.",
@@ -729,6 +709,8 @@ export const en = {
     "Open-source terminal coding assistant supporting multiple model providers.",
   "settings.desc.antigravity": "Local AI assistant routing across Gemini and Claude models.",
   "settings.desc.deepseekHarness": "DeepSeek's local coding and visual design assistant.",
+  "settings.desc.minimaxCode":
+    "MiniMax's local coding and design delivery assistant with multi-level reasoning.",
   "settings.desc.gemini":
     "Google's Gemini command-line assistant with large context and multimodal support.",
   "settings.skillsHeader":
@@ -789,7 +771,6 @@ export const en = {
   "store.reviewReady": "Side-by-Side V1 ({{v1Port}}) vs V2 ({{v2Port}}) ready.",
   "store.reviewStopped": "Closed V1 comparison preview server.",
   "store.exceptionRecorded": "Recorded exception note “{{id}}”.",
-  "store.reviewMerged": "Promoted {{count}} Design System item(s) and finalized “{{draftId}}”.",
   "store.adapterRegistered": "Registered local ACP adapter “{{name}}”.",
   "store.adapterRemoved": "Removed custom ACP adapter “{{id}}”.",
   "store.adapterConfigSaved": "Saved local agent configuration for “{{id}}”.",
@@ -797,22 +778,53 @@ export const en = {
   "store.orphansCleaned":
     "Terminated {{count}} orphaned preview server process(es) and cleared stale runtime records.",
   "store.orphansNone": "No orphaned preview servers found; cleared stale runtime records.",
-  "store.selectDraftForAcp": "Open a Project or Design System first to start AI chat.",
-  "store.selectDraftFirst": "Open a Project or Design System first.",
+  "store.selectWorkspaceForAcp": "Open a Workspace first to start AI chat.",
+  "store.selectWorkspaceFirst": "Open a Workspace first.",
   "store.projectTrashed": "Moved Project “{{id}}” to Trash.",
   "store.projectRestored": "Restored Project “{{id}}” from Trash.",
   "store.projectDeleted": "Permanently deleted Project “{{id}}”.",
   "store.dsTrashed": "Moved DesignSystem “{{id}}” to Trash.",
   "store.dsRestored": "Restored DesignSystem “{{id}}” from Trash.",
   "store.dsDeleted": "Permanently deleted DesignSystem “{{id}}”.",
-  "store.trashEmptied":
-    "Emptied Trash ({{projects}} Project(s), {{designSystems}} DesignSystem(s)).",
+  "store.trashEmptied": "Emptied Trash ({{count}} Workspace(s)).",
   "store.dsUnbound": "Unbound DesignSystem “{{id}}” from Project.",
   "store.dsRebound": "Switched Project DesignSystem from “{{fromId}}” to “{{toId}}”.",
   "store.dsDuplicated": "Duplicated Design System “{{name}}”.",
   "store.projectDuplicated": "Duplicated Project “{{name}}”.",
   "store.dsBound": "Bound Design System “{{id}}”.",
   "store.dsUpgraded": "Updated “{{id}}” to v{{version}}.",
+  "store.workspaceCreated": "Created Workspace “{{name}}”.",
+  "store.workspaceDuplicated": "Duplicated Workspace “{{name}}”.",
+  "store.workspaceTrashed": "Moved Workspace “{{id}}” to Trash.",
+  "store.workspaceRestored": "Restored Workspace “{{id}}” from Trash.",
+  "store.workspaceDeleted": "Permanently deleted Workspace “{{id}}”.",
+  "common.none": "None",
+  "workspaceSettings.title": "Workspace Settings",
+  "workspaceSettings.desc":
+    "Manage multi-platform Apps, explicit Design System bindings and upgrades, local Design System releases, and 5-format token export.",
+  "workspaceSettings.navGeneral": "General",
+  "workspaceSettings.navTimeline": "Timeline",
+  "workspaceSettings.generalDesc": "View basic information about the current workspace.",
+  "workspaceSettings.appsDesc":
+    "Manage apps, target platforms, and explicit design system bindings.",
+  "workspaceSettings.designSystemsDesc":
+    "Manage bound upstream design systems, version upgrades, and local design system summaries.",
+  "workspaceSettings.publishDesc":
+    "Publish local design systems from this workspace to the global Registry.",
+  "workspaceSettings.exportDesc": "Export Design Tokens in five target formats.",
+  "workspaceSettings.timelineDesc":
+    "Review finalized milestones, restore snapshots, or fork a new workspace.",
+  "workspaceSettings.tabOverview": "Design Systems",
+  "workspaceSettings.tabApps": "Apps & Targets",
+  "workspaceSettings.tabPublish": "Publish",
+  "workspaceSettings.tabExport": "Export Tokens",
+  "home.confirmTrashWorkspaceDesc":
+    "The Workspace will be hidden from Studio Home and can be restored or permanently deleted from Trash.",
+  "home.confirmDeleteWorkspaceDesc":
+    "This permanently deletes the Workspace, local timeline snapshots, comments, and AI conversation history.",
+  "ds.diffAssets": "Assets",
+  "ds.diffDdrs": "DDRs",
+  "ds.recommendedBump": "Recommended bump",
 } as const;
 
 export type TranslationKey = keyof typeof en;

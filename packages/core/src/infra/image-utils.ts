@@ -19,14 +19,13 @@ export function inferImageMimeType(filePath: string): string {
   return MIME_BY_EXT[ext] ?? "image/png";
 }
 
-export function getAttachmentsDir(homeDir: string, projectId: string, draftId: string): string {
-  return path.join(path.resolve(homeDir), "state", "attachments", projectId, draftId);
+export function getAttachmentsDir(homeDir: string, workspaceId: string): string {
+  return path.join(path.resolve(homeDir), "state", "attachments", workspaceId);
 }
 
 export interface PersistAttachmentImageInput {
   homeDir: string;
-  projectId: string;
-  draftId: string;
+  workspaceId: string;
   label: string;
   dataUrl?: string;
   sourcePath?: string;
@@ -47,13 +46,13 @@ export interface PersistedAttachmentImage {
 
 /**
  * Persist an image attachment (`dataUrl` or local `sourcePath`) strictly under
- * `~/.murasaki/state/attachments/<projectId>/<draftId>/`, enforcing a < 3.5MB payload limit.
+ * `~/.murasaki/state/attachments/<workspaceId>/`, enforcing a < 3.5MB payload limit.
  */
 export async function persistAttachmentImage(
   input: PersistAttachmentImageInput,
 ): Promise<PersistedAttachmentImage> {
   const id = `att-${randomUUID().slice(0, 8)}`;
-  const attachmentsDir = getAttachmentsDir(input.homeDir, input.projectId, input.draftId);
+  const attachmentsDir = getAttachmentsDir(input.homeDir, input.workspaceId);
   await mkdir(attachmentsDir, { recursive: true });
 
   let rawBuffer: Buffer;

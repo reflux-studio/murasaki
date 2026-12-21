@@ -20,7 +20,6 @@ export {
   type AcpConfigOptionChoice,
   type AcpConfigOptionView,
   type AcpContextPayload,
-  type AcpDraftSessionSnapshot,
   type AcpElementContextOptions,
   type AcpMarkerKind,
   type AcpMarkerMeta,
@@ -39,13 +38,12 @@ export {
   AcpSessionManager,
   type AcpSessionManagerOptions,
   type AcpSessionPlan,
+  type AcpSessionSnapshot,
   type AcpThreadSummary,
   type AcpToolCallRecord,
   appendMessagePart,
-  BASELINE_DRAFT_ID,
   buildContextualPrompt,
   type McpLaunchSpec,
-  makeDesignSystemBaselineProjectId,
   resolveMessageParts,
   type UserTurnIntent,
 } from "./acp/client.js";
@@ -64,7 +62,6 @@ export {
   createJsonLineParser,
 } from "./acp/drivers/types.js";
 export {
-  type AgentPermissionMode,
   type AgentSandboxPolicy,
   evaluateToolPermissionGuard,
   resolveInsideAllowedRoots,
@@ -102,63 +99,50 @@ export {
   type DesignSystemDiff,
   diffDesignSystemSnapshots,
   type NamedEntityDiff,
+  type ReleaseBumpKind,
 } from "./design-system/diff.js";
 export { compileDesignSystemLlmsTxt } from "./design-system/llms-compiler.js";
 export {
   type DesignSystemSourceMeta,
   type LocalDesignSystemMeta,
+  makeTreeWritableRecursive,
   type ProvenanceTag,
-  type ResolvedComponentItem,
   type ResolvedDdrItem,
   type ResolvedDesignAssetItem,
-  type ResolvedExemplarItem,
-  type ResolvedMotionItem,
-  type ResolvedPatternItem,
   type ResolvedTokenSourceInfo,
   type ResolvedWorkspaceDesignSystem,
+  readRegistrySnapshot,
   readResolvedDsSourceFile,
   resolveCodeReactFile,
   resolveWorkspaceDesignSystem,
   type UpstreamDesignSystemStatus,
 } from "./design-system/resolver.js";
 export {
-  type DesignSystemFaultInjection,
-  DesignSystemService,
-  type DesignSystemServiceOptions,
-  type DesignSystemSummary,
-  type InitDesignSystemInput,
-  type InspectDesignSystemResult,
-  type ReleaseBump,
-  type ReleaseDesignSystemInput,
-  type ReleaseDesignSystemResult,
-} from "./design-system/service.js";
-export {
   exportDtcgTokens,
   type ResolvedTokenEntry,
   resolveDtcgTokens,
   type TokenExportFormat,
 } from "./design-system/token-exporter.js";
-export { type ValidationResult, validateDesignSystemSnapshot } from "./design-system/validator.js";
+export { type ValidationResult, validateDesignSystemDir } from "./design-system/validator.js";
 export {
-  DesignSystemAlreadyExistsError,
   DesignSystemNotFoundError,
   DesignSystemValidationError,
   GitSandboxError,
   GovernanceError,
   InvalidDesignSystemIdError,
-  InvalidProjectIdError,
   InvalidVersionError,
+  InvalidWorkspaceIdError,
   MurasakiError,
   NothingToCommitError,
   NothingToReleaseError,
-  ProjectAlreadyExistsError,
-  ProjectNotFoundError,
   RuntimeServerError,
   SandboxBoundaryError,
   TurnBusyError,
   UnreleasedDesignSystemError,
   type ValidationIssue,
   VersionNotFoundError,
+  WorkspaceAlreadyExistsError,
+  WorkspaceNotFoundError,
 } from "./errors.js";
 export { readJsonFile, writeFileAtomic, writeJsonAtomic } from "./infra/atomic-file.js";
 export {
@@ -181,32 +165,21 @@ export {
   type PersistedSessionMeta,
 } from "./infra/state-db.js";
 export {
-  type AppMutationResult,
-  type CreateAppInput,
-  type DeleteAppResult,
-  type ExportProjectResult,
-  type InitProjectInput,
-  type ProjectFaultInjection,
-  type ProjectInspection,
-  ProjectService,
-  type ProjectServiceOptions,
-  type ProjectSummary,
-  type ProjectUpgradePreview,
-  type ProjectUpgradeResult,
-  type UpdateAppInput,
-} from "./project/service.js";
-export {
-  PROJECT_TEMPLATES,
-  type ProjectTemplateId,
-  type ProjectTemplateMeta,
-} from "./project/templates.js";
-export {
   DesignSystemRegistryService,
+  type DsQueryKind,
   type DsQueryResultItem,
   type DsUpdateStatus,
+  type RegistryDesignSystemSummary,
   type RegistryReleaseRecord,
 } from "./registry/ds-registry-service.js";
-export { HomeStore, resolveMurasakiHome, type TrashFilter } from "./registry/home-store.js";
+export {
+  HomeStore,
+  type RegisteredWorkspace,
+  RegisteredWorkspaceSchema,
+  resolveMurasakiHome,
+  type TrashFilter,
+} from "./registry/home-store.js";
+export { injectJsxSourceLocations } from "./runtime/jsx-source-injection.js";
 export {
   LivePreviewDiagnostics,
   type LivePreviewDiagnosticsOptions,
@@ -218,11 +191,16 @@ export {
   type PreviewScreenshotResult,
 } from "./runtime/live-preview-diagnostics.js";
 export {
+  type DefaultWorkspaceEntry,
+  type DsFlatTokenItem,
+  type DsLanguageLocale,
+  type DsLanguageSection,
+  type DsSnapshotPayload,
   type ManagedServerRecord,
   PreviewRuntimeManager,
   type PreviewRuntimeManagerOptions,
   type PreviewServerStatusItem,
-  type StartDesignSystemServerInput,
+  resolveDefaultWorkspaceEntry,
   type StartPreviewServerInput,
 } from "./runtime/preview-server.js";
 export {
@@ -284,6 +262,7 @@ export {
   DdrSchema,
   DdrStatusSchema,
   DEFAULT_DESIGN_COLLECTIONS,
+  DEFAULT_DESIGN_SYSTEM_FOUNDATION,
   type DesignAsset,
   DesignAssetSchema,
   type DesignCollection,
@@ -299,9 +278,6 @@ export {
   type DtcgTokenLeaf,
   DtcgTokenLeafSchema,
   DtcgTokenTreeSchema,
-  type Exemplar,
-  ExemplarSchema,
-  ExemplarsIndexSchema,
   type ExperimentNote,
   ExperimentNoteSchema,
   ExperimentsIndexSchema,
@@ -323,8 +299,6 @@ export {
   InteractionStateRuleSchema,
   type LayerSpec,
   LayerSpecSchema,
-  type MotionAsset,
-  MotionAssetSchema,
   type MotionDurationSpec,
   MotionDurationSpecSchema,
   type MotionEasingSpec,
@@ -335,18 +309,12 @@ export {
   MotionPatternSpecSchema,
   type MotionSpec,
   MotionSpecSchema,
-  MotionsIndexSchema,
-  type Pattern,
-  PatternSchema,
-  PatternsIndexSchema,
+  type PatternSlot,
+  PatternSlotSchema,
   type PerceptualPatterns,
   PerceptualPatternsSchema,
   type PrincipleItem,
   PrincipleItemSchema,
-  type ProductComponent,
-  ProductComponentSchema,
-  type ReleaseRecord,
-  ReleaseRecordSchema,
   type Strictness,
   StrictnessSchema,
   type SurfaceMode,
@@ -354,30 +322,29 @@ export {
   validateDtcgAliases,
 } from "./schemas/design-system.js";
 export {
-  type AppConfig,
-  AppConfigSchema,
-  type DesignSystemRef,
-  DesignSystemRefSchema,
-  getProjectDesignSystemRefs,
-  type PresentationFlow,
-  PresentationFlowSchema,
-  type PresentationFlowStep,
-  PresentationFlowStepSchema,
-  type PresentationFlowsDocument,
-  PresentationFlowsDocumentSchema,
-  ProjectDdrIndexSchema,
-  ProjectIdSchema,
-  type ProjectManifest,
-  ProjectManifestSchema,
-} from "./schemas/project.js";
-export {
   type RenderMode,
   RenderModeSchema,
   type RenderTarget,
   RenderTargetSchema,
 } from "./schemas/render-target.js";
 export {
-  type AssetKind,
+  type AppConfig,
+  AppConfigSchema,
+  type ExternalDsRef,
+  ExternalDsRefSchema,
+  getWorkspaceDesignSystemRefs,
+  type PresentationFlow,
+  PresentationFlowSchema,
+  type PresentationFlowStep,
+  PresentationFlowStepSchema,
+  type PresentationFlowsDocument,
+  PresentationFlowsDocumentSchema,
+  WorkspaceDdrIndexSchema,
+  WorkspaceIdSchema,
+  type WorkspaceManifest,
+  WorkspaceManifestSchema,
+} from "./schemas/workspace.js";
+export {
   type CommitMilestoneInput,
   type CommitMilestoneResult,
   type ForkSnapshotResult,
@@ -393,10 +360,8 @@ export {
 export {
   type GeneratedMilestoneSummary,
   type GeneratedReleaseSummary,
-  type ReleaseBumpKind,
-  type SummaryGeneratorOptions,
-  SummaryGeneratorService,
-  type UtilityModelCompleter,
+  generateCommitSummary,
+  generateReleaseSummary,
 } from "./timeline/summary-generator.js";
 export {
   CanvasService,
@@ -434,27 +399,47 @@ export {
   type UpdateCommentInput,
 } from "./workbench/comments-service.js";
 export {
-  DesignSystemEditorService,
-  type DesignSystemEditorServiceOptions,
-  type SaveComponentAndSyncInput,
-  type SaveComponentAndSyncResult,
-  type SyncedProjectTarget,
-} from "./workbench/ds-sync-service.js";
-export {
   collapseCssBox,
-  compressDomHtml,
-  createInspectorOverlayScript,
-  createPreviewBridgeScript,
   type DomNodeSnapshot,
   type ElementAncestorNode,
   type ElementBoxModel,
   type ElementSizingMode,
-  isFrameworkStackFrame,
   normalizeSourcePath,
-  parseReactDebugStack,
   resolveElementToWorkspaceSource,
-  resolveSourceMapPosition,
   type SelectedElementAnchor,
   type SourceLocation,
   type StackFrame,
 } from "./workbench/source-resolver.js";
+export {
+  type MurasakiHomeMigrationResult,
+  migrateMurasakiHome,
+} from "./workspace/home-migrator.js";
+export {
+  type AppMutationResult,
+  type CreateAppInput,
+  type DeleteAppResult,
+  type ExportWorkspaceResult,
+  type InitWorkspaceInput,
+  type LocalDesignSystemReleasePreview,
+  type LocalDesignSystemTarget,
+  type UpdateAppInput,
+  type WorkspaceFaultInjection,
+  type WorkspaceInspection,
+  WorkspaceService,
+  type WorkspaceServiceOptions,
+  type WorkspaceSummary,
+  type WorkspaceUpgradePreview,
+  type WorkspaceUpgradeResult,
+} from "./workspace/service.js";
+export {
+  createAppStarterFiles,
+  createBlankCanvasJson,
+  createInitialFlowsJson,
+  createSaasAppFlowsJson,
+  createStarterManifest,
+  WORKSPACE_TEMPLATES,
+  type WorkspaceTemplateId,
+  type WorkspaceTemplateMeta,
+  writeStarterLocalDesignSystem,
+  writeStarterWorkspace,
+} from "./workspace/templates.js";

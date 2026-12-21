@@ -68,8 +68,7 @@ import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/store/workbench-store";
 import type { ChatAttachmentDraft } from "../../../shared/ipc-types";
 
-interface ConfirmAssetTarget {
-  kind: "project" | "design-system";
+interface ConfirmWorkspaceTarget {
   id: string;
   name: string;
 }
@@ -103,26 +102,19 @@ export function StudioHomeView() {
   const {
     homeSection,
     setHomeSection,
-    designSystems,
-    trashedDesignSystems,
-    projects,
-    trashedProjects,
-    openProjectWorkspace,
-    openDesignSystemWorkspace,
+    registryDesignSystems,
+    workspaces,
+    trashedWorkspaces,
+    openWorkspace,
     createFromHomePrompt,
-    initProject,
-    ensureProjectPreview,
-    renameProject,
-    renameDesignSystem,
-    duplicateProject,
-    duplicateDesignSystem,
-    trashProject,
-    trashAssetsBatch,
-    restoreProject,
-    deleteProjectPermanently,
-    trashDesignSystem,
-    restoreDesignSystem,
-    deleteDesignSystemPermanently,
+    initWorkspace,
+    ensureWorkspacePreview,
+    renameWorkspace,
+    duplicateWorkspace,
+    trashWorkspace,
+    trashWorkspacesBatch,
+    restoreWorkspace,
+    deleteWorkspacePermanently,
     emptyTrash,
     systemInfo,
     busy,
@@ -134,165 +126,98 @@ export function StudioHomeView() {
   const [promptDesignSystems, setPromptDesignSystems] = useState<DesignSystemSelectionItem[]>([]);
   const [homeReferenceDirs, setHomeReferenceDirs] = useState<string[]>([]);
   const [homeAttachments, setHomeAttachments] = useState<ChatAttachmentDraft[]>([]);
-  const [selectedAssetKeys, setSelectedAssetKeys] = useState<Set<string>>(() => new Set());
+  const [selectedWorkspaceIds, setSelectedWorkspaceIds] = useState<Set<string>>(() => new Set());
   const [selectionMode, setSelectionMode] = useState(false);
   const [confirmBatchTrash, setConfirmBatchTrash] = useState(false);
-  const [renameTarget, setRenameTarget] = useState<ConfirmAssetTarget | null>(null);
+  const [renameTarget, setRenameTarget] = useState<ConfirmWorkspaceTarget | null>(null);
   const [renameValue, setRenameValue] = useState("");
-  const [confirmTrash, setConfirmTrash] = useState<ConfirmAssetTarget | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState<ConfirmAssetTarget | null>(null);
+  const [confirmTrash, setConfirmTrash] = useState<ConfirmWorkspaceTarget | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<ConfirmWorkspaceTarget | null>(null);
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
 
   const attemptedPreviewIdsRef = useRef<Set<string>>(new Set());
 
-  const totalCount = projects.length + designSystems.length;
-  const trashedCount = trashedProjects.length + trashedDesignSystems.length;
+  const totalCount = workspaces.length;
+  const trashedCount = trashedWorkspaces.length;
   const isTrashView = homeSection === "trash";
 
-  // Quietly generate clean first-screen covers in series for existing projects missing preview.jpg
+  // Quietly generate clean first-screen covers in series for existing workspaces missing preview.jpg
   useEffect(() => {
     if (isTrashView) return;
-    const pending = projects.filter(
-      (p) =>
-        (p.frameCount ?? 0) > 0 && !p.previewDataUrl && !attemptedPreviewIdsRef.current.has(p.id),
+    const pending = workspaces.filter(
+      (workspace) =>
+        ((workspace.frameCount ?? 0) > 0 || workspace.hasLocalDesignSystem) &&
+        !workspace.previewDataUrl &&
+        !attemptedPreviewIdsRef.current.has(workspace.id),
     );
     if (pending.length === 0) return;
 
     let cancelled = false;
     void (async () => {
-      for (const project of pending) {
+      for (const workspace of pending) {
         if (cancelled) break;
-        attemptedPreviewIdsRef.current.add(project.id);
-        await ensureProjectPreview(project.id);
+        attemptedPreviewIdsRef.current.add(workspace.id);
+        await ensureWorkspacePreview(workspace.id);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [isTrashView, projects, ensureProjectPreview]);
+  }, [isTrashView, workspaces, ensureWorkspacePreview]);
 
-  const unifiedSidebarItems = useMemo(() => {
-    const projectItems = projects.map((project) => ({
-      kind: "project" as const,
-      id: project.id,
-      name: project.name,
-      updatedAt: project.updatedAt || project.createdAt,
-    }));
-    const dsItems = designSystems.map((ds) => ({
-      kind: "design-system" as const,
-      id: ds.id,
-      name: ds.name,
-      updatedAt: ds.updatedAt || ds.createdAt,
-    }));
-    return [...projectItems, ...dsItems].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  }, [projects, designSystems]);
+  const sortedWorkspaces = useMemo(
+    () =>
+      [...workspaces].sort((a, b) =>
+        (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt),
+      ),
+    [workspaces],
+  );
 
-  const filteredGalleryItems = useMemo(() => {
+  const filteredWorkspaces = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const projectItems = projects
-      .filter(
-        (project) =>
-          !q || project.name.toLowerCase().includes(q) || project.id.toLowerCase().includes(q),
-      )
-      .map((project) => ({
-        kind: "project" as const,
-        key: `project:${project.id}`,
-        updatedAt: project.updatedAt || project.createdAt,
-        project,
-      }));
-    const dsItems = designSystems
-      .filter((ds) => !q || ds.name.toLowerCase().includes(q) || ds.id.toLowerCase().includes(q))
-      .map((ds) => ({
-        kind: "design-system" as const,
-        key: `design-system:${ds.id}`,
-        updatedAt: ds.updatedAt || ds.createdAt,
-        ds,
-      }));
-    return [...projectItems, ...dsItems].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  }, [projects, designSystems, query]);
+    return sortedWorkspaces.filter(
+      (workspace) =>
+        !q ||
+        workspace.name.toLowerCase().includes(q) ||
+        workspace.id.toLowerCase().includes(q) ||
+        workspace.description.toLowerCase().includes(q),
+    );
+  }, [sortedWorkspaces, query]);
 
-  const isMultiSelectActive = selectionMode || selectedAssetKeys.size > 0;
+  const isMultiSelectActive = selectionMode || selectedWorkspaceIds.size > 0;
 
-  const toggleAssetSelected = (key: string) => {
-    setSelectedAssetKeys((prev) => {
+  const toggleWorkspaceSelected = (id: string) => {
+    setSelectedWorkspaceIds((prev) => {
       const next = new Set(prev);
-      if (next.has(key)) {
-        next.delete(key);
-      } else {
-        next.add(key);
-      }
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
       return next;
     });
   };
 
   const handleConfirmBatchTrash = async () => {
-    const targets: Array<{ kind: "project" | "design-system"; id: string }> = [];
-    for (const key of selectedAssetKeys) {
-      const sep = key.indexOf(":");
-      if (sep <= 0) continue;
-      const kind = key.slice(0, sep) as "project" | "design-system";
-      const id = key.slice(sep + 1);
-      if (id) targets.push({ kind, id });
-    }
+    const ids = Array.from(selectedWorkspaceIds);
     setConfirmBatchTrash(false);
-    if (targets.length === 0) return;
-    const ok = await trashAssetsBatch(targets);
+    if (ids.length === 0) return;
+    const ok = await trashWorkspacesBatch(ids);
     if (ok) {
-      setSelectedAssetKeys(new Set());
+      setSelectedWorkspaceIds(new Set());
       setSelectionMode(false);
     }
   };
-
-  const trashedItems = useMemo(() => {
-    const items = [
-      ...trashedProjects.map((project) => ({
-        kind: "project" as const,
-        id: project.id,
-        name: project.name,
-        subtitle:
-          project.designSystems.map((r) => `${r.id}@${r.version}`).join(" + ") ||
-          (project.hasLocalDesignSystem ? t("ds.sourceLocal") : t("common.standalone")),
-        trashedAt: project.trashedAt ?? project.createdAt,
-      })),
-      ...trashedDesignSystems.map((ds) => ({
-        kind: "design-system" as const,
-        id: ds.id,
-        name: ds.name,
-        subtitle: ds.currentVersion ? `v${ds.currentVersion}` : t("common.unreleased"),
-        trashedAt: ds.trashedAt ?? ds.createdAt,
-      })),
-    ];
-    return items.sort((a, b) => b.trashedAt.localeCompare(a.trashedAt));
-  }, [trashedProjects, trashedDesignSystems, t]);
-
-  const affectedProjectsForConfirm = useMemo(() => {
-    const target = confirmTrash ?? confirmDelete;
-    if (target?.kind !== "design-system") return [];
-    return [...projects, ...trashedProjects].filter((p) =>
-      p.designSystems.some((ref) => ref.id === target.id),
-    );
-  }, [confirmTrash, confirmDelete, projects, trashedProjects]);
 
   const handleConfirmTrash = async () => {
     if (!confirmTrash) return;
     const target = confirmTrash;
     setConfirmTrash(null);
-    if (target.kind === "project") {
-      await trashProject(target.id);
-    } else {
-      await trashDesignSystem(target.id);
-    }
+    await trashWorkspace(target.id);
   };
 
   const handleConfirmDelete = async () => {
     if (!confirmDelete) return;
     const target = confirmDelete;
     setConfirmDelete(null);
-    if (target.kind === "project") {
-      await deleteProjectPermanently(target.id);
-    } else {
-      await deleteDesignSystemPermanently(target.id);
-    }
+    await deleteWorkspacePermanently(target.id);
   };
 
   const handleConfirmEmptyTrash = async () => {
@@ -300,18 +225,14 @@ export function StudioHomeView() {
     await emptyTrash();
   };
 
-  const isEmpty = projects.length === 0 && designSystems.length === 0;
+  const isEmpty = workspaces.length === 0;
 
   const handleConfirmRename = async () => {
     if (!renameTarget || !renameValue.trim()) return;
     const target = renameTarget;
     const nextName = renameValue.trim();
     setRenameTarget(null);
-    if (target.kind === "project") {
-      await renameProject(target.id, nextName);
-    } else {
-      await renameDesignSystem(target.id, nextName);
-    }
+    await renameWorkspace(target.id, nextName);
   };
 
   const handlePromptCreate = async () => {
@@ -320,7 +241,6 @@ export function StudioHomeView() {
     setCreatingFromPrompt(true);
     try {
       const ok = await createFromHomePrompt({
-        kind: "project",
         prompt: text,
         ...(promptDesignSystems.length > 0 ? { designSystems: promptDesignSystems } : {}),
         ...(homeReferenceDirs.length > 0 ? { referenceDirs: homeReferenceDirs } : {}),
@@ -363,37 +283,29 @@ export function StudioHomeView() {
               {t("nav.workspace")}
             </div>
 
-            {unifiedSidebarItems.length === 0 ? (
+            {sortedWorkspaces.length === 0 ? (
               <p className="px-2.5 py-1 text-xs text-muted-foreground/70">
                 {t("home.noProjectsYet")}
               </p>
             ) : (
-              unifiedSidebarItems.map((item) => (
+              sortedWorkspaces.map((workspace) => (
                 <div
-                  key={`${item.kind}:${item.id}`}
+                  key={workspace.id}
                   className="group relative flex h-8 items-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-foreground"
                 >
                   <button
                     type="button"
-                    onClick={() =>
-                      void (item.kind === "project"
-                        ? openProjectWorkspace(item.id)
-                        : openDesignSystemWorkspace(item.id))
-                    }
+                    onClick={() => void openWorkspace(workspace.id)}
                     className="flex h-full min-w-0 flex-1 items-center gap-2 px-2.5 pr-7 text-left text-[13px]"
                   >
-                    {item.kind === "project" ? (
-                      <BoxIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                    ) : (
-                      <BookOpenIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                    )}
-                    <span className="min-w-0 flex-1 truncate">{item.name}</span>
+                    <BoxIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate">{workspace.name}</span>
                   </button>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <button
                         type="button"
-                        aria-label={t("home.itemActionsAria", { name: item.name })}
+                        aria-label={t("home.itemActionsAria", { name: workspace.name })}
                         className="absolute right-1 flex size-6 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-background/70 hover:text-foreground group-hover:opacity-100 data-[state=open]:opacity-100"
                       >
                         <MoreHorizontalIcon className="size-3.5" />
@@ -402,37 +314,23 @@ export function StudioHomeView() {
                     <DropdownMenuContent align="end" className="w-44">
                       <DropdownMenuItem
                         onSelect={() => {
-                          setRenameValue(item.name);
+                          setRenameValue(workspace.name);
                           requestAnimationFrame(() =>
-                            setRenameTarget({
-                              kind: item.kind,
-                              id: item.id,
-                              name: item.name,
-                            }),
+                            setRenameTarget({ id: workspace.id, name: workspace.name }),
                           );
                         }}
                       >
                         <PencilIcon className="size-3.5" />
                         <span>{t("home.rename")}</span>
                       </DropdownMenuItem>
-                      <DropdownMenuItem
-                        onClick={() =>
-                          void (item.kind === "project"
-                            ? duplicateProject(item.id)
-                            : duplicateDesignSystem(item.id))
-                        }
-                      >
+                      <DropdownMenuItem onClick={() => void duplicateWorkspace(workspace.id)}>
                         <CopyIcon className="size-3.5" />
                         <span>{t("home.duplicate")}</span>
                       </DropdownMenuItem>
                       <DropdownMenuItem
                         onSelect={() =>
                           requestAnimationFrame(() =>
-                            setConfirmTrash({
-                              kind: item.kind,
-                              id: item.id,
-                              name: item.name,
-                            }),
+                            setConfirmTrash({ id: workspace.id, name: workspace.name }),
                           )
                         }
                         className="text-destructive focus:text-destructive"
@@ -448,7 +346,6 @@ export function StudioHomeView() {
           </nav>
         </ScrollArea>
 
-        {/* Trash Nav */}
         <div className="mt-2 pt-2">
           <button
             type="button"
@@ -471,11 +368,10 @@ export function StudioHomeView() {
         </div>
       </aside>
 
-      {/* Main Gallery Surface (Framed Studio Panel) */}
+      {/* Main Gallery Surface */}
       <div className="studio-panel mb-2 mr-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <ScrollArea className="min-h-0 flex-1">
           <div className="mx-auto flex max-w-6xl flex-col gap-7 px-8 py-8">
-            {/* Header */}
             <div className="flex flex-wrap items-end justify-between gap-4">
               <div className="flex items-baseline gap-3">
                 <h1 className="text-[24px] font-semibold tracking-[-0.025em] text-foreground">
@@ -608,7 +504,7 @@ export function StudioHomeView() {
                     </button>
                     <DesignSystemPicker
                       multiple
-                      designSystems={designSystems}
+                      designSystems={registryDesignSystems}
                       value={promptDesignSystems}
                       onChange={setPromptDesignSystems}
                       allowStandalone
@@ -683,8 +579,8 @@ export function StudioHomeView() {
                         disabled={busy}
                         onClick={() => {
                           const existingIds = new Set([
-                            ...projects.map((p) => p.id),
-                            ...trashedProjects.map((p) => p.id),
+                            ...workspaces.map((w) => w.id),
+                            ...trashedWorkspaces.map((w) => w.id),
                           ]);
                           let slug = `${tpl.id}-demo`;
                           let n = 2;
@@ -692,7 +588,7 @@ export function StudioHomeView() {
                             slug = `${tpl.id}-demo-${n}`;
                             n += 1;
                           }
-                          void initProject({
+                          void initWorkspace({
                             id: slug,
                             name: tpl.title,
                             description: tpl.desc,
@@ -744,37 +640,46 @@ export function StudioHomeView() {
                 </div>
               ) : (
                 <div className="studio-spec-list flex flex-col">
-                  {trashedItems.map((item) => (
+                  {trashedWorkspaces.map((workspace) => (
                     <div
-                      key={`${item.kind}:${item.id}`}
+                      key={workspace.id}
                       className="studio-spec-row flex flex-wrap items-center justify-between gap-3 px-4 py-3"
                     >
                       <div className="flex min-w-0 items-center gap-3">
                         <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-                          {item.kind === "project" ? (
-                            <BoxIcon className="size-4" />
-                          ) : (
+                          {workspace.hasLocalDesignSystem ? (
                             <BookOpenIcon className="size-4" />
+                          ) : (
+                            <BoxIcon className="size-4" />
                           )}
                         </span>
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <span className="truncate text-[13px] font-medium text-foreground">
-                              {item.name}
+                              {workspace.name}
                             </span>
                             <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                              {item.kind === "project"
-                                ? t("home.projectFallback")
-                                : t("home.dsFallback")}
+                              {workspace.hasLocalDesignSystem
+                                ? t("home.badgeDesignSystem")
+                                : t("home.badgeProject")}
                             </span>
                           </div>
                           <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                            <span className="font-mono">{item.id}</span>
+                            <span className="font-mono">{workspace.id}</span>
                             <span>·</span>
-                            <span className="font-mono">{item.subtitle}</span>
+                            <span className="font-mono">
+                              {workspace.designSystems
+                                .map((r) => `${r.id}@${r.version}`)
+                                .join(" + ") ||
+                                (workspace.hasLocalDesignSystem
+                                  ? t("ds.sourceLocal")
+                                  : t("common.standalone"))}
+                            </span>
                             <span>·</span>
                             <span>
-                              {t("home.trashedAt", { time: formatTrashedTime(item.trashedAt) })}
+                              {t("home.trashedAt", {
+                                time: formatTrashedTime(workspace.trashedAt ?? workspace.createdAt),
+                              })}
                             </span>
                           </div>
                         </div>
@@ -785,11 +690,7 @@ export function StudioHomeView() {
                           size="sm"
                           variant="outline"
                           disabled={busy}
-                          onClick={() =>
-                            void (item.kind === "project"
-                              ? restoreProject(item.id)
-                              : restoreDesignSystem(item.id))
-                          }
+                          onClick={() => void restoreWorkspace(workspace.id)}
                         >
                           <RotateCcwIcon data-icon="inline-start" />
                           {t("home.restore")}
@@ -799,11 +700,7 @@ export function StudioHomeView() {
                           variant="ghost"
                           disabled={busy}
                           onClick={() =>
-                            setConfirmDelete({
-                              kind: item.kind,
-                              id: item.id,
-                              name: item.name,
-                            })
+                            setConfirmDelete({ id: workspace.id, name: workspace.name })
                           }
                           className="text-destructive hover:bg-destructive/10 hover:text-destructive"
                         >
@@ -817,13 +714,12 @@ export function StudioHomeView() {
               )
             ) : (
               <>
-                {/* Unified Workspace Gallery Header & Search Bar (D2) */}
                 {!isEmpty && (
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
                       <span>全部工作区</span>
                       <span className="rounded-full bg-muted px-2 py-0.5 font-mono text-[11px] tabular-nums">
-                        {filteredGalleryItems.length}
+                        {filteredWorkspaces.length}
                       </span>
                     </div>
 
@@ -834,7 +730,7 @@ export function StudioHomeView() {
                         onClick={() => {
                           if (isMultiSelectActive) {
                             setSelectionMode(false);
-                            setSelectedAssetKeys(new Set());
+                            setSelectedWorkspaceIds(new Set());
                           } else {
                             setSelectionMode(true);
                           }
@@ -857,167 +753,29 @@ export function StudioHomeView() {
                   </div>
                 )}
 
-                {/* Gallery Grid (Sorted by updatedAt DESC) */}
                 {!isEmpty && (
                   <div className="grid grid-cols-1 gap-5 pb-14 sm:grid-cols-2 lg:grid-cols-3">
-                    {filteredGalleryItems.map((entry) => {
-                      const isSelected = selectedAssetKeys.has(entry.key);
-                      if (entry.kind === "project") {
-                        const project = entry.project;
-                        return (
-                          <div key={entry.key} className="group relative flex flex-col">
-                            <button
-                              type="button"
-                              aria-label={isSelected ? "取消选中" : "选中此项"}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                toggleAssetSelected(entry.key);
-                              }}
-                              className={cn(
-                                "absolute top-2.5 left-2.5 z-10 flex size-6 items-center justify-center rounded-md border transition-all",
-                                isSelected
-                                  ? "border-primary bg-primary text-primary-foreground opacity-100 shadow-xs"
-                                  : isMultiSelectActive
-                                    ? "border-border/90 bg-card/90 text-transparent opacity-100 backdrop-blur-xs hover:border-foreground/40"
-                                    : "border-border/90 bg-card/90 text-transparent opacity-0 backdrop-blur-xs hover:border-foreground/40 group-hover:opacity-100",
-                              )}
-                            >
-                              <CheckIcon className="size-3.5 stroke-[2.5]" />
-                            </button>
-
-                            {!isMultiSelectActive && (
-                              <DropdownMenu>
-                                <DropdownMenuTrigger asChild>
-                                  <button
-                                    type="button"
-                                    aria-label={t("home.itemActionsAria", { name: project.name })}
-                                    className="absolute top-2.5 right-2.5 z-10 flex size-7 items-center justify-center rounded-md border bg-card/90 text-muted-foreground opacity-0 shadow-2xs backdrop-blur-xs transition-opacity hover:bg-card hover:text-foreground group-hover:opacity-100 data-[state=open]:opacity-100"
-                                  >
-                                    <MoreHorizontalIcon className="size-3.5" />
-                                  </button>
-                                </DropdownMenuTrigger>
-                                <DropdownMenuContent align="end" className="w-44">
-                                  <DropdownMenuItem
-                                    onSelect={() => {
-                                      setRenameValue(project.name);
-                                      requestAnimationFrame(() =>
-                                        setRenameTarget({
-                                          kind: "project",
-                                          id: project.id,
-                                          name: project.name,
-                                        }),
-                                      );
-                                    }}
-                                  >
-                                    <PencilIcon className="size-3.5" />
-                                    <span>{t("home.rename")}</span>
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem
-                                    onClick={() => void duplicateProject(project.id)}
-                                  >
-                                    <CopyIcon className="size-3.5" />
-                                    <span>{t("home.duplicate")}</span>
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem
-                                    onSelect={() =>
-                                      requestAnimationFrame(() =>
-                                        setConfirmTrash({
-                                          kind: "project",
-                                          id: project.id,
-                                          name: project.name,
-                                        }),
-                                      )
-                                    }
-                                    className="text-destructive focus:text-destructive"
-                                  >
-                                    <Trash2Icon className="size-3.5" />
-                                    <span>{t("home.moveToTrash")}</span>
-                                  </DropdownMenuItem>
-                                </DropdownMenuContent>
-                              </DropdownMenu>
-                            )}
-
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (isMultiSelectActive) {
-                                  toggleAssetSelected(entry.key);
-                                } else {
-                                  void openProjectWorkspace(project.id);
-                                }
-                              }}
-                              className={cn(
-                                "studio-stage-card flex flex-1 flex-col text-left",
-                                isSelected && "ring-2 ring-ring/50",
-                              )}
-                            >
-                              <div className="studio-stage-well aspect-[16/10] w-full overflow-hidden">
-                                {project.previewDataUrl ? (
-                                  <img
-                                    src={project.previewDataUrl}
-                                    alt={project.name}
-                                    className="h-full w-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.015]"
-                                  />
-                                ) : (
-                                  <div className="canvas-dot-grid flex h-full w-full items-center justify-center px-6 py-4">
-                                    <div className="flex items-center gap-2.5">
-                                      <div className="flex h-24 w-32 flex-col gap-1.5 rounded-md border bg-card p-2 shadow-2xs transition-transform duration-200 group-hover:-translate-y-0.5">
-                                        <div className="flex items-center justify-between">
-                                          <span className="h-1.5 w-12 rounded-full bg-foreground/20" />
-                                          <span className="h-2.5 w-6 rounded-xs bg-primary/80" />
-                                        </div>
-                                        <div className="grid grid-cols-2 gap-1.5 pt-1">
-                                          <div className="h-8 rounded-xs border bg-muted/60" />
-                                          <div className="h-8 rounded-xs border bg-muted/60" />
-                                        </div>
-                                        <div className="mt-auto h-3 rounded-xs bg-muted/50" />
-                                      </div>
-                                      <div className="h-px w-4 bg-foreground/20" />
-                                      <div className="flex h-24 w-20 flex-col gap-1.5 rounded-md border bg-card p-2 shadow-2xs transition-transform duration-200 group-hover:-translate-y-0.5">
-                                        <span className="h-1.5 w-10 rounded-full bg-foreground/15" />
-                                        <div className="mt-1 flex-1 rounded-xs border border-dashed bg-muted/40" />
-                                      </div>
-                                    </div>
-                                  </div>
-                                )}
-                              </div>
-
-                              <div className="flex flex-col gap-0.5 px-2 py-2.5">
-                                <span className="truncate text-[13px] font-medium text-foreground">
-                                  {project.name}
-                                </span>
-                                <div className="flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground">
-                                  <span className="tabular-nums">
-                                    {formatShortDate(entry.updatedAt)}
-                                  </span>
-                                  <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground">
-                                    {t("home.badgeProject")}
-                                  </span>
-                                </div>
-                              </div>
-                            </button>
-                          </div>
-                        );
-                      }
-
-                      const ds = entry.ds;
+                    {filteredWorkspaces.map((workspace) => {
+                      const isSelected = selectedWorkspaceIds.has(workspace.id);
                       const swatches = Array.from(
                         new Set(
-                          ds.previewColors && ds.previewColors.length > 0
-                            ? ds.previewColors
-                            : FALLBACK_DS_SWATCHES,
+                          registryDesignSystems
+                            .find((ds) => ds.dsId === workspace.designSystems[0]?.id)
+                            ?.previewColors?.slice(0, 4) ?? FALLBACK_DS_SWATCHES,
                         ),
-                      ).slice(0, 4);
-                      const primary = swatches[0] ?? "#2563eb";
-                      const secondary = swatches[1] ?? swatches[0] ?? "#0f172a";
+                      );
+                      const badgeLabel =
+                        workspace.apps.length === 0 && workspace.hasLocalDesignSystem
+                          ? t("home.badgeDesignSystem")
+                          : t("home.badgeProject");
                       return (
-                        <div key={entry.key} className="group relative flex flex-col">
+                        <div key={workspace.id} className="group relative flex flex-col">
                           <button
                             type="button"
                             aria-label={isSelected ? "取消选中" : "选中此项"}
                             onClick={(e) => {
                               e.stopPropagation();
-                              toggleAssetSelected(entry.key);
+                              toggleWorkspaceSelected(workspace.id);
                             }}
                             className={cn(
                               "absolute top-2.5 left-2.5 z-10 flex size-6 items-center justify-center rounded-md border transition-all",
@@ -1036,7 +794,7 @@ export function StudioHomeView() {
                               <DropdownMenuTrigger asChild>
                                 <button
                                   type="button"
-                                  aria-label={t("home.itemActionsAria", { name: ds.name })}
+                                  aria-label={t("home.itemActionsAria", { name: workspace.name })}
                                   className="absolute top-2.5 right-2.5 z-10 flex size-7 items-center justify-center rounded-md border bg-card/90 text-muted-foreground opacity-0 shadow-2xs backdrop-blur-xs transition-opacity hover:bg-card hover:text-foreground group-hover:opacity-100 data-[state=open]:opacity-100"
                                 >
                                   <MoreHorizontalIcon className="size-3.5" />
@@ -1045,12 +803,11 @@ export function StudioHomeView() {
                               <DropdownMenuContent align="end" className="w-44">
                                 <DropdownMenuItem
                                   onSelect={() => {
-                                    setRenameValue(ds.name);
+                                    setRenameValue(workspace.name);
                                     requestAnimationFrame(() =>
                                       setRenameTarget({
-                                        kind: "design-system",
-                                        id: ds.id,
-                                        name: ds.name,
+                                        id: workspace.id,
+                                        name: workspace.name,
                                       }),
                                     );
                                   }}
@@ -1058,7 +815,9 @@ export function StudioHomeView() {
                                   <PencilIcon className="size-3.5" />
                                   <span>{t("home.rename")}</span>
                                 </DropdownMenuItem>
-                                <DropdownMenuItem onClick={() => void duplicateDesignSystem(ds.id)}>
+                                <DropdownMenuItem
+                                  onClick={() => void duplicateWorkspace(workspace.id)}
+                                >
                                   <CopyIcon className="size-3.5" />
                                   <span>{t("home.duplicate")}</span>
                                 </DropdownMenuItem>
@@ -1066,9 +825,8 @@ export function StudioHomeView() {
                                   onSelect={() =>
                                     requestAnimationFrame(() =>
                                       setConfirmTrash({
-                                        kind: "design-system",
-                                        id: ds.id,
-                                        name: ds.name,
+                                        id: workspace.id,
+                                        name: workspace.name,
                                       }),
                                     )
                                   }
@@ -1085,9 +843,9 @@ export function StudioHomeView() {
                             type="button"
                             onClick={() => {
                               if (isMultiSelectActive) {
-                                toggleAssetSelected(entry.key);
+                                toggleWorkspaceSelected(workspace.id);
                               } else {
-                                void openDesignSystemWorkspace(ds.id);
+                                void openWorkspace(workspace.id);
                               }
                             }}
                             className={cn(
@@ -1095,78 +853,63 @@ export function StudioHomeView() {
                               isSelected && "ring-2 ring-ring/50",
                             )}
                           >
-                            <div
-                              style={{
-                                backgroundImage: `linear-gradient(135deg, color-mix(in srgb, ${primary} 12%, var(--preview)) 0%, color-mix(in srgb, ${secondary} 10%, var(--preview)) 100%)`,
-                              }}
-                              className="studio-stage-well relative flex aspect-[16/10] w-full gap-3 overflow-hidden p-4"
-                            >
-                              <div className="flex min-w-0 flex-1 flex-col justify-between rounded-lg border border-black/6 bg-card/85 p-3 shadow-2xs backdrop-blur-xs transition-transform duration-200 group-hover:-translate-y-0.5 dark:border-white/10">
-                                <div className="flex items-start justify-between gap-2">
-                                  <div className="flex flex-col gap-1">
-                                    <span className="text-[26px] font-semibold leading-none tracking-tight text-foreground">
-                                      Aa
-                                    </span>
-                                    <span className="h-1.5 w-16 rounded-full bg-foreground/15" />
-                                  </div>
-                                  <span
-                                    style={{ backgroundColor: primary }}
-                                    className="inline-flex h-4 w-7 items-center justify-end rounded-full p-0.5 opacity-90"
-                                  >
-                                    <span className="size-3 rounded-full bg-white shadow-2xs" />
-                                  </span>
-                                </div>
-
-                                <div className="flex flex-col gap-2">
-                                  <div className="flex h-6 items-center gap-1.5 rounded-md border bg-background/80 px-2">
-                                    <span
-                                      style={{ backgroundColor: primary }}
-                                      className="size-1.5 rounded-full"
-                                    />
-                                    <span className="h-1.5 w-14 rounded-full bg-muted-foreground/25" />
-                                  </div>
-                                  <div className="flex items-center gap-1.5">
-                                    <span
-                                      style={{ backgroundColor: primary }}
-                                      className="flex h-6 flex-1 items-center justify-center rounded-md shadow-2xs"
-                                    >
-                                      <span className="h-1.5 w-8 rounded-full bg-white/85" />
-                                    </span>
-                                    <span
-                                      style={{
-                                        backgroundColor: `color-mix(in srgb, ${secondary} 16%, transparent)`,
-                                      }}
-                                      className="flex h-6 w-12 items-center justify-center rounded-md border border-black/5 dark:border-white/10"
-                                    >
-                                      <span className="h-1.5 w-6 rounded-full bg-foreground/30" />
-                                    </span>
+                            <div className="studio-stage-well aspect-[16/10] w-full overflow-hidden">
+                              {workspace.previewDataUrl ? (
+                                <img
+                                  src={workspace.previewDataUrl}
+                                  alt={workspace.name}
+                                  className="h-full w-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.015]"
+                                />
+                              ) : (
+                                <div
+                                  style={{
+                                    backgroundImage: `linear-gradient(135deg, color-mix(in srgb, ${swatches[0] ?? "#2563eb"} 12%, var(--preview)) 0%, color-mix(in srgb, ${swatches[1] ?? swatches[0] ?? "#0f172a"} 10%, var(--preview)) 100%)`,
+                                  }}
+                                  className="canvas-dot-grid flex h-full w-full items-center justify-center px-6 py-4"
+                                >
+                                  <div className="flex items-center gap-2.5">
+                                    <div className="flex h-24 w-32 flex-col gap-1.5 rounded-md border bg-card p-2 shadow-2xs transition-transform duration-200 group-hover:-translate-y-0.5">
+                                      <div className="flex items-center justify-between">
+                                        <span className="h-1.5 w-12 rounded-full bg-foreground/20" />
+                                        <span className="h-2.5 w-6 rounded-xs bg-primary/80" />
+                                      </div>
+                                      <div className="grid grid-cols-2 gap-1.5 pt-1">
+                                        <div className="h-8 rounded-xs border bg-muted/60" />
+                                        <div className="h-8 rounded-xs border bg-muted/60" />
+                                      </div>
+                                      <div className="mt-auto h-3 rounded-xs bg-muted/50" />
+                                    </div>
+                                    <div className="h-px w-4 bg-foreground/20" />
+                                    <div className="flex h-24 w-20 flex-col gap-1.5 rounded-md border bg-card p-2 shadow-2xs transition-transform duration-200 group-hover:-translate-y-0.5">
+                                      <span className="h-1.5 w-10 rounded-full bg-foreground/15" />
+                                      <div className="mt-1 flex-1 rounded-xs border border-dashed bg-muted/40" />
+                                    </div>
                                   </div>
                                 </div>
-                              </div>
-
-                              <div className="flex w-[30%] shrink-0 flex-col gap-1.5">
-                                {swatches.map((hex) => (
-                                  <div
-                                    key={hex}
-                                    title={hex}
-                                    style={{ backgroundColor: hex }}
-                                    className="flex-1 rounded-md border border-black/10 shadow-2xs dark:border-white/15"
-                                  />
-                                ))}
-                              </div>
+                              )}
                             </div>
 
                             <div className="flex flex-col gap-0.5 px-2 py-2.5">
                               <span className="truncate text-[13px] font-medium text-foreground">
-                                {ds.name}
+                                {workspace.name}
                               </span>
                               <div className="flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground">
                                 <span className="tabular-nums">
-                                  {formatShortDate(entry.updatedAt)}
+                                  {formatShortDate(workspace.updatedAt || workspace.createdAt)}
                                 </span>
-                                <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground">
-                                  {t("home.badgeDesignSystem")}
-                                </span>
+                                <div className="flex items-center gap-1">
+                                  {workspace.designSystems.map((ref) => (
+                                    <span
+                                      key={ref.id}
+                                      className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground"
+                                    >
+                                      {ref.id}
+                                    </span>
+                                  ))}
+                                  <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground">
+                                    {badgeLabel}
+                                  </span>
+                                </div>
                               </div>
                             </div>
                           </button>
@@ -1176,7 +919,7 @@ export function StudioHomeView() {
                   </div>
                 )}
 
-                {!isEmpty && filteredGalleryItems.length === 0 && (
+                {!isEmpty && filteredWorkspaces.length === 0 && (
                   <div className="py-16 text-center text-sm text-muted-foreground">
                     {t("home.noMatches", { query })}
                   </div>
@@ -1188,30 +931,30 @@ export function StudioHomeView() {
       </div>
 
       {/* Floating Multi-Select Batch Action Bar */}
-      {!isTrashView && selectedAssetKeys.size > 0 && (
+      {!isTrashView && selectedWorkspaceIds.size > 0 && (
         <div className="fixed bottom-6 left-1/2 z-40 -translate-x-1/2">
           <div className="studio-pill flex items-center gap-3 rounded-full px-4 py-2 text-xs">
             <span className="tabular-nums font-medium text-foreground">
-              已选择 {selectedAssetKeys.size} 项
+              已选择 {selectedWorkspaceIds.size} 项
             </span>
             <span className="h-3.5 w-px bg-border" />
             <button
               type="button"
               onClick={() => {
-                if (selectedAssetKeys.size === filteredGalleryItems.length) {
-                  setSelectedAssetKeys(new Set());
+                if (selectedWorkspaceIds.size === filteredWorkspaces.length) {
+                  setSelectedWorkspaceIds(new Set());
                 } else {
-                  setSelectedAssetKeys(new Set(filteredGalleryItems.map((i) => i.key)));
+                  setSelectedWorkspaceIds(new Set(filteredWorkspaces.map((w) => w.id)));
                 }
               }}
               className="text-muted-foreground transition-colors hover:text-foreground"
             >
-              {selectedAssetKeys.size === filteredGalleryItems.length ? "取消全选" : "全选"}
+              {selectedWorkspaceIds.size === filteredWorkspaces.length ? "取消全选" : "全选"}
             </button>
             <button
               type="button"
               onClick={() => {
-                setSelectedAssetKeys(new Set());
+                setSelectedWorkspaceIds(new Set());
                 setSelectionMode(false);
               }}
               className="text-muted-foreground transition-colors hover:text-foreground"
@@ -1232,13 +975,14 @@ export function StudioHomeView() {
         </div>
       )}
 
-      {/* Batch Move to Trash Confirmation */}
       <AlertDialog open={confirmBatchTrash} onOpenChange={setConfirmBatchTrash}>
         <AlertDialogContent size="sm">
           <AlertDialogHeader>
-            <AlertDialogTitle>确认将 {selectedAssetKeys.size} 项移入废纸篓？</AlertDialogTitle>
+            <AlertDialogTitle>
+              确认将 {selectedWorkspaceIds.size} 个工作区移入废纸篓？
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              选中的项目与设计体系将被移入废纸篓，之后仍可在废纸篓中恢复或彻底清空。
+              选中的工作区将被移入废纸篓，之后仍可在废纸篓中恢复或彻底清空。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1254,7 +998,6 @@ export function StudioHomeView() {
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* Move to Trash Confirmation */}
       <AlertDialog
         open={Boolean(confirmTrash)}
         onOpenChange={(open) => {
@@ -1266,20 +1009,8 @@ export function StudioHomeView() {
             <AlertDialogTitle>
               {t("home.confirmTrashTitle", { name: confirmTrash?.name ?? "" })}
             </AlertDialogTitle>
-            <AlertDialogDescription>
-              {confirmTrash?.kind === "project"
-                ? t("home.confirmTrashProjectDesc")
-                : t("home.confirmTrashDsDesc")}
-            </AlertDialogDescription>
+            <AlertDialogDescription>{t("home.confirmTrashWorkspaceDesc")}</AlertDialogDescription>
           </AlertDialogHeader>
-          {confirmTrash?.kind === "design-system" && affectedProjectsForConfirm.length > 0 && (
-            <div className="rounded-lg border bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
-              {t("home.confirmDeleteDsDetachedHint", {
-                count: affectedProjectsForConfirm.length,
-                projects: affectedProjectsForConfirm.map((p) => p.name).join(", "),
-              })}
-            </div>
-          )}
           <AlertDialogFooter>
             <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
             <AlertDialogAction
@@ -1293,7 +1024,6 @@ export function StudioHomeView() {
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* Permanent Delete Confirmation */}
       <AlertDialog
         open={Boolean(confirmDelete)}
         onOpenChange={(open) => {
@@ -1305,20 +1035,8 @@ export function StudioHomeView() {
             <AlertDialogTitle>
               {t("home.confirmDeleteTitle", { name: confirmDelete?.name ?? "" })}
             </AlertDialogTitle>
-            <AlertDialogDescription>
-              {confirmDelete?.kind === "project"
-                ? t("home.confirmDeleteProjectDesc")
-                : t("home.confirmDeleteDsDesc")}
-            </AlertDialogDescription>
+            <AlertDialogDescription>{t("home.confirmDeleteWorkspaceDesc")}</AlertDialogDescription>
           </AlertDialogHeader>
-          {confirmDelete?.kind === "design-system" && affectedProjectsForConfirm.length > 0 && (
-            <div className="rounded-lg border bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
-              {t("home.confirmDeleteDsDetachedHint", {
-                count: affectedProjectsForConfirm.length,
-                projects: affectedProjectsForConfirm.map((p) => p.name).join(", "),
-              })}
-            </div>
-          )}
           <AlertDialogFooter>
             <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
             <AlertDialogAction
@@ -1332,7 +1050,6 @@ export function StudioHomeView() {
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* Rename Project / DesignSystem Dialog */}
       <Dialog
         open={Boolean(renameTarget)}
         onOpenChange={(open) => {
@@ -1369,7 +1086,6 @@ export function StudioHomeView() {
         </DialogContent>
       </Dialog>
 
-      {/* Empty Trash Confirmation */}
       <AlertDialog open={confirmEmptyTrash} onOpenChange={setConfirmEmptyTrash}>
         <AlertDialogContent size="sm">
           <AlertDialogHeader>

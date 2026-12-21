@@ -1,10 +1,9 @@
 import type { StateCreator } from "zustand";
-import { applyLocalePreference, getInitialLocale } from "@/i18n/core";
 import type {
-  AcpDraftSessionSnapshot,
   AcpElementContextOptions,
   AcpQuestionAnswerItem,
   AcpSessionEvent,
+  AcpSessionSnapshot,
   AcpThreadSummary,
   AgentAdapterSpec,
   AgentProviderOverride,
@@ -16,24 +15,15 @@ import type {
   CreateAppInput,
   DesignComment,
   DesignCommentStatus,
-  DesignSystemSummary,
   DiscoveredAgentAdapter,
   DiscoveredModule,
-  Foundation,
-  InitDesignSystemInput,
-  InitProjectInput,
-  InspectDesignSystemResult,
   MurasakiSkillEntry,
   MurasakiSkillId,
   PageCheckReport,
   PresentationFlow,
   PreviewServerStatusItem,
-  ProductComponent,
-  ProjectInspection,
-  ProjectSummary,
-  ProjectUpgradePreview,
-  ProjectUpgradeResult,
-  ReleaseRecord,
+  RegistryDesignSystemSummary,
+  ReleaseBumpKind,
   ResolvedWorkspaceDesignSystem,
   SelectedElementAnchor,
   ThemePreference,
@@ -44,20 +34,42 @@ import type {
   UserTurnIntent,
   WorkbenchSettings,
   WorkbenchSystemInfo,
+  WorkspaceInspection,
+  WorkspaceSummary,
+  WorkspaceTokensExportOptions,
+  WorkspaceUpgradePreview,
+  WorkspaceUpgradeResult,
 } from "../../../shared/ipc-types.js";
+import { applyLocalePreference, getInitialLocale } from "../i18n/core";
 
-export type WorkbenchTab = "home" | "canvas" | "design-system";
-export type WorkspaceMode = "home" | "project" | "design-system";
+export type WorkbenchTab = "home" | "canvas";
 export type HomeSection = "overview" | "trash";
 export type CanvasViewport = "desktop" | "narrow" | "fit";
 export type CanvasTool = "interact" | "hand" | "inspect" | "comment";
 export type RightDrawerMode = null | "inspect" | "comments" | "timeline" | "delta";
+export type PresentationMode = "off" | "focus";
+export type WorkspaceSettingsSection =
+  | "general"
+  | "apps"
+  | "design-systems"
+  | "publish"
+  | "export"
+  | "timeline";
 
-export const BASELINE_DRAFT_ID = "__baseline__";
-
-export function makeDsBaselineProjectId(dsId: string): string {
-  return `ds:${dsId}`;
+export interface CanvasChoiceItem {
+  groupTitle: string;
+  frameTitle: string;
+  frameId: string;
+  recommended?: boolean;
 }
+
+export interface CanvasChoiceIntent {
+  type: "canvas-choice";
+  items: CanvasChoiceItem[];
+  text?: string;
+}
+
+export type AgentActionIntent = UserTurnIntent | CanvasChoiceIntent;
 
 export interface SelectedCanvasElement extends SelectedElementAnchor {
   frameId?: string;
@@ -72,7 +84,6 @@ export const DEFAULT_CLIENT_SETTINGS: WorkbenchSettings = {
   defaultViewport: "desktop",
   defaultExpandWorkSteps: false,
   sendShortcut: "enter",
-  defaultPermissionMode: "auto",
   defaultAdapterId: "codex",
   defaultSkillIds: [
     "using-murasaki",
@@ -93,7 +104,7 @@ export const DEFAULT_CLIENT_SETTINGS: WorkbenchSettings = {
 // Module-level deduplication maps to keep background auto-start & auto-connect idempotent
 export const inFlightServerStarts = new Map<string, Promise<void>>();
 export const inFlightAcpConnects = new Map<string, Promise<boolean>>();
-export const serverSeqState = { projectServerSeq: 0 };
+export const serverSeqState = { workspaceServerSeq: 0 };
 
 export function applyThemePreference(theme: ThemePreference): void {
   if (typeof document === "undefined") return;
@@ -117,30 +128,23 @@ export interface WorkbenchState {
   errorMessage: string | null;
   statusBanner: string | null;
   activeTab: WorkbenchTab;
-  workspaceMode: WorkspaceMode;
   homeSection: HomeSection;
   sidebarOpen: boolean;
   rightDrawer: RightDrawerMode;
   settingsOpen: boolean;
   settingsSection: "general" | "agents" | "skills" | "runtime";
+  workspaceSettingsOpen: boolean;
+  workspaceSettingsSection: WorkspaceSettingsSection;
+  presentationMode: PresentationMode;
 
-  designSystems: DesignSystemSummary[];
-  trashedDesignSystems: DesignSystemSummary[];
-  selectedDsId: string | null;
-  selectedDsVersion: string | undefined;
-  dsVersions: ReleaseRecord[];
-  dsInspection: InspectDesignSystemResult | null;
-
-  projects: ProjectSummary[];
-  trashedProjects: ProjectSummary[];
-  selectedProjectId: string | null;
-  projectInspection: ProjectInspection | null;
-  projectResolvedDs: ResolvedWorkspaceDesignSystem | null;
-
-  assetVersions: ReleaseRecord[];
+  registryDesignSystems: RegistryDesignSystemSummary[];
+  workspaces: WorkspaceSummary[];
+  trashedWorkspaces: WorkspaceSummary[];
+  activeWorkspaceId: string | null;
+  workspaceInspection: WorkspaceInspection | null;
+  workspaceResolvedDs: ResolvedWorkspaceDesignSystem | null;
 
   timeline: TimelineSnapshot | null;
-  timelineOpen: boolean;
   timelineBusy: boolean;
   pageCheckReport: PageCheckReport | null;
 
@@ -172,10 +176,10 @@ export interface WorkbenchState {
   selectedAdapterId: string;
   selectedModelByAdapter: Record<string, string>;
   selectedEffortByAdapter: Record<string, string>;
-  acpSessions: Record<string, AcpDraftSessionSnapshot>;
+  acpSessions: Record<string, AcpSessionSnapshot>;
   acpThreads: Record<string, AcpThreadSummary[]>;
-  referenceDirsByAsset: Record<string, string[]>;
-  pendingAttachmentsByAsset: Record<string, ChatAttachmentDraft[]>;
+  referenceDirsByWorkspace: Record<string, string[]>;
+  pendingAttachmentsByWorkspace: Record<string, ChatAttachmentDraft[]>;
   skills: MurasakiSkillEntry[];
   activeSkillIds: MurasakiSkillId[];
 
@@ -189,6 +193,9 @@ export interface WorkbenchState {
   setRightDrawer: (mode: RightDrawerMode) => void;
   setSettingsOpen: (open: boolean, section?: "general" | "agents" | "skills" | "runtime") => void;
   setSettingsSection: (section: "general" | "agents" | "skills" | "runtime") => void;
+  setWorkspaceSettingsOpen: (open: boolean, section?: WorkspaceSettingsSection) => void;
+  setWorkspaceSettingsSection: (section: WorkspaceSettingsSection) => void;
+  setPresentationMode: (mode: PresentationMode) => void;
   setCanvasTool: (tool: CanvasTool) => void;
   setActiveCanvasPageId: (pageId: string | null) => void;
   setSelectedFrameId: (frameId: string | null) => void;
@@ -204,89 +211,81 @@ export interface WorkbenchState {
   switchAcpAdapter: (adapterId: string) => Promise<void>;
   toggleSkill: (skillId: MurasakiSkillId) => void;
 
-  openProjectWorkspace: (projectId: string) => Promise<void>;
-  openDesignSystemWorkspace: (dsId: string) => Promise<void>;
+  openWorkspace: (workspaceId: string) => Promise<void>;
   createFromHomePrompt: (input: {
-    kind?: "auto" | "project" | "design-system";
     prompt: string;
     designSystems?: Array<{ id: string; version?: string }>;
     referenceDirs?: string[];
     attachments?: ChatAttachmentDraft[];
+    template?: "blank" | "pitch-deck" | "event-poster" | "saas-app";
   }) => Promise<boolean>;
-  ensureProjectPreview: (projectId: string, force?: boolean) => Promise<void>;
+  ensureWorkspacePreview: (workspaceId: string, force?: boolean) => Promise<void>;
   loadCanvas: () => Promise<void>;
 
   bootstrapAll: () => Promise<void>;
   refreshTrash: () => Promise<void>;
-  refreshDesignSystem: (dsId?: string, version?: string) => Promise<void>;
-  refreshProjectAndDrafts: (projectId?: string) => Promise<void>;
-  refreshProjectResolvedDs: () => Promise<void>;
-  refreshDraftScopedAssets: () => Promise<void>;
+  refreshRegistryDesignSystems: () => Promise<void>;
+  refreshWorkspaceAndDrafts: (workspaceId?: string) => Promise<void>;
+  refreshWorkspaceResolvedDs: () => Promise<void>;
+  refreshWorkspaceScopedAssets: () => Promise<void>;
   refreshActiveAcpSession: () => Promise<void>;
   refreshServers: () => Promise<void>;
 
-  initDesignSystem: (input: InitDesignSystemInput) => Promise<boolean>;
-  renameDesignSystem: (id: string, name: string) => Promise<boolean>;
-  duplicateDesignSystem: (id: string) => Promise<boolean>;
-  releaseDesignSystem: (
-    id: string,
-    bump: "patch" | "minor" | "major",
-    notes: string,
-  ) => Promise<boolean>;
-  trashDesignSystem: (id: string) => Promise<boolean>;
-  restoreDesignSystem: (id: string) => Promise<boolean>;
-  deleteDesignSystemPermanently: (id: string) => Promise<boolean>;
-  exportTokens: (format: TokenExportFormat) => Promise<string>;
-  exportProjectTokens: (format: TokenExportFormat) => Promise<string>;
-  saveFoundation: (foundation: Foundation, principlesMarkdown?: string) => Promise<void>;
-  saveComponentAndSync: (component: ProductComponent, tsxSource?: string) => Promise<void>;
-
-  initProject: (input: InitProjectInput) => Promise<boolean>;
-  renameProject: (id: string, name: string) => Promise<boolean>;
-  duplicateProject: (id: string) => Promise<boolean>;
-  trashProject: (id: string) => Promise<boolean>;
-  trashAssetsBatch: (
-    items: Array<{ kind: "project" | "design-system"; id: string }>,
-  ) => Promise<boolean>;
-  restoreProject: (id: string) => Promise<boolean>;
-  deleteProjectPermanently: (id: string) => Promise<boolean>;
+  initWorkspace: (input: {
+    id: string;
+    name: string;
+    description?: string;
+    template?: "blank" | "pitch-deck" | "event-poster" | "saas-app";
+    designSystems?: Array<{ id: string; version?: string }>;
+  }) => Promise<boolean>;
+  renameWorkspace: (id: string, name: string) => Promise<boolean>;
+  duplicateWorkspace: (id: string) => Promise<boolean>;
+  trashWorkspace: (id: string) => Promise<boolean>;
+  trashWorkspacesBatch: (ids: string[]) => Promise<boolean>;
+  restoreWorkspace: (id: string) => Promise<boolean>;
+  deleteWorkspacePermanently: (id: string) => Promise<boolean>;
   emptyTrash: () => Promise<boolean>;
-  bindProjectDesignSystem: (
-    projectId: string,
+  bindDesignSystem: (
+    workspaceId: string,
     designSystemId: string,
     version?: string,
   ) => Promise<boolean>;
-  unbindProjectDesignSystem: (designSystemId: string) => Promise<boolean>;
-  rebindProjectDesignSystem: (
-    oldDsId: string,
-    newDsId: string,
-    version?: string,
+  unbindDesignSystem: (designSystemId: string) => Promise<boolean>;
+  rebindDesignSystem: (oldDsId: string, newDsId: string, version?: string) => Promise<boolean>;
+  previewWorkspaceDsUpgrade: (
+    workspaceId: string,
+    designSystemId: string,
+    targetVersion: string,
+  ) => Promise<WorkspaceUpgradePreview>;
+  upgradeWorkspaceDesignSystem: (
+    workspaceId: string,
+    designSystemId: string,
+    targetVersion: string,
+  ) => Promise<WorkspaceUpgradeResult | null>;
+  createWorkspaceApp: (workspaceId: string, input: CreateAppInput) => Promise<boolean>;
+  updateWorkspaceApp: (
+    workspaceId: string,
+    appId: string,
+    patch: UpdateAppInput,
   ) => Promise<boolean>;
-  previewProjectDsUpgrade: (
-    projectId: string,
-    targetVersion: string,
-    designSystemId?: string,
-  ) => Promise<ProjectUpgradePreview>;
-  upgradeProjectDesignSystem: (
-    projectId: string,
-    targetVersion: string,
-    designSystemId?: string,
-  ) => Promise<ProjectUpgradeResult | null>;
-  createProjectApp: (projectId: string, input: CreateAppInput) => Promise<boolean>;
-  updateProjectApp: (projectId: string, appId: string, patch: UpdateAppInput) => Promise<boolean>;
-  deleteProjectApp: (projectId: string, appId: string) => Promise<boolean>;
-  setTimelineOpen: (open: boolean) => void;
+  deleteWorkspaceApp: (workspaceId: string, appId: string) => Promise<boolean>;
+  exportWorkspaceTokens: (
+    format: TokenExportFormat,
+    options?: WorkspaceTokensExportOptions,
+  ) => Promise<string>;
+  publishLocalDesignSystem: (
+    workspaceId: string,
+    dsId: string,
+    input: { bump: ReleaseBumpKind; title?: string; notes?: string },
+  ) => Promise<boolean>;
   refreshTimeline: () => Promise<void>;
-  commitTimelineMilestone: (
-    input: Omit<CommitMilestoneInput, "assetKind" | "assetId">,
-  ) => Promise<boolean>;
+  commitTimelineMilestone: (input: Omit<CommitMilestoneInput, "workspaceId">) => Promise<boolean>;
   restoreTimelineSnapshot: (ref: string) => Promise<boolean>;
   forkTimelineSnapshot: (ref: string, name?: string) => Promise<boolean>;
   handleTimelineChangedEvent: (event: TimelineChangedEvent) => Promise<void>;
   runPageCheck: (options?: { route?: string; frameId?: string }) => Promise<void>;
 
-  ensureServerRunning: (draftId?: string, options?: { silent?: boolean }) => Promise<void>;
-  ensureDesignSystemServerRunning: (dsId?: string, draftId?: string) => Promise<void>;
+  ensureServerRunning: (options?: { silent?: boolean }) => Promise<void>;
   captureCurrentRoute: () => Promise<void>;
 
   resolveSelectedElement: (payload: {
@@ -295,17 +294,22 @@ export interface WorkbenchState {
     selector: string;
     tagName?: string;
     componentName?: string;
+    componentBreadcrumb?: string[];
     productComponentId?: string;
     textSnippet?: string;
     bounds?: { x: number; y: number; width: number; height: number };
     clientBounds?: { x: number; y: number; width: number; height: number };
+    isDesignSystem?: boolean;
+    sizingMode?: SelectedElementAnchor["sizingMode"];
+    boxModel?: SelectedElementAnchor["boxModel"];
+    ancestors?: SelectedElementAnchor["ancestors"];
     dataSource?: string;
     debugStack?: string;
     computedStyles?: Record<string, string>;
     domSnippet?: string;
   }) => Promise<SelectedCanvasElement>;
 
-  refreshComments: (projectId?: string, draftId?: string) => Promise<void>;
+  refreshComments: (workspaceId?: string) => Promise<void>;
   setActiveCommentId: (commentId: string | null) => void;
   toggleCommentChecked: (commentId: string) => void;
   setCheckedCommentIds: (commentIds: string[]) => void;
@@ -339,7 +343,7 @@ export interface WorkbenchState {
   updateSettings: (patch: Partial<WorkbenchSettings>) => Promise<void>;
   cleanupOrphanServers: () => Promise<void>;
   ensureAcpSession: (options?: { adapterId?: string; silent?: boolean }) => Promise<boolean>;
-  refreshAcpThreads: (projectId?: string, draftId?: string) => Promise<void>;
+  refreshAcpThreads: (workspaceId?: string) => Promise<void>;
   createAcpThread: (title?: string) => Promise<void>;
   switchAcpThread: (threadId: string) => Promise<void>;
   deleteAcpThread: (threadId: string) => Promise<void>;
@@ -350,7 +354,7 @@ export interface WorkbenchState {
   clearChatAttachments: () => void;
   setAcpConfigOption: (configId: string, value: string | boolean) => Promise<void>;
   sendAcpPrompt: (userText: string, options?: { intent?: UserTurnIntent }) => Promise<void>;
-  dispatchAgentAction: (action: { intent: UserTurnIntent; text?: string }) => Promise<void>;
+  dispatchAgentAction: (intent: AgentActionIntent, options?: { text?: string }) => Promise<void>;
   removeQueuedPrompt: (queueId: string) => Promise<void>;
   promoteQueuedPrompt: (queueId: string) => Promise<void>;
   resolveAcpPermission: (
@@ -368,35 +372,10 @@ export interface WorkbenchState {
   handleAcpEvent: (event: AcpSessionEvent) => void;
 }
 
-export interface ResolvedAcpTarget {
-  projectId: string;
-  draftId: string;
-  draftKey: string;
-}
-
-export function resolveActiveAcpTarget(
-  state: Pick<WorkbenchState, "workspaceMode" | "selectedProjectId" | "selectedDsId">,
-): ResolvedAcpTarget | null {
-  if (state.workspaceMode === "project" && state.selectedProjectId) {
-    return {
-      projectId: state.selectedProjectId,
-      draftId: BASELINE_DRAFT_ID,
-      draftKey: state.selectedProjectId,
-    };
-  }
-  if (state.workspaceMode === "design-system" && state.selectedDsId) {
-    const projectId = makeDsBaselineProjectId(state.selectedDsId);
-    return {
-      projectId,
-      draftId: BASELINE_DRAFT_ID,
-      draftKey: projectId,
-    };
-  }
-  return null;
-}
-
-export function matchesProjectServer(server: PreviewServerStatusItem, projectId: string): boolean {
-  return server.alive && server.projectId === projectId && server.draftId === null;
+export function resolveActiveWorkspaceId(
+  state: Pick<WorkbenchState, "activeWorkspaceId">,
+): string | null {
+  return state.activeWorkspaceId;
 }
 
 export function toErrMessage(err: unknown): string {

@@ -13,9 +13,9 @@ import {
   MessageSquareIcon,
   Minimize2Icon,
   MousePointer2Icon,
+  PauseIcon,
   PlayIcon,
   SendIcon,
-  SquareIcon,
   XIcon,
 } from "lucide-react";
 import {
@@ -32,10 +32,7 @@ import {
 import { useShallow } from "zustand/react/shallow";
 import { CanvasCommentPin } from "@/components/canvas/CanvasCommentPin";
 import { CanvasCommentsDrawer } from "@/components/canvas/CanvasCommentsDrawer";
-import {
-  CanvasPageTreeMenu,
-  type CanvasTreePageItem,
-} from "@/components/canvas/CanvasPageTreeMenu";
+import { CanvasPageTreeMenu } from "@/components/canvas/CanvasPageTreeMenu";
 import {
   commentPinColorClass,
   commentRegionColorClass,
@@ -45,6 +42,15 @@ import {
   type WorldRegionDragState,
 } from "@/components/canvas/canvas-geometry";
 import {
+  type CanvasTreePageItem,
+  DS_LANGUAGE_SECTION_LABELS,
+  DS_LANGUAGE_SECTIONS,
+  type DsLanguageSection,
+  makeDsCollectionPageId,
+  makeDsLanguagePageId,
+  resolveCanvasBootPage,
+} from "@/components/canvas/canvas-page-tree-model";
+import {
   DEFAULT_DEVICE_PRESET,
   DeviceViewportFrame,
   getCompatibleShellsForFrame,
@@ -52,11 +58,6 @@ import {
   resolveDefaultShellForTarget,
   SHELL_LABELS,
 } from "@/components/DeviceViewportFrame";
-import {
-  DsFoundationPages,
-  flattenAndResolveTokens,
-} from "@/components/design-system/DsFoundationPages";
-import type { DsFoundationSection, DsNavTarget } from "@/components/design-system/ds-types";
 import { RightInspectorSidebar } from "@/components/RightInspectorSidebar";
 import {
   type SandboxCommentAnchorRect,
@@ -94,15 +95,64 @@ import type {
   RenderTarget,
 } from "../../../shared/ipc-types";
 
+function buildBuiltinBoardUrl(
+  serverUrl: string,
+  dsId: string,
+  section: DsLanguageSection,
+  locale: string,
+  rev = 0,
+): string {
+  const params = new URLSearchParams();
+  params.set("builtin", "ds-language");
+  params.set("dsId", dsId);
+  params.set("section", section);
+  params.set("locale", locale);
+  params.set("rev", String(rev));
+  return `${serverUrl.replace(/\/+$/, "")}/__murasaki/render?${params.toString()}`;
+}
+
+function ColdStartCover({ previewDataUrl, ready }: { previewDataUrl?: string; ready: boolean }) {
+  const [mounted, setMounted] = useState(Boolean(previewDataUrl));
+  const [fading, setFading] = useState(false);
+  useEffect(() => {
+    if (!previewDataUrl) {
+      setMounted(false);
+      setFading(false);
+      return undefined;
+    }
+    if (ready) {
+      setFading(true);
+      const timer = window.setTimeout(() => {
+        setMounted(false);
+        setFading(false);
+      }, 240);
+      return () => window.clearTimeout(timer);
+    }
+    setMounted(true);
+    setFading(false);
+    return undefined;
+  }, [previewDataUrl, ready]);
+  if (!previewDataUrl || !mounted) return null;
+  return (
+    <div
+      data-cold-start-cover="true"
+      aria-hidden="true"
+      className={cn(
+        "pointer-events-none absolute inset-0 z-10 bg-cover bg-top transition-opacity duration-200",
+        fading ? "opacity-0" : "opacity-100",
+      )}
+      style={{ backgroundImage: `url(${previewDataUrl})` }}
+    />
+  );
+}
+
 export const CanvasPreviewView = memo(function CanvasPreviewView() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const {
-    workspaceMode,
-    selectedProjectId,
-    selectedDsId,
-    projectInspection,
-    projectResolvedDs,
-    dsInspection,
+    activeWorkspaceId,
+    workspaces,
+    workspaceInspection,
+    workspaceResolvedDs,
     canvasDoc,
     activeCanvasPageId,
     selectedFrameId,
@@ -123,11 +173,13 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     setSidebarOpen,
     setSettingsOpen,
     setActiveTab,
-    ensureProjectPreview,
+    setPresentationMode,
+    ensureWorkspacePreview,
     resolveSelectedElement,
     clearSelectedElements,
     ensureServerRunning,
-    ensureDesignSystemServerRunning,
+    refreshWorkspaceResolvedDs,
+    refreshWorkspaceAndDrafts,
     setActiveCommentId,
     toggleCommentChecked,
     addComment,
@@ -135,16 +187,13 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     editComment,
     toggleCommentStatus,
     deleteComment,
-    sendAcpPrompt,
     dispatchAgentAction,
   } = useWorkbenchStore(
     useShallow((s) => ({
-      workspaceMode: s.workspaceMode,
-      selectedProjectId: s.selectedProjectId,
-      selectedDsId: s.selectedDsId,
-      projectInspection: s.projectInspection,
-      projectResolvedDs: s.projectResolvedDs,
-      dsInspection: s.dsInspection,
+      activeWorkspaceId: s.activeWorkspaceId,
+      workspaces: s.workspaces,
+      workspaceInspection: s.workspaceInspection,
+      workspaceResolvedDs: s.workspaceResolvedDs,
       canvasDoc: s.canvasDoc,
       activeCanvasPageId: s.activeCanvasPageId,
       selectedFrameId: s.selectedFrameId,
@@ -165,11 +214,13 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
       setSidebarOpen: s.setSidebarOpen,
       setSettingsOpen: s.setSettingsOpen,
       setActiveTab: s.setActiveTab,
-      ensureProjectPreview: s.ensureProjectPreview,
+      setPresentationMode: s.setPresentationMode,
+      ensureWorkspacePreview: s.ensureWorkspacePreview,
       resolveSelectedElement: s.resolveSelectedElement,
       clearSelectedElements: s.clearSelectedElements,
       ensureServerRunning: s.ensureServerRunning,
-      ensureDesignSystemServerRunning: s.ensureDesignSystemServerRunning,
+      refreshWorkspaceResolvedDs: s.refreshWorkspaceResolvedDs,
+      refreshWorkspaceAndDrafts: s.refreshWorkspaceAndDrafts,
       setActiveCommentId: s.setActiveCommentId,
       toggleCommentChecked: s.toggleCommentChecked,
       addComment: s.addComment,
@@ -177,7 +228,6 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
       editComment: s.editComment,
       toggleCommentStatus: s.toggleCommentStatus,
       deleteComment: s.deleteComment,
-      sendAcpPrompt: s.sendAcpPrompt,
       dispatchAgentAction: s.dispatchAgentAction,
     })),
   );
@@ -216,15 +266,20 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
   }, [presentStageEl]);
   const [navIntentToast, setNavIntentToast] = useState<string | null>(null);
   const navIntentTimerRef = useRef<number | null>(null);
-  const [activeFlowId, setActiveFlowId] = useState<string | null>(null);
-  const [flowStepState, setFlowStepState] = useState<{
-    index: number;
-    total: number;
-    narrate: string;
-    status: "running" | "done" | "error";
-    error?: string;
-  } | null>(null);
-  const flowAbortRef = useRef(false);
+  // flows.json Tour engine state (auto-play + prev/next + narrate bubble + step-error pause)
+  const [tourFlowId, setTourFlowId] = useState<string | null>(null);
+  const [tourStepIndex, setTourStepIndex] = useState(0);
+  const [tourAutoPlay, setTourAutoPlay] = useState(false);
+  const [tourError, setTourError] = useState<string | null>(null);
+  const tourExecutedKeyRef = useRef<string>("");
+  const [presentFrameReadyKey, setPresentFrameReadyKey] = useState<string | null>(null);
+  const [dsBoardRev, setDsBoardRev] = useState(0);
+
+  // Cold-start preview cover readiness per frame (`onReady` triggers smooth fade-out unmount)
+  const [readyFrameIds, setReadyFrameIds] = useState<Record<string, boolean>>({});
+  const markFrameReady = useCallback((frameId: string) => {
+    setReadyFrameIds((prev) => (prev[frameId] ? prev : { ...prev, [frameId]: true }));
+  }, []);
 
   // Ryugi-style in-canvas multi-option selection per choice group
   const [selectedChoices, setSelectedChoices] = useState<Record<string, string | null>>({});
@@ -253,9 +308,6 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     Record<string, Record<string, SandboxCommentAnchorRect>>
   >({});
   const menuClosedAtRef = useRef(0);
-  const [presentDsLangSection, setPresentDsLangSection] = useState<DsFoundationSection | null>(
-    null,
-  );
 
   const handleCommentExpandChange = useCallback(
     (frameId: string, commentId: string, expanded: boolean) => {
@@ -273,11 +325,12 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     [],
   );
 
-  const isDsMode = workspaceMode === "design-system";
-  const activeAssetId = isDsMode ? selectedDsId : selectedProjectId;
-  const activeServer = isDsMode
-    ? servers.find((s) => s.alive && s.key === `ds::${selectedDsId ?? ""}`)
-    : servers.find((s) => s.alive && s.projectId === selectedProjectId && s.draftId === null);
+  const activeServer = servers.find(
+    (s) => s.alive && s.kind === "workspace" && s.workspaceId === activeWorkspaceId,
+  );
+  const workspacePreviewDataUrl = workspaces.find(
+    (workspace) => workspace.id === activeWorkspaceId,
+  )?.previewDataUrl;
 
   const currentPresentEntry =
     presentNav.idx >= 0 ? (presentNav.entries[presentNav.idx] ?? null) : null;
@@ -335,121 +388,120 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
   );
 
   const handleRequestAgentFix = useCallback(
-    (payload: { file: string; error: string }) => {
+    (payload: { file: string; error: string; frameId?: string }) => {
       setSidebarOpen(true);
-      const summary = `${payload.file} - ${payload.error}`;
-      void sendAcpPrompt(t("canvas.askAgentFixPrompt", { summary }));
+      void dispatchAgentAction({
+        type: "fix-issue",
+        ...(payload.frameId ? { frameId: payload.frameId } : {}),
+        errorSummary: `${payload.file} - ${payload.error}`,
+      });
     },
-    [sendAcpPrompt, setSidebarOpen, t],
+    [dispatchAgentAction, setSidebarOpen],
   );
 
-  const stopWalkthrough = useCallback(() => {
-    flowAbortRef.current = true;
-    setActiveFlowId(null);
-    setFlowStepState(null);
+  const stopTour = useCallback(() => {
+    setTourFlowId(null);
+    setTourStepIndex(0);
+    setTourAutoPlay(false);
+    setTourError(null);
+    tourExecutedKeyRef.current = "";
+    presentFrameRef.current?.tourClear();
   }, []);
 
-  const runWalkthrough = useCallback(
-    async (flowId: string) => {
-      const flow = presentationFlows.find((f) => f.id === flowId);
+  const startTour = useCallback(
+    (flowId: string) => {
+      const flow = presentationFlows.find((item) => item.id === flowId);
       if (!flow) return;
-      flowAbortRef.current = false;
-      setActiveFlowId(flow.id);
-
-      if (flow.startFrameId && canvasDoc?.frames[flow.startFrameId]) {
+      tourExecutedKeyRef.current = "";
+      setTourFlowId(flow.id);
+      setTourStepIndex(0);
+      setTourError(null);
+      setTourAutoPlay(true);
+      if (flow.startFrameId && allFramesByIdRef.current.has(flow.startFrameId)) {
         navigatePresent(flow.startFrameId, flow.props, true);
-        await new Promise((resolve) => window.setTimeout(resolve, 450));
-      }
-
-      for (let i = 0; i < flow.steps.length; i += 1) {
-        if (flowAbortRef.current) return;
-        const step = flow.steps[i];
-        if (!step) continue;
-        setFlowStepState({
-          index: i + 1,
-          total: flow.steps.length,
-          narrate:
-            step.narrate ||
-            (step.navigate
-              ? `Navigate to "${step.navigate}"`
-              : `${step.action ?? "act"} on "${step.ref ?? ""}"`),
-          status: "running",
-        });
-
-        if (step.navigate) {
-          navigatePresent(step.navigate, step.props, false);
-        } else if (step.ref && step.action) {
-          if (!presentFrameRef.current) return;
-          const res = await presentFrameRef.current.agentAct([
-            { ref: step.ref, action: step.action, args: step.args },
-          ]);
-          if (flowAbortRef.current) return;
-          if (!res.ok) {
-            setFlowStepState({
-              index: i + 1,
-              total: flow.steps.length,
-              narrate: step.narrate || `${step.action} on "${step.ref}"`,
-              status: "error",
-              error: res.error ?? t("canvas.actionFailed"),
-            });
-            setActiveFlowId(null);
-            return;
-          }
-        }
-
-        const pauseMs = step.delayMs ?? 650;
-        await new Promise((resolve) => window.setTimeout(resolve, pauseMs));
-      }
-      if (!flowAbortRef.current) {
-        setFlowStepState({
-          index: flow.steps.length,
-          total: flow.steps.length,
-          narrate: t("canvas.completedWalkthrough", { title: flow.title }),
-          status: "done",
-        });
-        setActiveFlowId(null);
       }
     },
-    [canvasDoc, navigatePresent, presentationFlows, t],
+    [navigatePresent, presentationFlows],
   );
+
+  const stepTour = useCallback(
+    (delta: -1 | 1) => {
+      const flow = tourFlowId
+        ? presentationFlows.find((item) => item.id === tourFlowId)
+        : undefined;
+      if (!flow) return;
+      setTourAutoPlay(false);
+      setTourError(null);
+      setTourStepIndex((prev) => Math.max(0, Math.min(flow.steps.length - 1, prev + delta)));
+    },
+    [presentationFlows, tourFlowId],
+  );
+
+  const closePresentMode = useCallback(() => {
+    stopTour();
+    setPresentNav({ entries: [], idx: -1 });
+    setPresentTool("interact");
+    setInlineDraft(null);
+    setInlineCommentText("");
+    setPresentationMode("off");
+  }, [setPresentationMode, stopTour]);
+
+  const handleEscapeKey = useCallback(() => {
+    const mode = useWorkbenchStore.getState().presentationMode;
+    if (presentTargetId || mode === "focus") {
+      closePresentMode();
+      return;
+    }
+    if (inlineDraft) {
+      setInlineDraft(null);
+      setInlineCommentText("");
+    } else if (selectedElements.length > 0) {
+      clearSelectedElements();
+    } else if (canvasTool !== "interact") {
+      setCanvasTool("interact");
+    }
+  }, [
+    presentTargetId,
+    closePresentMode,
+    inlineDraft,
+    selectedElements.length,
+    clearSelectedElements,
+    canvasTool,
+    setCanvasTool,
+  ]);
 
   // Transparently auto-start the in-process preview compiler server when entering a Workspace canvas
   useEffect(() => {
-    if (!activeAssetId || activeServer) return;
-    const contextKey = `${workspaceMode}::${activeAssetId}::main`;
+    if (!activeWorkspaceId || activeServer) return;
+    const contextKey = activeWorkspaceId;
     if (autoStartAttemptedRef.current === contextKey) return;
     autoStartAttemptedRef.current = contextKey;
-    if (isDsMode && selectedDsId) {
-      void ensureDesignSystemServerRunning(selectedDsId);
-    } else if (selectedProjectId) {
-      void ensureServerRunning(undefined, { silent: true });
-    }
-  }, [
-    workspaceMode,
-    isDsMode,
-    activeAssetId,
-    selectedDsId,
-    selectedProjectId,
-    activeServer,
-    ensureServerRunning,
-    ensureDesignSystemServerRunning,
-  ]);
+    void ensureServerRunning({ silent: true });
+  }, [activeWorkspaceId, activeServer, ensureServerRunning]);
 
   const canvasDocRef = useRef(canvasDoc);
   canvasDocRef.current = canvasDoc;
 
   // Single main-process WorkspaceWatcher delta listener (D13/M6 — replaces legacy SSE + staggered timers)
   useEffect(() => {
-    if (!activeAssetId || typeof window.murasaki.workspace?.onDelta !== "function") return;
-    const expectedKind = isDsMode ? "design-system" : "project";
+    if (!activeWorkspaceId || typeof window.murasaki.workspace?.onDelta !== "function") return;
+    const workspaceId = activeWorkspaceId;
     return window.murasaki.workspace.onDelta((ev) => {
-      if (ev.assetKind !== expectedKind || ev.assetId !== activeAssetId) return;
+      if (ev.workspaceId !== workspaceId) return;
 
       if (ev.bucket === "css") {
         for (const handle of frameHandlesRef.current.values()) {
           handle.reloadCss();
         }
         presentFrameRef.current?.reloadCss();
+        setDsBoardRev((rev) => rev + 1);
+        void refreshWorkspaceResolvedDs();
+        return;
+      }
+
+      if (ev.bucket === "meta") {
+        setDsBoardRev((rev) => rev + 1);
+        void refreshWorkspaceAndDrafts(workspaceId);
         return;
       }
 
@@ -483,73 +535,53 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
         presentFrameRef.current?.reload();
       }
     });
-  }, [isDsMode, activeAssetId]);
+  }, [activeWorkspaceId, refreshWorkspaceAndDrafts, refreshWorkspaceResolvedDs]);
 
-  const projectApps = useMemo(
-    () => (isDsMode ? [] : (projectInspection?.manifest.apps ?? [])),
-    [isDsMode, projectInspection],
+  const workspaceApps = useMemo(
+    () => workspaceInspection?.manifest.apps ?? [],
+    [workspaceInspection],
   );
 
   const resolveEffectiveAppId = useCallback(
     (frame?: CanvasFrame | null): string | undefined => {
-      if (isDsMode || !frame) return undefined;
+      if (!frame) return undefined;
       if (frame.appId) return frame.appId;
       const match = /^apps\/([^/]+)\//.exec(frame.file);
       if (match?.[1]) return match[1];
       const page = canvasDoc?.pages.find((p) => p.id === frame.page);
       if (page?.appId) return page.appId;
-      return projectApps[0]?.id;
+      return workspaceApps[0]?.id;
     },
-    [isDsMode, canvasDoc?.pages, projectApps],
+    [canvasDoc?.pages, workspaceApps],
   );
 
   const resolveAppTargetsForFrame = useCallback(
     (frame?: CanvasFrame | null) => {
       const appId = resolveEffectiveAppId(frame);
-      if (!appId) return projectApps[0]?.targets;
-      return projectApps.find((a) => a.id === appId)?.targets ?? projectApps[0]?.targets;
+      if (!appId) return workspaceApps[0]?.targets;
+      return workspaceApps.find((a) => a.id === appId)?.targets ?? workspaceApps[0]?.targets;
     },
-    [resolveEffectiveAppId, projectApps],
+    [resolveEffectiveAppId, workspaceApps],
   );
 
-  const activeDsSnapshot = isDsMode
-    ? (dsInspection?.snapshot ?? null)
-    : (projectResolvedDs?.snapshot ?? null);
-
-  const resolvedDsComponents = useMemo(() => {
-    if (isDsMode) {
-      return (dsInspection?.snapshot.components ?? []).map((comp) => ({
-        ...comp,
-        sourceId: "local",
-        sourceLabel: "",
-        sourceKind: "local" as const,
-      }));
-    }
-    return projectResolvedDs?.components ?? [];
-  }, [isDsMode, dsInspection, projectResolvedDs]);
-
-  const resolvedDsAssets = useMemo(() => {
-    if (isDsMode) {
-      return (dsInspection?.snapshot.assets ?? []).map((item) => ({
-        ...item,
-        sourceId: "local",
-        sourceLabel: "",
-        sourceKind: "local" as const,
-      }));
-    }
-    return projectResolvedDs?.assets ?? [];
-  }, [isDsMode, dsInspection, projectResolvedDs]);
-
-  const flatDsTokens = useMemo(
-    () => (activeDsSnapshot ? flattenAndResolveTokens(activeDsSnapshot.tokens) : []),
-    [activeDsSnapshot],
+  const resolvedDsAssets = useMemo(() => workspaceResolvedDs?.assets ?? [], [workspaceResolvedDs]);
+  const workspaceDsSources = useMemo(
+    () => workspaceResolvedDs?.sources ?? [],
+    [workspaceResolvedDs],
   );
 
-  const { treePages, synthesizedFramesByPage, frameSourceById, frameModeById } = useMemo(() => {
+  const {
+    treePages,
+    synthesizedFramesByPage,
+    frameSourceById,
+    frameModeById,
+    dsLanguageFrameById,
+  } = useMemo(() => {
     const items: CanvasTreePageItem[] = [];
     const synthFrames = new Map<string, Array<[string, CanvasFrame]>>();
     const sourceMap = new Map<string, string>();
     const modeMap = new Map<string, "canvas" | "component">();
+    const dsLanguageMap = new Map<string, { dsId: string; section: DsLanguageSection }>();
 
     const explicitPages = canvasDoc?.pages ?? [];
     const frameCountByPage = new Map<string, number>();
@@ -562,28 +594,42 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
         name: p.name,
         kind: p.kind ?? "page",
         ...(p.appId ? { appId: p.appId } : {}),
+        ...(p.group ? { group: p.group } : {}),
         frameCount: frameCountByPage.get(p.id) ?? 0,
       });
     }
 
     const existingIds = new Set(items.map((p) => p.id));
 
-    if (activeDsSnapshot) {
-      const langSections: Array<{ section: DsFoundationSection; name: string }> = [
-        { section: "colors", name: "色彩" },
-        { section: "typography", name: "排版与图标" },
-        { section: "spacing", name: "间距与形态" },
-        { section: "motion", name: "动效与交互" },
-      ];
-      for (const { section, name } of langSections) {
-        const pageId = `__ds_lang__:${section}`;
+    // Unified Design System language boards (5 standard pages per DS source) rendered inside SandboxRenderer iframes.
+    for (const source of workspaceDsSources) {
+      for (const section of DS_LANGUAGE_SECTIONS) {
+        const pageId = makeDsLanguagePageId(source.id, section);
         if (existingIds.has(pageId)) continue;
         existingIds.add(pageId);
         items.push({
           id: pageId,
-          name,
+          name: DS_LANGUAGE_SECTION_LABELS[section],
           kind: "ds-language",
+          dsId: source.id,
+          dsName: source.label,
+          dsSection: section,
+          subtitle:
+            source.kind === "local" ? "本地" : source.version ? `v${source.version}` : undefined,
         });
+        const frameId = `__ds_frame__:${pageId}`;
+        const frame: CanvasFrame = {
+          title: `${source.label} · ${DS_LANGUAGE_SECTION_LABELS[section]}`,
+          page: pageId,
+          file: `__builtin__/ds-language/${source.id}/${section}`,
+          x: 0,
+          y: 0,
+          w: 980,
+          h: 900,
+        };
+        synthFrames.set(pageId, [[frameId, frame]]);
+        modeMap.set(frameId, "canvas");
+        dsLanguageMap.set(frameId, { dsId: source.id, section });
       }
     }
 
@@ -593,7 +639,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
       ["exemplars", "参考页"],
       ["motions", "动效"],
     ]);
-    for (const col of activeDsSnapshot?.collections ?? []) {
+    for (const col of workspaceResolvedDs?.collections ?? []) {
       collectionNameById.set(col.id, col.name);
     }
 
@@ -610,9 +656,10 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     }) => {
       const entryFile = asset.specimen?.file ?? asset.sourceFile;
       if (!entryFile) return;
-      const pageId = `__ds_col__:${asset.collectionId}:${asset.sourceId}:${asset.id}`;
+      const pageId = makeDsCollectionPageId(asset.sourceId, asset.collectionId, asset.id);
       if (existingIds.has(pageId)) return;
       existingIds.add(pageId);
+      const source = workspaceDsSources.find((item) => item.id === asset.sourceId);
       items.push({
         id: pageId,
         name: asset.name || asset.id,
@@ -620,7 +667,9 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
         collectionId: asset.collectionId,
         collectionName: collectionNameById.get(asset.collectionId) ?? asset.collectionId,
         subtitle: asset.category,
-        sourceLabel: !isDsMode ? asset.sourceLabel : undefined,
+        sourceLabel: source?.label ?? asset.sourceLabel,
+        dsId: asset.sourceId,
+        dsName: source?.label ?? asset.sourceLabel,
       });
       const dims =
         asset.collectionId === "exemplars"
@@ -644,9 +693,10 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
       };
       synthFrames.set(pageId, [[frameId, frame]]);
       modeMap.set(frameId, mode);
-      if (!isDsMode) {
-        sourceMap.set(frameId, asset.sourceId);
-      }
+      sourceMap.set(
+        frameId,
+        asset.sourceKind === "local" ? `local:${asset.sourceId}` : asset.sourceId,
+      );
     };
 
     for (const asset of resolvedDsAssets) {
@@ -658,8 +708,9 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
       synthesizedFramesByPage: synthFrames,
       frameSourceById: sourceMap,
       frameModeById: modeMap,
+      dsLanguageFrameById: dsLanguageMap,
     };
-  }, [canvasDoc, activeDsSnapshot, resolvedDsAssets, isDsMode]);
+  }, [canvasDoc, resolvedDsAssets, workspaceDsSources, workspaceResolvedDs?.collections]);
 
   const allFramesById = useMemo(() => {
     const map = new Map<string, CanvasFrame>();
@@ -675,25 +726,27 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
   }, [canvasDoc, synthesizedFramesByPage]);
   allFramesByIdRef.current = allFramesById;
 
+  const explicitCanvasPageCount = canvasDoc?.pages.length ?? 0;
+  const bootPage = useMemo(
+    () =>
+      resolveCanvasBootPage({
+        explicitPageCount: explicitCanvasPageCount,
+        pages: treePages,
+      }),
+    [explicitCanvasPageCount, treePages],
+  );
+  const isEmptyCanvas = Boolean(canvasDoc) && bootPage.isEmptyCanvas;
   const currentPageId =
     activeCanvasPageId && treePages.some((p) => p.id === activeCanvasPageId)
       ? activeCanvasPageId
-      : (treePages[0]?.id ?? null);
+      : (bootPage.fallbackPageId ?? treePages[0]?.id ?? null);
   const currentPage = treePages.find((p) => p.id === currentPageId) ?? treePages[0] ?? null;
-  const activeDsLangSection: DsFoundationSection | null = currentPageId?.startsWith("__ds_lang__:")
-    ? (currentPageId.slice("__ds_lang__:".length) as DsFoundationSection)
-    : null;
 
-  const handleDsFoundationNavigate = useCallback(
-    (target: DsNavTarget) => {
-      if (target.kind === "foundation") {
-        setActiveCanvasPageId(`__ds_lang__:${target.section}`);
-      } else if (target.kind === "asset") {
-        setActiveCanvasPageId(`__ds_col__:${target.module}:${target.sourceId}:${target.id}`);
-      }
-    },
-    [setActiveCanvasPageId],
-  );
+  useEffect(() => {
+    if (!canvasDoc || bootPage.isEmptyCanvas || !bootPage.fallbackPageId) return;
+    if (activeCanvasPageId && treePages.some((p) => p.id === activeCanvasPageId)) return;
+    setActiveCanvasPageId(bootPage.fallbackPageId);
+  }, [canvasDoc, bootPage, treePages, activeCanvasPageId, setActiveCanvasPageId]);
 
   const pageFrames = useMemo(() => {
     if (!currentPageId) return [] as Array<[string, CanvasFrame]>;
@@ -720,11 +773,8 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
   }, [canvasDoc, currentPageId]);
 
   const pageBounds = useMemo(() => {
-    if (activeDsLangSection && activeDsSnapshot) {
-      return { minX: 0, minY: 0, maxX: 920, maxY: 780 };
-    }
     return computePageBounds(pageFrames, pageNotes);
-  }, [activeDsLangSection, activeDsSnapshot, pageFrames, pageNotes]);
+  }, [pageFrames, pageNotes]);
 
   const {
     viewportRef,
@@ -743,7 +793,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
   } = usePanZoomCanvas({ handTool: canvasTool === "hand" });
 
   // Fit canvas cleanly whenever page / workspace / frame count updates
-  const fitKey = `${activeAssetId ?? ""}::${currentPageId ?? ""}::${pageFrames.length}`;
+  const fitKey = `${activeWorkspaceId ?? ""}::${currentPageId ?? ""}::${pageFrames.length}`;
   const lastFittedKeyRef = useRef("");
   useEffect(() => {
     if (!pageBounds || fitKey === lastFittedKeyRef.current) return;
@@ -776,33 +826,26 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     return () => window.removeEventListener("murasaki:focus-frame", onFocusFrame);
   }, [canvasDoc, currentPageId, fitBounds, setActiveCanvasPageId, setSelectedFrameId]);
 
-  // Capture a clean off-screen first-screen thumbnail for the official project baseline
+  // Capture a clean off-screen first-screen thumbnail for the workspace cover
   const capturedPreviewKeyRef = useRef("");
   useEffect(() => {
-    if (
-      workspaceMode !== "project" ||
-      !selectedProjectId ||
-      !activeServer?.url ||
-      pageFrames.length === 0 ||
-      presentTargetId
-    ) {
+    if (!activeWorkspaceId || !activeServer?.url || pageFrames.length === 0 || presentTargetId) {
       return;
     }
-    const previewKey = `${selectedProjectId}::${currentPageId ?? ""}::${pageFrames.length}`;
+    const previewKey = `${activeWorkspaceId}::${currentPageId ?? ""}::${pageFrames.length}`;
     if (capturedPreviewKeyRef.current === previewKey) return;
     capturedPreviewKeyRef.current = previewKey;
     const timer = window.setTimeout(() => {
-      void ensureProjectPreview(selectedProjectId);
+      void ensureWorkspacePreview(activeWorkspaceId);
     }, 600);
     return () => window.clearTimeout(timer);
   }, [
-    workspaceMode,
-    selectedProjectId,
+    activeWorkspaceId,
     activeServer?.url,
     currentPageId,
     pageFrames.length,
     presentTargetId,
-    ensureProjectPreview,
+    ensureWorkspacePreview,
   ]);
 
   // Unified host keyboard handler (also receives forwarded key events from inside preview iframes!)
@@ -817,16 +860,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
       const lower = ev.key.toLowerCase();
       const code = ev.code;
       if (ev.key === "Escape") {
-        if (presentDsLangSection) {
-          setPresentDsLangSection(null);
-        } else if (presentTargetId) {
-          stopWalkthrough();
-          setPresentNav({ entries: [], idx: -1 });
-        } else if (inlineDraft) {
-          setInlineDraft(null);
-          setInlineCommentText("");
-        } else if (selectedElements.length > 0) clearSelectedElements();
-        else if (canvasTool !== "interact") setCanvasTool("interact");
+        handleEscapeKey();
         return;
       }
       if (ev.metaKey || ev.ctrlKey) {
@@ -864,20 +898,14 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
       }
     },
     [
-      presentDsLangSection,
-      presentTargetId,
-      inlineDraft,
-      selectedElements.length,
-      canvasTool,
       pageBounds,
       setSpaceHeld,
-      stopWalkthrough,
-      clearSelectedElements,
-      setCanvasTool,
+      handleEscapeKey,
       setSettingsOpen,
       zoomBy,
       zoomTo,
       fitBounds,
+      setCanvasTool,
     ],
   );
 
@@ -895,16 +923,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
         return;
       }
       if (e.key === "Escape") {
-        if (presentDsLangSection) {
-          setPresentDsLangSection(null);
-        } else if (presentTargetId) {
-          stopWalkthrough();
-          setPresentNav({ entries: [], idx: -1 });
-        } else if (inlineDraft) {
-          setInlineDraft(null);
-          setInlineCommentText("");
-        } else if (selectedElements.length > 0) clearSelectedElements();
-        else if (canvasTool !== "interact") setCanvasTool("interact");
+        handleEscapeKey();
         return;
       }
       const code = e.code;
@@ -950,20 +969,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    presentDsLangSection,
-    presentTargetId,
-    inlineDraft,
-    selectedElements.length,
-    canvasTool,
-    stopWalkthrough,
-    clearSelectedElements,
-    setCanvasTool,
-    zoomBy,
-    zoomTo,
-    fitBounds,
-    pageBounds,
-  ]);
+  }, [handleEscapeKey, setCanvasTool, zoomBy, zoomTo, fitBounds, pageBounds]);
 
   const effectiveFrameRect = useCallback((_id: string, frame: CanvasFrame) => {
     return { x: frame.x, y: frame.y, w: frame.w, h: frame.h };
@@ -1050,13 +1056,12 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
       label: string,
       cropRect: { x: number; y: number; width: number; height: number },
     ) => {
-      if (!selectedProjectId || typeof window.murasaki.canvas.captureCrop !== "function") {
+      if (!activeWorkspaceId || typeof window.murasaki.canvas.captureCrop !== "function") {
         return;
       }
       const captured = await window.murasaki.canvas
         .captureCrop({
-          projectId: selectedProjectId,
-          draftId: "main",
+          workspaceId: activeWorkspaceId,
           label,
           rect: {
             x: Math.max(0, Math.floor(cropRect.x)),
@@ -1080,7 +1085,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
           : prev,
       );
     },
-    [selectedProjectId],
+    [activeWorkspaceId],
   );
 
   const handleFrameCommentElement = useCallback(
@@ -1094,16 +1099,16 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
         | { sourceFile?: string; sourceLine?: number; componentName?: string }
         | null
         | undefined;
-      if (selectedProjectId && typeof window.murasaki.canvas.resolveElement === "function") {
+      if (activeWorkspaceId && typeof window.murasaki.canvas.resolveElement === "function") {
         resolved = await window.murasaki.canvas
           .resolveElement({
-            projectId: selectedProjectId,
-            draftId: "main",
+            workspaceId: activeWorkspaceId,
             selector: payload.selector,
             componentName: payload.componentName,
             productComponentId: payload.productComponentId,
             dataSource: payload.dataSource,
             debugStack: payload.debugStack,
+            ...(payload.bounds ? { bounds: payload.bounds } : {}),
           })
           .catch(() => null);
       }
@@ -1143,7 +1148,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
         });
       }
     },
-    [attachInlineCaptureCrop, selectedProjectId],
+    [attachInlineCaptureCrop, activeWorkspaceId],
   );
 
   const handleFrameCommentRegion = useCallback(
@@ -1347,12 +1352,6 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
   };
 
   const openPresentMode = (targetId?: string) => {
-    if (!targetId && activeDsLangSection && activeDsSnapshot) {
-      setPresentNav({ entries: [], idx: -1 });
-      setPresentDsLangSection(activeDsLangSection);
-      setPresentTool("interact");
-      return;
-    }
     const chosen =
       targetId ??
       selectedFrameId ??
@@ -1361,9 +1360,10 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
       null;
     if (!chosen) return;
     const frame = allFramesById.get(chosen);
-    const isDsFrame = isDsMode || Boolean(frame?.page.startsWith("__ds_"));
-    setPresentDsLangSection(null);
+    const isDsFrame = Boolean(frame?.page.startsWith("__ds_"));
+    stopTour();
     setPresentTool("interact");
+    setPresentationMode("focus");
     const frameTargets = resolveAppTargetsForFrame(frame);
     const defaultShell: FrameShell = isDsFrame
       ? "none"
@@ -1435,7 +1435,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
   }, [presentTargetId, stepPresentFrame]);
 
   const presentFrame = presentTargetId ? allFramesById.get(presentTargetId) : undefined;
-  const isPresentDsFrame = isDsMode || Boolean(presentFrame?.page.startsWith("__ds_"));
+  const isPresentDsFrame = Boolean(presentFrame?.page.startsWith("__ds_"));
   const effectivePresentShell: FrameShell = isPresentDsFrame ? "none" : presentShellOverride;
   const presentFrameTargets = useMemo(
     () => resolveAppTargetsForFrame(presentFrame),
@@ -1443,9 +1443,9 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
   );
   const compatibleShells = useMemo(
     () =>
-      isPresentDsFrame
-        ? ["none" as FrameShell]
-        : getCompatibleShellsForFrame(presentFrame, presentFrameTargets),
+      getCompatibleShellsForFrame(presentFrame, presentFrameTargets, {
+        isDesignSystemBoard: isPresentDsFrame,
+      }),
     [isPresentDsFrame, presentFrame, presentFrameTargets],
   );
   useEffect(() => {
@@ -1468,25 +1468,15 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
 
   const handleSelectPresentMenuItem = useCallback(
     (itemId: string) => {
-      if (itemId.startsWith("__ds_lang__:")) {
-        const sec = itemId.slice("__ds_lang__:".length) as DsFoundationSection;
-        setPresentNav({ entries: [], idx: -1 });
-        setPresentDsLangSection(sec);
-        setActiveCanvasPageId(itemId);
-        setPresentTool("interact");
-        return;
-      }
       const synthEntries = synthesizedFramesByPage.get(itemId);
       if (synthEntries && synthEntries.length > 0) {
         const firstFrameId = synthEntries[0]?.[0];
         if (firstFrameId) {
-          setPresentDsLangSection(null);
           navigatePresent(firstFrameId, undefined, false);
         }
         return;
       }
       if (allFramesById.has(itemId)) {
-        setPresentDsLangSection(null);
         navigatePresent(itemId, undefined, false);
         return;
       }
@@ -1494,33 +1484,15 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
         ([, f]) => f.page === itemId,
       )?.[0];
       if (firstOnPage) {
-        setPresentDsLangSection(null);
         navigatePresent(firstOnPage, undefined, false);
       }
     },
-    [
-      synthesizedFramesByPage,
-      allFramesById,
-      canvasDoc?.frames,
-      navigatePresent,
-      setActiveCanvasPageId,
-    ],
+    [synthesizedFramesByPage, allFramesById, canvasDoc?.frames, navigatePresent],
   );
 
-  const presentActiveTreeId = presentDsLangSection
-    ? `__ds_lang__:${presentDsLangSection}`
-    : presentFrame?.page.startsWith("__ds_")
-      ? presentFrame.page
-      : presentTargetId;
-
-  const closePresentMode = () => {
-    stopWalkthrough();
-    setPresentNav({ entries: [], idx: -1 });
-    setPresentDsLangSection(null);
-    setPresentTool("interact");
-    setInlineDraft(null);
-    setInlineCommentText("");
-  };
+  const presentActiveTreeId = presentFrame?.page.startsWith("__ds_")
+    ? presentFrame.page
+    : presentTargetId;
 
   const activeComments = comments.filter((c) => c.status !== "closed");
   const closedComments = comments.filter((c) => c.status === "closed");
@@ -1544,7 +1516,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     [choiceGroups, selectedChoices],
   );
   const isTurnBusy =
-    acpConnecting || Boolean(selectedProjectId && acpSessions[selectedProjectId]?.isRunning);
+    acpConnecting || Boolean(activeWorkspaceId && acpSessions[activeWorkspaceId]?.isRunning);
   const choiceGroupsSig = useMemo(
     () => choiceGroups.map(([gid, g]) => `${gid}:${g.frames.join(",")}`).join("|"),
     [choiceGroups],
@@ -1559,7 +1531,6 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
       frameId: string;
       recommended?: boolean;
     }> = [];
-    const lines: string[] = [];
     for (const [gid, g] of choiceGroups) {
       const pickedId = selectedChoices[gid] ?? g.recommend ?? null;
       if (!pickedId) continue;
@@ -1572,26 +1543,18 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
         frameId: pickedId,
         ...(isRec ? { recommended: true } : {}),
       });
-      lines.push(`- ${g.title}：选择「${frameTitle} (${pickedId})」${isRec ? " [推荐]" : ""}`);
     }
     if (cardItems.length === 0) return;
-    const payload = [
-      `<!-- murasaki:choice-card ${JSON.stringify({ items: cardItems })} -->`,
-      "我在画布上确认了以下设计方案选择：",
-      ...lines,
-      "",
-      "请保留选中的方案作为主线继续推进，并清理或归档其余候选画板。",
-    ].join("\n");
     setSubmittedChoiceSig(choiceGroupsSig);
     setSidebarOpen(true);
-    void sendAcpPrompt(payload);
+    void dispatchAgentAction({ type: "canvas-choice", items: cardItems });
   }, [
     canvasDoc,
     choiceGroups,
     choiceGroupsSig,
+    dispatchAgentAction,
     isChoiceLocked,
     selectedChoices,
-    sendAcpPrompt,
     setSidebarOpen,
   ]);
 
@@ -1605,12 +1568,147 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
         },
       }
     : null;
+  const presentDsLanguageFrame = presentTargetId
+    ? dsLanguageFrameById.get(presentTargetId)
+    : undefined;
+  const presentBuiltinBoardSrc =
+    presentDsLanguageFrame && activeServer
+      ? buildBuiltinBoardUrl(
+          activeServer.url,
+          presentDsLanguageFrame.dsId,
+          presentDsLanguageFrame.section,
+          locale,
+          dsBoardRev,
+        )
+      : null;
+  const presentFrameRenderKey = `${presentTargetId ?? ""}::${presentBuiltinBoardSrc ?? presentRenderTarget?.file ?? ""}::${presentRenderTarget?.export ?? ""}`;
+  const presentFrameReady =
+    Boolean(presentTargetId) && presentFrameReadyKey === presentFrameRenderKey;
   const canPresentBack = presentNav.idx > 0;
   const canPresentForward = presentNav.idx >= 0 && presentNav.idx < presentNav.entries.length - 1;
   const showGestureShield = isHandActive || gesturing;
-  const isPresentIframe = Boolean(presentTargetId && activeServer && presentRenderTarget);
-  const isPresentDsLang = Boolean(presentDsLangSection && activeDsSnapshot);
-  const isPresentOpen = isPresentIframe || isPresentDsLang;
+  const isPresentIframe = Boolean(
+    presentTargetId && activeServer && (presentRenderTarget || presentBuiltinBoardSrc),
+  );
+  const isPresentOpen = isPresentIframe;
+
+  const activeTourFlow = useMemo(
+    () => (tourFlowId ? (presentationFlows.find((flow) => flow.id === tourFlowId) ?? null) : null),
+    [presentationFlows, tourFlowId],
+  );
+  const activeTourStep =
+    activeTourFlow && tourStepIndex >= 0 ? (activeTourFlow.steps[tourStepIndex] ?? null) : null;
+  const activeTourNarrate = activeTourStep
+    ? activeTourStep.narrate ||
+      (activeTourStep.navigate
+        ? `Navigate to "${activeTourStep.navigate}"`
+        : `${activeTourStep.action ?? "act"} on "${activeTourStep.ref ?? ""}"`)
+    : "";
+  const tourStepNavigate = activeTourStep?.navigate;
+  const tourStepProps = activeTourStep?.props;
+  const tourStepRef = activeTourStep?.ref;
+  const tourStepAction = activeTourStep?.action;
+  const tourStepArgs = activeTourStep?.args;
+  const tourStepDelayMs = activeTourStep?.delayMs;
+
+  useEffect(() => {
+    void activeWorkspaceId;
+    setPresentNav({ entries: [], idx: -1 });
+    setPresentShellOverride("none");
+    setPresentTool("interact");
+    setPresentFrameHovered(false);
+    setPresentFrameReadyKey(null);
+    setReadyFrameIds({});
+    setSelectedChoices({});
+    setSubmittedChoiceSig(null);
+    setCommentAnchorRectsByFrame({});
+    setExpandedCommentById({});
+    setHoveredFrameId(null);
+    setCommentText("");
+    setShowClosedComments(false);
+    setAttachment(null);
+    setInlineDraft(null);
+    setInlineCommentText("");
+    setWorldDrag(null);
+    setReplyDraftByCommentId({});
+    setEditingCommentId(null);
+    setEditingCommentBody("");
+    setDsBoardRev(0);
+    stopTour();
+  }, [activeWorkspaceId, stopTour]);
+
+  // Step navigation for flows.json Tour.
+  useEffect(() => {
+    if (!tourFlowId || !tourStepNavigate) return;
+    navigatePresent(tourStepNavigate, tourStepProps, false);
+  }, [tourFlowId, tourStepNavigate, tourStepProps, navigatePresent]);
+
+  // Highlight current tour target inside the preview frame and run step actions.
+  useEffect(() => {
+    if (!activeTourFlow || !activeTourStep || !presentTargetId || !presentFrameReady) return;
+    if (tourStepRef) {
+      presentFrameRef.current?.tourHighlight(tourStepRef, activeTourNarrate);
+    } else {
+      presentFrameRef.current?.tourClear();
+    }
+    if (tourStepRef && tourStepAction) {
+      const stepKey = `${activeTourFlow.id}:${tourStepIndex}:${presentTargetId}:${tourStepRef}:${tourStepAction}`;
+      if (tourExecutedKeyRef.current === stepKey) return;
+      tourExecutedKeyRef.current = stepKey;
+      void (async () => {
+        const res = await presentFrameRef.current?.agentAct([
+          { ref: tourStepRef, action: tourStepAction, args: tourStepArgs },
+        ]);
+        if (!res) return;
+        if (!res.ok) {
+          setTourError(res.error ?? t("canvas.actionFailed"));
+          setTourAutoPlay(false);
+        }
+      })();
+    }
+  }, [
+    activeTourFlow,
+    activeTourStep,
+    activeTourNarrate,
+    presentTargetId,
+    presentFrameReady,
+    tourStepRef,
+    tourStepAction,
+    tourStepArgs,
+    tourStepIndex,
+    t,
+  ]);
+
+  // Automatic tour playback pauses on step-error and stops at the last step.
+  useEffect(() => {
+    if (!activeTourFlow || !activeTourStep || !tourAutoPlay || tourError || !presentFrameReady) {
+      return;
+    }
+    const total = activeTourFlow.steps.length;
+    const delay = Math.max(250, tourStepDelayMs ?? 1600);
+    const timer = window.setTimeout(() => {
+      if (tourStepIndex >= total - 1) {
+        setTourAutoPlay(false);
+        return;
+      }
+      setTourStepIndex((prev) => Math.min(total - 1, prev + 1));
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [
+    activeTourFlow,
+    activeTourStep,
+    tourAutoPlay,
+    tourError,
+    presentFrameReady,
+    tourStepIndex,
+    tourStepDelayMs,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      presentFrameRef.current?.tourClear();
+    };
+  }, []);
 
   const rightDrawerNode = rightDrawer ? (
     <aside
@@ -1689,8 +1787,12 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
           activeCommentId={activeCommentId}
           onToggleCommentChecked={toggleCommentChecked}
           onSelectComment={setActiveCommentId}
-          onRunEditComment={(prompt) => {
-            void sendAcpPrompt(prompt);
+          onRunEditComment={(prompt, commentId) => {
+            setSidebarOpen(true);
+            void dispatchAgentAction(
+              { type: "review-comments", commentIds: [commentId] },
+              { text: prompt },
+            );
           }}
           onToggleCommentStatus={toggleCommentStatus}
           onDeleteComment={deleteComment}
@@ -1718,7 +1820,8 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
             setSidebarOpen(true);
             if (checkedCommentIds.length > 0) {
               void dispatchAgentAction({
-                intent: { type: "review-comments", commentIds: [...checkedCommentIds] },
+                type: "review-comments",
+                commentIds: [...checkedCommentIds],
               });
             }
           }}
@@ -1727,7 +1830,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     </aside>
   ) : null;
 
-  if (!activeAssetId) {
+  if (!activeWorkspaceId) {
     return (
       <div className="canvas-dot-grid flex h-full flex-1 flex-col items-center justify-center p-8">
         <div className="flex max-w-sm flex-col items-center gap-3 rounded-xl border bg-card p-6 text-center shadow-xs">
@@ -1744,7 +1847,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     );
   }
 
-  if ((!isDsMode && !canvasDoc) || (isDsMode && !dsInspection)) {
+  if (!canvasDoc) {
     return (
       <div className="canvas-dot-grid flex h-full flex-1 flex-col items-center justify-center p-8">
         <div className="flex items-center gap-2 rounded-xl border bg-card px-4 py-2.5 text-xs text-muted-foreground shadow-xs">
@@ -1808,161 +1911,182 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
               : "cursor-default",
         )}
       >
-        {/* Top-Left Floating Studio Chrome Pill */}
-        <div
-          data-canvas-chrome
-          onPointerDown={(e) => e.stopPropagation()}
-          className="studio-pill absolute top-3 left-3 z-20 flex h-10 items-center gap-1 rounded-xl px-1.5"
-        >
-          <CanvasPageTreeMenu
-            pages={treePages}
-            apps={projectApps}
-            currentPageId={currentPageId}
-            onSelectPage={setActiveCanvasPageId}
-            onMenuOpenChange={(open) => {
-              if (!open) menuClosedAtRef.current = Date.now();
-            }}
-            fallbackLabel={t("canvas.overviewFallback")}
-          />
+        {/* Top-Left Floating Studio Chrome Pill (hidden when the workspace canvas is empty) */}
+        {!isEmptyCanvas && (
+          <div
+            data-canvas-chrome
+            onPointerDown={(e) => e.stopPropagation()}
+            className="studio-pill absolute top-3 left-3 z-20 flex h-10 items-center gap-1 rounded-xl px-2"
+          >
+            <CanvasPageTreeMenu
+              pages={treePages}
+              apps={workspaceApps}
+              currentPageId={currentPageId}
+              onSelectPage={setActiveCanvasPageId}
+              onMenuOpenChange={(open) => {
+                if (!open) menuClosedAtRef.current = Date.now();
+              }}
+              fallbackLabel={t("canvas.overviewFallback")}
+            />
 
-          <span className="mx-0.5 h-4 w-px bg-border" />
+            <span className="mx-0.5 h-4 w-px bg-border" />
 
-          {(
-            [
-              { id: "interact", icon: MousePointer2Icon, label: "交互 (V)" },
-              { id: "hand", icon: HandIcon, label: t("canvas.toolHand") },
-              { id: "inspect", icon: CrosshairIcon, label: t("canvas.toolInspect") },
-              { id: "comment", icon: MessageCirclePlusIcon, label: t("canvas.toolComment") },
-            ] as Array<{ id: CanvasTool; icon: typeof HandIcon; label: string }>
-          ).map((tool) => {
-            const Icon = tool.icon;
-            const active =
-              (tool.id === "hand" && isHandActive) ||
-              (tool.id !== "hand" && !isHandActive && canvasTool === tool.id);
-            return (
-              <button
-                key={tool.id}
-                type="button"
-                data-canvas-tool={tool.id}
-                title={tool.label}
-                aria-label={tool.label}
-                aria-pressed={active}
-                onClick={() => setCanvasTool(tool.id)}
-                className={cn(
-                  "flex size-7 items-center justify-center rounded-lg transition-colors",
-                  active
-                    ? "bg-accent text-foreground"
-                    : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
-                )}
-              >
-                <Icon className="size-3.5" />
-              </button>
-            );
-          })}
-        </div>
+            {(
+              [
+                { id: "interact", icon: MousePointer2Icon, label: "交互 (V)" },
+                { id: "hand", icon: HandIcon, label: t("canvas.toolHand") },
+                { id: "inspect", icon: CrosshairIcon, label: t("canvas.toolInspect") },
+                { id: "comment", icon: MessageCirclePlusIcon, label: t("canvas.toolComment") },
+              ] as Array<{ id: CanvasTool; icon: typeof HandIcon; label: string }>
+            ).map((tool) => {
+              const Icon = tool.icon;
+              const active =
+                (tool.id === "hand" && isHandActive) ||
+                (tool.id !== "hand" && !isHandActive && canvasTool === tool.id);
+              return (
+                <button
+                  key={tool.id}
+                  type="button"
+                  data-canvas-tool={tool.id}
+                  title={tool.label}
+                  aria-label={tool.label}
+                  aria-pressed={active}
+                  onClick={() => setCanvasTool(tool.id)}
+                  className={cn(
+                    "flex size-7 items-center justify-center rounded-lg transition-colors",
+                    active
+                      ? "bg-accent text-foreground"
+                      : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+                  )}
+                >
+                  <Icon className="size-3.5" />
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {isEmptyCanvas && (
+          <div
+            data-canvas-empty-state
+            className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-8"
+          >
+            <div className="flex max-w-sm flex-col items-center gap-2.5 text-center">
+              <span className="flex size-11 items-center justify-center rounded-2xl border bg-card/85 text-muted-foreground shadow-2xs">
+                <FrameIcon className="size-5" />
+              </span>
+              <div className="text-sm font-medium text-foreground">{t("canvas.emptyTitle")}</div>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {t("canvas.emptyDesc")}
+              </p>
+            </div>
+          </div>
+        )}
 
         {/* Top-Right Floating Zoom, Inspect, Comments & Present Pill */}
-        <div
-          data-canvas-chrome
-          onPointerDown={(e) => e.stopPropagation()}
-          className="studio-pill absolute top-3 right-3 z-20 flex h-10 items-center gap-1 rounded-xl px-1.5"
-        >
-          {/* Zoom Dropdown */}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                className="flex h-7 items-center gap-1 rounded-lg px-2 text-xs text-foreground transition-colors hover:bg-accent"
-                title={t("canvas.zoomTooltip")}
+        {!isEmptyCanvas && (
+          <div
+            data-canvas-chrome
+            onPointerDown={(e) => e.stopPropagation()}
+            className="studio-pill absolute top-3 right-3 z-20 flex h-10 items-center gap-1 rounded-xl px-1.5"
+          >
+            {/* Zoom Dropdown */}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  className="flex h-7 items-center gap-1 rounded-lg px-2 text-xs text-foreground transition-colors hover:bg-accent"
+                  title={t("canvas.zoomTooltip")}
+                >
+                  <span className="w-9 text-right font-mono tabular-nums">
+                    {Math.round(view.k * 100)}%
+                  </span>
+                  <ChevronDownIcon className="size-3 text-muted-foreground" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="end"
+                className="w-44"
+                onCloseAutoFocus={(e) => e.preventDefault()}
               >
-                <span className="w-9 text-right font-mono tabular-nums">
-                  {Math.round(view.k * 100)}%
-                </span>
-                <ChevronDownIcon className="size-3 text-muted-foreground" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent
-              align="end"
-              className="w-44"
-              onCloseAutoFocus={(e) => e.preventDefault()}
+                <DropdownMenuItem onClick={() => zoomBy(1.2)} className="justify-between">
+                  {t("canvas.zoomIn")} <Kbd>⌘ +</Kbd>
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => zoomBy(1 / 1.2)} className="justify-between">
+                  {t("canvas.zoomOut")} <Kbd>⌘ −</Kbd>
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => fitBounds(pageBounds)} className="justify-between">
+                  {t("canvas.fitAll")} <Kbd>⇧ 1</Kbd>
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => zoomTo(1)} className="justify-between">
+                  {t("canvas.actualSize")} <Kbd>⇧ 0</Kbd>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+
+            <span className="h-4 w-px bg-border" />
+
+            {/* Collapsible Right Inspector Sidebar Toggle (D11/D12) */}
+            <button
+              type="button"
+              data-inspect-drawer-toggle
+              onClick={() => setRightDrawer(rightDrawer === "inspect" ? null : "inspect")}
+              title="元素检视与 AI 上下文"
+              aria-pressed={rightDrawer === "inspect"}
+              className={cn(
+                "relative flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs transition-colors",
+                rightDrawer === "inspect"
+                  ? "bg-accent font-medium text-foreground"
+                  : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+              )}
             >
-              <DropdownMenuItem onClick={() => zoomBy(1.2)} className="justify-between">
-                {t("canvas.zoomIn")} <Kbd>⌘ +</Kbd>
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => zoomBy(1 / 1.2)} className="justify-between">
-                {t("canvas.zoomOut")} <Kbd>⌘ −</Kbd>
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => fitBounds(pageBounds)} className="justify-between">
-                {t("canvas.fitAll")} <Kbd>⇧ 1</Kbd>
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => zoomTo(1)} className="justify-between">
-                {t("canvas.actualSize")} <Kbd>⇧ 0</Kbd>
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+              <CrosshairIcon className="size-3.5" />
+              <span>检视</span>
+              {selectedElements.length > 0 && (
+                <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-[#0D99FF] px-1 text-[10px] font-semibold tabular-nums text-white">
+                  {selectedElements.length}
+                </span>
+              )}
+            </button>
 
-          <span className="h-4 w-px bg-border" />
+            {/* Focused Comments Drawer Toggle with Active Count Badge */}
+            <button
+              type="button"
+              data-comments-drawer-toggle
+              onClick={() => setRightDrawer(rightDrawer === "comments" ? null : "comments")}
+              title={t("canvas.toggleInspector")}
+              aria-pressed={rightDrawer === "comments"}
+              className={cn(
+                "relative flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs transition-colors",
+                rightDrawer === "comments"
+                  ? "bg-accent font-medium text-foreground"
+                  : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+              )}
+            >
+              <MessageSquareIcon className="size-3.5" />
+              <span>{t("canvas.commentsPill")}</span>
+              {activeComments.length > 0 && (
+                <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold tabular-nums text-primary-foreground">
+                  {activeComments.length}
+                </span>
+              )}
+            </button>
 
-          {/* Collapsible Right Inspector Sidebar Toggle (D11/D12) */}
-          <button
-            type="button"
-            data-inspect-drawer-toggle
-            onClick={() => setRightDrawer(rightDrawer === "inspect" ? null : "inspect")}
-            title="元素检视与 AI 上下文"
-            aria-pressed={rightDrawer === "inspect"}
-            className={cn(
-              "relative flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs transition-colors",
-              rightDrawer === "inspect"
-                ? "bg-accent font-medium text-foreground"
-                : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
-            )}
-          >
-            <CrosshairIcon className="size-3.5" />
-            <span>检视</span>
-            {selectedElements.length > 0 && (
-              <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-[#0D99FF] px-1 text-[10px] font-semibold tabular-nums text-white">
-                {selectedElements.length}
-              </span>
-            )}
-          </button>
+            <span className="h-4 w-px bg-border" />
 
-          {/* Focused Comments Drawer Toggle with Active Count Badge */}
-          <button
-            type="button"
-            data-comments-drawer-toggle
-            onClick={() => setRightDrawer(rightDrawer === "comments" ? null : "comments")}
-            title={t("canvas.toggleInspector")}
-            aria-pressed={rightDrawer === "comments"}
-            className={cn(
-              "relative flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs transition-colors",
-              rightDrawer === "comments"
-                ? "bg-accent font-medium text-foreground"
-                : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
-            )}
-          >
-            <MessageSquareIcon className="size-3.5" />
-            <span>{t("canvas.commentsPill")}</span>
-            {activeComments.length > 0 && (
-              <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold tabular-nums text-primary-foreground">
-                {activeComments.length}
-              </span>
-            )}
-          </button>
-
-          <span className="h-4 w-px bg-border" />
-
-          {/* Figma-style Dedicated Present Button (Interactive Prototype Mode) */}
-          <Button
-            size="xs"
-            disabled={!activeServer && !(activeDsLangSection && activeDsSnapshot)}
-            onClick={() => openPresentMode()}
-            title={t("canvas.presentTooltip")}
-            className="h-7 gap-1 rounded-lg px-2.5"
-          >
-            <PlayIcon className="size-3 fill-current" />
-            {t("canvas.present")}
-          </Button>
-        </div>
+            {/* Figma-style Dedicated Present Button (Interactive Prototype Mode) */}
+            <Button
+              size="xs"
+              disabled={!activeServer}
+              onClick={() => openPresentMode()}
+              title={t("canvas.presentTooltip")}
+              className="h-7 gap-1 rounded-lg px-2.5"
+            >
+              <PlayIcon className="size-3 fill-current" />
+              {t("canvas.present")}
+            </Button>
+          </div>
+        )}
 
         {/* GPU-Transformed Infinite World */}
         <div
@@ -2080,70 +2204,22 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
             </svg>
           )}
 
-          {/* Live Canvas Design Language Boards — unified frame chrome (D17) */}
-          {activeDsLangSection && activeDsSnapshot && (
-            <div
-              data-canvas-frame={`__ds_lang__:${activeDsLangSection}`}
-              data-ds-language-board={activeDsLangSection}
-              className="relative w-[920px]"
-              onPointerDown={(e) => {
-                if (!isHandActive) e.stopPropagation();
-              }}
-            >
-              <div
-                data-frame-interactive
-                className="absolute right-0 -top-11 left-0 flex h-9 items-center justify-between gap-2"
-              >
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <span className="truncate text-[16px] font-medium text-foreground">
-                    {currentPage?.name ?? "设计语言"}
-                  </span>
-                  <span className="truncate font-mono text-[13px] text-muted-foreground/75">
-                    tokens.json
-                  </span>
-                </div>
-                <div
-                  className="pointer-events-auto flex shrink-0 items-center gap-1"
-                  style={
-                    view.k < 0.75
-                      ? {
-                          transform: `scale(${Math.min(2.2, 1 / Math.max(view.k, 0.35))})`,
-                          transformOrigin: "right center",
-                        }
-                      : undefined
-                  }
-                  onPointerDown={(e) => e.stopPropagation()}
-                >
-                  <button
-                    type="button"
-                    onClick={() => openPresentMode()}
-                    title={t("canvas.openPresentTooltip")}
-                    className="flex size-6 cursor-pointer items-center justify-center rounded-md border bg-card text-muted-foreground transition-colors hover:text-foreground"
-                  >
-                    <Maximize2Icon className="size-3" />
-                  </button>
-                </div>
-              </div>
-              <div className="rounded-2xl border border-border/70 bg-card px-12 py-10 shadow-sm">
-                <DsFoundationPages
-                  section={activeDsLangSection}
-                  snapshot={activeDsSnapshot}
-                  flatTokens={flatDsTokens}
-                  tokenSources={projectResolvedDs?.tokenSources ?? {}}
-                  showSourceBadges={!isDsMode}
-                  components={resolvedDsComponents}
-                  hideNavigation
-                  onNavigate={handleDsFoundationNavigate}
-                  onOpenExport={() => undefined}
-                />
-              </div>
-            </div>
-          )}
-
           {/* Live Preview Frames (Unified SandboxRenderer: UI = f(props), isolated per frame) */}
           {pageFrames.map(([frameId, frame]) => {
             const rect = effectiveFrameRect(frameId, frame);
             const visible = isFrameVisible(rect);
+            const dsLangFrame = dsLanguageFrameById.get(frameId);
+            const builtinBoardSrc =
+              dsLangFrame && activeServer
+                ? buildBuiltinBoardUrl(
+                    activeServer.url,
+                    dsLangFrame.dsId,
+                    dsLangFrame.section,
+                    locale,
+                    dsBoardRev,
+                  )
+                : null;
+            const frameReady = Boolean(readyFrameIds[frameId]);
             const isSelected = selectedFrameId === frameId;
             const choiceMeta = choiceGroupByFrameId.get(frameId);
             const isChosenOption = Boolean(
@@ -2248,7 +2324,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                       </span>
                     )}
                     <span className="truncate font-mono text-[13px] text-muted-foreground/75">
-                      {frame.file}
+                      {dsLangFrame ? `${dsLangFrame.dsId} · ${dsLangFrame.section}` : frame.file}
                     </span>
                   </div>
 
@@ -2300,14 +2376,16 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                       {(() => {
                         const sandboxNode = (
                           <SandboxRenderer
+                            key={`${frameId}::${builtinBoardSrc ?? frame.file}`}
                             ref={(handle) => {
                               if (handle) frameHandlesRef.current.set(frameId, handle);
                               else frameHandlesRef.current.delete(frameId);
                             }}
                             serverUrl={activeServer.url}
-                            target={frame}
-                            source={frameSourceById.get(frameId)}
-                            appId={resolveEffectiveAppId(frame)}
+                            {...(builtinBoardSrc
+                              ? { src: builtinBoardSrc }
+                              : { target: frame, source: frameSourceById.get(frameId) })}
+                            appId={builtinBoardSrc ? undefined : resolveEffectiveAppId(frame)}
                             mode={frameModeById.get(frameId) ?? "canvas"}
                             title={frame.title}
                             selectionMode={canvasTool === "inspect"}
@@ -2329,6 +2407,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                             commentAnchors={frameCommentAnchors}
                             interactive={!showGestureShield}
                             className="h-full w-full border-0 bg-white"
+                            onReady={() => markFrameReady(frameId)}
                             onSelectElement={(payload) => {
                               if (canvasTool !== "inspect") return;
                               setSelectedFrameId(frameId);
@@ -2352,7 +2431,9 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                               }));
                             }}
                             onNavigateIntent={handleCanvasNavigateIntent}
-                            onRequestAgentFix={handleRequestAgentFix}
+                            onRequestAgentFix={(payload) =>
+                              handleRequestAgentFix({ ...payload, frameId })
+                            }
                             onHostKey={handleHostKey}
                             onHostWheel={handleForwardedWheel}
                           />
@@ -2394,6 +2475,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                           )}
                         />
                       )}
+                      <ColdStartCover previewDataUrl={workspacePreviewDataUrl} ready={frameReady} />
                     </>
                   ) : (
                     <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-card p-8 text-center">
@@ -2404,6 +2486,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                       {!activeServer && (
                         <Loader2Icon className="size-4 animate-spin text-muted-foreground" />
                       )}
+                      <ColdStartCover previewDataUrl={workspacePreviewDataUrl} ready={false} />
                     </div>
                   )}
                 </div>
@@ -2442,9 +2525,12 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                               onReply={(cid, body) => {
                                 void replyComment(cid, { body });
                               }}
-                              onRunEdit={(prompt) => {
+                              onRunEdit={(prompt, commentId) => {
                                 setSidebarOpen(true);
-                                void sendAcpPrompt(prompt);
+                                void dispatchAgentAction(
+                                  { type: "review-comments", commentIds: [commentId] },
+                                  { text: prompt },
+                                );
                               }}
                               onToggleStatus={toggleCommentStatus}
                               onDelete={deleteComment}
@@ -2547,9 +2633,12 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                               onReply={(cid, body) => {
                                 void replyComment(cid, { body });
                               }}
-                              onRunEdit={(prompt) => {
+                              onRunEdit={(prompt, commentId) => {
                                 setSidebarOpen(true);
-                                void sendAcpPrompt(prompt);
+                                void dispatchAgentAction(
+                                  { type: "review-comments", commentIds: [commentId] },
+                                  { text: prompt },
+                                );
                               }}
                               onToggleStatus={toggleCommentStatus}
                               onDelete={deleteComment}
@@ -2682,7 +2771,8 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
         </div>
 
         {/* Unified Screen-Projected Inline Comment Popover (always above frames, clamped inside viewport) */}
-        {inlineDraft &&
+        {!isPresentOpen &&
+          inlineDraft &&
           inlineDraft.worldX !== undefined &&
           inlineDraft.worldY !== undefined &&
           (() => {
@@ -2755,7 +2845,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
         {isPresentOpen && (
           <section
             data-canvas-chrome
-            aria-label={isPresentDsLang ? "设计语言聚焦预览" : t("canvas.presentAria")}
+            aria-label={t("canvas.presentAria")}
             className="absolute inset-0 z-30 flex flex-col bg-background"
           >
             {/* Top-Left Focused Preview Pill (Unified CanvasPageTreeMenu + Tools + Shell-Only Switcher) */}
@@ -2766,7 +2856,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
             >
               <CanvasPageTreeMenu
                 pages={presentTreePages}
-                apps={projectApps}
+                apps={workspaceApps}
                 currentPageId={presentActiveTreeId}
                 onSelectPage={handleSelectPresentMenuItem}
                 onMenuOpenChange={(open) => {
@@ -2875,8 +2965,10 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                 </>
               )}
 
-              {isPresentDsLang && (
-                <span className="font-mono text-[11px] text-muted-foreground">tokens.json</span>
+              {presentDsLanguageFrame && (
+                <span className="font-mono text-[11px] text-muted-foreground">
+                  {presentDsLanguageFrame.dsId} · {presentDsLanguageFrame.section}
+                </span>
               )}
             </div>
 
@@ -2932,16 +3024,13 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
 
               {isPresentIframe &&
                 presentationFlows.length > 0 &&
-                (activeFlowId ? (
-                  <Button size="xs" variant="destructive" onClick={stopWalkthrough}>
-                    <SquareIcon data-icon="inline-start" /> {t("canvas.stopWalkthrough")}
-                  </Button>
-                ) : presentationFlows.length === 1 ? (
+                !tourFlowId &&
+                (presentationFlows.length === 1 ? (
                   <Button
                     size="xs"
                     onClick={() => {
                       const first = presentationFlows[0];
-                      if (first) void runWalkthrough(first.id);
+                      if (first) startTour(first.id);
                     }}
                   >
                     <PlayIcon data-icon="inline-start" /> {t("canvas.playWalkthrough")}
@@ -2956,10 +3045,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="w-60">
                       {presentationFlows.map((flow) => (
-                        <DropdownMenuItem
-                          key={flow.id}
-                          onClick={() => void runWalkthrough(flow.id)}
-                        >
+                        <DropdownMenuItem key={flow.id} onClick={() => startTour(flow.id)}>
                           <PlayIcon className="size-3.5" />
                           <span className="truncate">{flow.title}</span>
                         </DropdownMenuItem>
@@ -2976,23 +3062,10 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
             </div>
 
             <div className="flex min-h-0 flex-1 overflow-hidden">
-              {isPresentDsLang && presentDsLangSection && activeDsSnapshot ? (
-                <div className="canvas-dot-grid min-h-0 flex-1 overflow-y-auto px-8 pt-16 pb-8">
-                  <div className="mx-auto max-w-[960px] rounded-2xl border border-border/70 bg-card px-12 py-10 shadow-sm">
-                    <DsFoundationPages
-                      section={presentDsLangSection}
-                      snapshot={activeDsSnapshot}
-                      flatTokens={flatDsTokens}
-                      tokenSources={projectResolvedDs?.tokenSources ?? {}}
-                      showSourceBadges={!isDsMode}
-                      components={resolvedDsComponents}
-                      hideNavigation
-                      onNavigate={handleDsFoundationNavigate}
-                      onOpenExport={() => undefined}
-                    />
-                  </div>
-                </div>
-              ) : isPresentIframe && presentTargetId && activeServer && presentRenderTarget ? (
+              {isPresentIframe &&
+              presentTargetId &&
+              activeServer &&
+              (presentRenderTarget || presentBuiltinBoardSrc) ? (
                 <div
                   ref={setPresentStageEl}
                   className={cn(
@@ -3079,12 +3152,20 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                               onMouseLeave={() => setPresentFrameHovered(false)}
                             >
                               <SandboxRenderer
-                                key={`${presentTargetId}::${presentRenderTarget.file}::${presentRenderTarget.export ?? ""}`}
+                                key={presentFrameRenderKey}
                                 ref={presentFrameRef}
                                 serverUrl={activeServer.url}
-                                target={presentRenderTarget}
-                                source={frameSourceById.get(presentTargetId)}
-                                appId={resolveEffectiveAppId(presentFrame)}
+                                {...(presentBuiltinBoardSrc
+                                  ? { src: presentBuiltinBoardSrc }
+                                  : {
+                                      target: presentRenderTarget ?? undefined,
+                                      source: frameSourceById.get(presentTargetId),
+                                    })}
+                                appId={
+                                  presentBuiltinBoardSrc
+                                    ? undefined
+                                    : resolveEffectiveAppId(presentFrame)
+                                }
                                 mode="present"
                                 title={
                                   presentFrame
@@ -3109,6 +3190,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                                 frozen={isPresentFrozen}
                                 commentAnchors={presentCommentAnchors}
                                 interactive
+                                onReady={() => setPresentFrameReadyKey(presentFrameRenderKey)}
                                 onSelectElement={(payload) => {
                                   if (presentTool !== "inspect") return;
                                   setSelectedFrameId(presentTargetId);
@@ -3152,14 +3234,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                                   if (ev.phase !== "down") return;
                                   const lower = ev.key.toLowerCase();
                                   if (ev.key === "Escape") {
-                                    if (inlineDraft) {
-                                      setInlineDraft(null);
-                                      setInlineCommentText("");
-                                    } else if (presentTool !== "interact") {
-                                      setPresentTool("interact");
-                                    } else {
-                                      closePresentMode();
-                                    }
+                                    handleEscapeKey();
                                   } else if (lower === "v" || ev.code === "KeyV") {
                                     setPresentTool("interact");
                                   } else if (lower === "i" || ev.code === "KeyI") {
@@ -3172,8 +3247,18 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                                     stepPresentFrame(-1);
                                   }
                                 }}
-                                onRequestAgentFix={handleRequestAgentFix}
+                                onRequestAgentFix={(payload) =>
+                                  handleRequestAgentFix({ ...payload, frameId: presentTargetId })
+                                }
+                                onTourStepError={(payload) => {
+                                  setTourError(payload.message);
+                                  setTourAutoPlay(false);
+                                }}
                                 className="h-full w-full border-0"
+                              />
+                              <ColdStartCover
+                                previewDataUrl={workspacePreviewDataUrl}
+                                ready={presentFrameReady}
                               />
 
                               {/* Fullscreen Comment Pins & Region Boxes */}
@@ -3211,9 +3296,12 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                                           onReply={(cid, body) => {
                                             void replyComment(cid, { body });
                                           }}
-                                          onRunEdit={(prompt) => {
+                                          onRunEdit={(prompt, commentId) => {
                                             setSidebarOpen(true);
-                                            void sendAcpPrompt(prompt);
+                                            void dispatchAgentAction(
+                                              { type: "review-comments", commentIds: [commentId] },
+                                              { text: prompt },
+                                            );
                                           }}
                                           onToggleStatus={toggleCommentStatus}
                                           onDelete={deleteComment}
@@ -3327,9 +3415,12 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                                           onReply={(cid, body) => {
                                             void replyComment(cid, { body });
                                           }}
-                                          onRunEdit={(prompt) => {
+                                          onRunEdit={(prompt, commentId) => {
                                             setSidebarOpen(true);
-                                            void sendAcpPrompt(prompt);
+                                            void dispatchAgentAction(
+                                              { type: "review-comments", commentIds: [commentId] },
+                                              { text: prompt },
+                                            );
                                           }}
                                           onToggleStatus={toggleCommentStatus}
                                           onDelete={deleteComment}
@@ -3355,7 +3446,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                     );
                   })()}
 
-                  {orderedPresentFrames.length > 1 && !flowStepState && (
+                  {orderedPresentFrames.length > 1 && !activeTourFlow && (
                     <div className="pointer-events-auto absolute bottom-5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border/70 bg-card/92 px-2 py-1 text-xs shadow-lg backdrop-blur-md">
                       <button
                         type="button"
@@ -3386,34 +3477,90 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                     </div>
                   )}
 
-                  {flowStepState && (
-                    <div className="pointer-events-auto absolute bottom-6 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-xl bg-dock px-4 py-2.5 text-xs text-dock-foreground shadow-xl">
-                      <span
-                        className={cn(
-                          "size-2 shrink-0 rounded-full",
-                          flowStepState.status === "error"
-                            ? "bg-destructive"
-                            : flowStepState.status === "done"
-                              ? "bg-live"
-                              : "animate-pulse bg-primary",
-                        )}
-                      />
-                      <span className="font-mono tabular-nums text-white/70">
-                        {flowStepState.index}/{flowStepState.total}
-                      </span>
-                      <span className="max-w-md truncate font-medium">
-                        {flowStepState.error
-                          ? `${flowStepState.narrate} — ${flowStepState.error}`
-                          : flowStepState.narrate}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setFlowStepState(null)}
-                        className="rounded p-0.5 text-white/60 hover:bg-white/10 hover:text-white"
-                        aria-label={t("canvas.dismissWalkthrough")}
+                  {activeTourFlow && activeTourStep && (
+                    <div className="pointer-events-none absolute inset-x-0 bottom-5 z-40 flex flex-col items-center gap-2 px-6">
+                      <div
+                        data-tour-narrate
+                        className="pointer-events-auto max-w-xl rounded-xl border border-border/60 bg-card/95 px-4 py-2 text-xs leading-relaxed text-foreground shadow-lg backdrop-blur-md"
                       >
-                        <XIcon className="size-3.5" />
-                      </button>
+                        {activeTourNarrate || activeTourFlow.title}
+                      </div>
+                      <div
+                        data-tour-controls
+                        className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-border/70 bg-card/95 px-2 py-1.5 text-xs shadow-xl backdrop-blur-md"
+                      >
+                        <span className="max-w-40 truncate px-1.5 text-[11px] font-medium text-muted-foreground">
+                          {activeTourFlow.title}
+                        </span>
+                        <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                          {tourStepIndex + 1}/{activeTourFlow.steps.length}
+                        </span>
+                        <button
+                          type="button"
+                          data-tour-prev
+                          disabled={tourStepIndex <= 0}
+                          onClick={() => stepTour(-1)}
+                          title={t("canvas.presentPrevSlide")}
+                          aria-label={t("canvas.presentPrevSlide")}
+                          className="flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+                        >
+                          <ArrowLeftIcon className="size-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          data-tour-play-toggle
+                          aria-pressed={tourAutoPlay}
+                          onClick={() => {
+                            if (tourError) {
+                              setTourError(null);
+                              tourExecutedKeyRef.current = "";
+                            }
+                            if (!tourAutoPlay && tourStepIndex >= activeTourFlow.steps.length - 1) {
+                              setTourStepIndex(0);
+                            }
+                            setTourAutoPlay((prev) => !prev);
+                          }}
+                          title={tourAutoPlay ? "暂停自动播放" : "自动播放"}
+                          aria-label={tourAutoPlay ? "暂停自动播放" : "自动播放"}
+                          className="flex size-7 items-center justify-center rounded-full bg-foreground text-background transition-colors hover:bg-foreground/85"
+                        >
+                          {tourAutoPlay ? (
+                            <PauseIcon className="size-3.5" />
+                          ) : (
+                            <PlayIcon className="size-3.5" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          data-tour-next
+                          disabled={tourStepIndex >= activeTourFlow.steps.length - 1}
+                          onClick={() => stepTour(1)}
+                          title={t("canvas.presentNextSlide")}
+                          aria-label={t("canvas.presentNextSlide")}
+                          className="flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+                        >
+                          <ArrowRightIcon className="size-3.5" />
+                        </button>
+                        <span className="h-4 w-px bg-border" />
+                        <button
+                          type="button"
+                          data-tour-close
+                          onClick={stopTour}
+                          title={t("canvas.stopWalkthrough")}
+                          aria-label={t("canvas.stopWalkthrough")}
+                          className="flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                        >
+                          <XIcon className="size-3.5" />
+                        </button>
+                      </div>
+                      {tourError && (
+                        <div
+                          data-tour-error
+                          className="pointer-events-auto max-w-xl rounded-lg bg-destructive px-3 py-1.5 text-[11px] text-destructive-foreground shadow-lg"
+                        >
+                          {tourError}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

@@ -40,6 +40,8 @@ export const CanvasPageSchema = z.object({
   name: z.string().min(1),
   /** Optional parent page/group id for 2-3 level Cascader / tree navigation. */
   parentId: z.string().min(1).optional(),
+  /** Optional page-tree group header; omitted means a flat level-1 page entry. */
+  group: z.string().min(1).optional(),
   kind: CanvasPageKindSchema.optional(),
   /** Optional owning App id; omitted means a cross-app flow page. */
   appId: z.string().min(1).optional(),
@@ -112,7 +114,7 @@ export type CanvasNote = z.infer<typeof CanvasNoteSchema>;
 export const CanvasDocumentSchema = z.object({
   schemaVersion: z.literal("1").default("1"),
   activePage: z.string().min(1).optional(),
-  pages: z.array(CanvasPageSchema).min(1),
+  pages: z.array(CanvasPageSchema).default([]),
   groups: z.record(z.string(), CanvasGroupSchema).default({}),
   frames: z.record(z.string(), CanvasFrameSchema).default({}),
   edges: z.array(CanvasEdgeSchema).default([]),

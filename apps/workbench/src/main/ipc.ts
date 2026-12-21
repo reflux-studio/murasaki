@@ -5,30 +5,31 @@ import {
   AgentAdapterRegistry,
   CanvasService,
   CommentService,
-  DesignSystemEditorService,
   DesignSystemRegistryService,
-  DesignSystemService,
   LivePreviewDiagnostics,
   PageCheckService,
   PreviewRuntimeManager,
-  ProjectService,
   readJsonFile,
   resolveMurasakiHome,
   TimelineService,
+  WorkspaceService,
   writeJsonAtomic,
 } from "@murasaki/core";
 import {
   type McpAskUserQuestionInput,
   type McpAskUserQuestionResult,
   type McpInlineApprovalRequest,
-  type McpTimelineChangedEvent,
   type McpUpdatePlanInput,
   type McpUpdatePlanResult,
   type MurasakiLoopbackMcpServer,
   startMurasakiLoopbackMcpServer,
 } from "@murasaki/mcp";
 import type { BrowserWindow } from "electron";
-import type { CommentsChangedEvent, WorkbenchSettings } from "../shared/ipc-types.js";
+import type {
+  CommentsChangedEvent,
+  TimelineChangedEvent,
+  WorkbenchSettings,
+} from "../shared/ipc-types.js";
 import { registerAcpIpcHandlers } from "./ipc/acp-handlers.js";
 import {
   DEFAULT_SETTINGS,
@@ -38,10 +39,10 @@ import {
   resolveBundledSkillItems,
   resolveMcpServerBin,
 } from "./ipc/context.js";
-import { registerDesignSystemIpcHandlers } from "./ipc/ds-handlers.js";
-import { registerProjectIpcHandlers } from "./ipc/project-handlers.js";
+import { registerRegistryIpcHandlers } from "./ipc/ds-handlers.js";
 import { registerSystemIpcHandlers } from "./ipc/system-handlers.js";
-import { captureProjectPreview } from "./preview-capture.js";
+import { registerWorkspaceIpcHandlers } from "./ipc/workspace-handlers.js";
+import { captureWorkspacePreview } from "./preview-capture.js";
 import { WorkspaceWatcher } from "./workspace-watcher.js";
 
 export interface WorkbenchCoreRuntime {
@@ -53,6 +54,41 @@ export interface WorkbenchCoreRuntime {
   cleanup: () => Promise<void>;
 }
 
+interface ApprovalInputLike {
+  workspaceId?: string;
+  title: string;
+  summary: string;
+  highImpact: boolean;
+  kind?: string;
+  signal?: AbortSignal;
+}
+
+interface AskUserInputLike {
+  workspaceId?: string;
+  title?: string;
+  questions: McpAskUserQuestionInput["questions"];
+  signal?: AbortSignal;
+}
+
+interface UpdatePlanInputLike {
+  workspaceId?: string;
+  title?: string;
+  steps?: McpUpdatePlanInput["steps"];
+  clear?: boolean;
+}
+
+interface TimelineChangedLike {
+  action: "committed" | "restored";
+  workspaceId?: string;
+  sha?: string;
+  title?: string;
+}
+
+interface CommentsChangedLike {
+  workspaceId?: string;
+  commentId?: string;
+}
+
 /**
  * Bind all Workbench Electron IPC channels directly to @murasaki/core and @murasaki/skills,
  * delegating each domain to focused handler modules under `main/ipc/`.
@@ -62,30 +98,17 @@ export function registerWorkbenchIpc(
   explicitHomeDir?: string,
 ): WorkbenchCoreRuntime {
   const homeDir = resolveMurasakiHome(explicitHomeDir);
-  const designSystemService = new DesignSystemService({ homeDir });
   const dsRegistryService = new DesignSystemRegistryService({ homeDir });
-  const projectService = new ProjectService({ homeDir, designSystemService });
-  const timelineService = new TimelineService({ homeDir, projectService, designSystemService });
-  const dsEditorService = new DesignSystemEditorService({
-    homeDir,
-    designSystemService,
-    projectService,
-  });
-  const previewManager = new PreviewRuntimeManager({
-    homeDir,
-    designSystemService,
-    projectService,
-  });
+  const workspaceService = new WorkspaceService({ homeDir, registryService: dsRegistryService });
+  const timelineService = new TimelineService({ homeDir, workspaceService });
+  const previewManager = new PreviewRuntimeManager({ homeDir, workspaceService });
   const pageCheckService = new PageCheckService({
     homeDir,
-    projectService,
+    workspaceService,
     previewManager,
   });
-  const canvasService = new CanvasService({
-    homeDir,
-    projectService,
-  });
-  const commentService = new CommentService({ homeDir, projectService });
+  const canvasService = new CanvasService({ homeDir, workspaceService });
+  const commentService = new CommentService({ homeDir, workspaceService });
 
   const settingsPath = path.join(homeDir, "state", "workbench-settings.json");
   const initialSettings = readSettingsSync(settingsPath);
@@ -99,9 +122,7 @@ export function registerWorkbenchIpc(
   const acpSessionManager = new AcpSessionManager({
     homeDir,
     timelineService,
-    designSystemService,
-    projectService,
-    defaultPermissionMode: initialSettings.defaultPermissionMode,
+    workspaceService,
     adapterRegistry,
     resolveSkills: resolveBundledSkillItems,
   });
@@ -113,7 +134,7 @@ export function registerWorkbenchIpc(
     }
   };
 
-  const emitTimelineChanged = (event: McpTimelineChangedEvent) => {
+  const emitTimelineChanged = (event: TimelineChangedEvent) => {
     const win = getWindow();
     if (win && !win.isDestroyed()) {
       win.webContents.send("murasaki:timeline-changed", event);
@@ -125,69 +146,52 @@ export function registerWorkbenchIpc(
     if (win && !win.isDestroyed()) {
       win.webContents.send("murasaki:workspace:delta", event);
     }
-  });
+  }, previewManager);
 
   const requestInlineApproval = async (
-    input: McpInlineApprovalRequest,
+    input: ApprovalInputLike,
   ): Promise<{ approved: boolean; reason?: string }> => {
-    const draftKey = acpSessionManager.findActiveDraftKeyForAsset(
-      input.assetKind,
-      input.assetId,
-      undefined,
-      input.sessionKey,
-    );
-    if (!draftKey) {
+    const workspaceId = input.workspaceId;
+    if (!workspaceId) {
       return {
         approved: false,
         reason: "No active Workbench conversation session found for inline approval.",
       };
     }
-    return acpSessionManager.requestInlineApproval(draftKey, {
+    return acpSessionManager.requestInlineApproval(workspaceId, {
       title: input.title,
       description: input.summary,
-      kind: input.kind,
+      kind: input.kind ?? "commit",
       highImpact: input.highImpact,
       signal: input.signal,
-      rawInput: {
-        assetKind: input.assetKind,
-        assetId: input.assetId,
-      },
+      rawInput: { workspaceId },
     });
   };
 
   const requestUserQuestions = async (
-    input: McpAskUserQuestionInput,
+    input: AskUserInputLike,
   ): Promise<McpAskUserQuestionResult> => {
-    const draftKey = acpSessionManager.findActiveDraftKeyForAsset(
-      input.assetKind,
-      input.assetId,
-      undefined,
-      input.sessionKey,
-    );
-    if (!draftKey) {
+    const workspaceId = input.workspaceId;
+    if (!workspaceId) {
       return {
         answered: false,
         answers: [],
         reason: "No active Workbench conversation session found for user questions.",
       };
     }
-    return acpSessionManager.requestUserQuestions(draftKey, {
+    return acpSessionManager.requestUserQuestions(workspaceId, {
       title: input.title,
       questions: input.questions,
       signal: input.signal,
     });
   };
 
-  const onUpdatePlan = (input: McpUpdatePlanInput): McpUpdatePlanResult => {
-    const draftKey = acpSessionManager.findActiveDraftKeyForAsset(
-      input.assetKind,
-      input.assetId,
-      undefined,
-    );
-    if (!draftKey) {
+  const onUpdatePlan = (input: UpdatePlanInputLike): McpUpdatePlanResult => {
+    const workspaceId = input.workspaceId;
+    if (!workspaceId) {
       return { ok: false, stepCount: 0 };
     }
-    const plan = acpSessionManager.updateSessionPlan(draftKey, {
+    const plan = acpSessionManager.updateSessionPlan(workspaceId, {
       title: input.title,
       steps: input.steps,
       clear: input.clear,
@@ -211,20 +215,38 @@ export function registerWorkbenchIpc(
         previewManager,
         commentService,
         diagnostics,
-        onCommentsChanged: emitCommentsChanged,
-        requestInlineApproval,
-        requestUserQuestions,
-        onUpdatePlan,
+        onCommentsChanged: (event: CommentsChangedLike) => {
+          if (event.workspaceId) {
+            emitCommentsChanged({
+              workspaceId: event.workspaceId,
+              ...(event.commentId ? { commentId: event.commentId } : {}),
+            });
+          }
+        },
+        requestInlineApproval: (input: McpInlineApprovalRequest) =>
+          requestInlineApproval(input as unknown as ApprovalInputLike),
+        requestUserQuestions: (input: McpAskUserQuestionInput) =>
+          requestUserQuestions(input as unknown as AskUserInputLike),
+        onUpdatePlan: (input: McpUpdatePlanInput) =>
+          onUpdatePlan(input as unknown as UpdatePlanInputLike),
         onTimelineChanged: (event) => {
-          if (event.assetKind === "project") {
-            void captureProjectPreview({
-              projectId: event.assetId,
-              projectService,
+          const changed = event as unknown as TimelineChangedLike;
+          if (changed.action === "committed" && changed.workspaceId) {
+            void captureWorkspacePreview({
+              workspaceId: changed.workspaceId,
+              workspaceService,
               previewManager,
               force: true,
             }).catch(() => undefined);
           }
-          emitTimelineChanged(event);
+          if (changed.workspaceId) {
+            emitTimelineChanged({
+              action: changed.action,
+              workspaceId: changed.workspaceId,
+              ...(changed.sha ? { sha: changed.sha } : {}),
+              ...(changed.title ? { title: changed.title } : {}),
+            });
+          }
         },
       }).then((server) => {
         loopbackMcp = server;
@@ -279,16 +301,13 @@ export function registerWorkbenchIpc(
     if (patch.providerOverrides) {
       acpSessionManager.adapterRegistry.setOverrides(next.providerOverrides);
     }
-    if (patch.defaultPermissionMode) {
-      acpSessionManager.setDefaultPermissionMode(next.defaultPermissionMode);
-    }
     await writeJsonAtomic(settingsPath, next);
     return next;
   };
 
-  const cleanupProjectRuntime = async (projectId: string): Promise<void> => {
-    await previewManager.stopAllForProject(projectId).catch(() => undefined);
-    await acpSessionManager.disposeProjectSessions(projectId).catch(() => undefined);
+  const cleanupWorkspaceRuntime = async (workspaceId: string): Promise<void> => {
+    await previewManager.stopAllForWorkspace(workspaceId).catch(() => undefined);
+    await acpSessionManager.disposeWorkspaceSessions(workspaceId).catch(() => undefined);
   };
 
   acpSessionManager.onEvent((event) => {
@@ -302,11 +321,9 @@ export function registerWorkbenchIpc(
     homeDir,
     mcpBin,
     getWindow,
-    designSystemService,
+    workspaceService,
     dsRegistryService,
-    projectService,
     timelineService,
-    dsEditorService,
     workspaceWatcher,
     previewManager,
     pageCheckService,
@@ -317,13 +334,13 @@ export function registerWorkbenchIpc(
     ensureLoopbackMcp,
     loadSettings,
     saveSettings,
-    cleanupProjectRuntime,
+    cleanupWorkspaceRuntime,
     emitCommentsChanged,
     emitTimelineChanged,
   };
 
-  registerDesignSystemIpcHandlers(ctx);
-  registerProjectIpcHandlers(ctx);
+  registerRegistryIpcHandlers(ctx);
+  registerWorkspaceIpcHandlers(ctx);
   registerAcpIpcHandlers(ctx);
   registerSystemIpcHandlers(ctx);
 
@@ -340,6 +357,7 @@ export function registerWorkbenchIpc(
       loopbackMcp = null;
       await previewManager.stopAll().catch(() => undefined);
       await acpSessionManager.disposeAll().catch(() => undefined);
+      commentService.close();
     },
   };
 }

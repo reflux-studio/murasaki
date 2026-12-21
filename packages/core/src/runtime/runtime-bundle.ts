@@ -4,7 +4,6 @@ import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import * as esbuild from "esbuild";
-import { createPreviewBridgeScript } from "../workbench/source-resolver.js";
 
 const nodeRequire = createRequire(import.meta.url);
 
@@ -27,6 +26,8 @@ interface PackageJsonWithExports {
 let cachedMeta: {
   corePkgDir: string;
   runtimeSourcePath: string;
+  boardSourcePath: string;
+  bridgeSourcePath: string;
   uiSdkCorePkgDir: string;
   uiSdkReactSubpaths: string[];
   externals: string[];
@@ -47,6 +48,8 @@ function resolveRuntimeMeta() {
   const corePkgJsonPath = path.resolve(import.meta.dirname, "../../package.json");
   const corePkgDir = path.dirname(corePkgJsonPath);
   const runtimeSourcePath = path.join(corePkgDir, "runtime-src", "murasaki-runtime.tsx");
+  const boardSourcePath = path.join(corePkgDir, "runtime-src", "ds-language-board.tsx");
+  const bridgeSourcePath = path.join(corePkgDir, "runtime-src", "preview-bridge.ts");
 
   const uiSdkReactPkgPath = nodeRequire.resolve("@ui-sdk/react/package.json");
   const uiSdkReactPkg = nodeRequire(uiSdkReactPkgPath) as PackageJsonWithExports;
@@ -75,25 +78,24 @@ function resolveRuntimeMeta() {
     "@murasaki/runtime",
   ];
 
-  const bridgeHash = createHash("sha256")
-    .update(createPreviewBridgeScript())
-    .digest("hex")
-    .slice(0, 12);
-  const runtimeSourceHash = createHash("sha256")
-    .update(readFileSync(runtimeSourcePath, "utf8"))
-    .digest("hex")
-    .slice(0, 12);
+  const hashSource = (filePath: string): string =>
+    createHash("sha256").update(readFileSync(filePath, "utf8")).digest("hex").slice(0, 12);
+  const bridgeHash = hashSource(bridgeSourcePath);
+  const runtimeSourceHash = hashSource(runtimeSourcePath);
+  const boardSourceHash = hashSource(boardSourcePath);
 
   cachedMeta = {
     corePkgDir,
     runtimeSourcePath,
+    boardSourcePath,
+    bridgeSourcePath,
     uiSdkCorePkgDir,
     uiSdkReactSubpaths,
     externals,
     versionHash: createHash("sha256")
       .update(
         JSON.stringify({
-          format: "esm-v7",
+          format: "esm-v8",
           react: reactPkg.version ?? "19",
           uiSdkCore: uiSdkCorePkg.version ?? "0.1",
           uiSdkReact: uiSdkReactPkg.version ?? "0.1",
@@ -101,6 +103,9 @@ function resolveRuntimeMeta() {
           subpaths: uiSdkReactSubpaths.length,
           bridgeHash,
           runtimeSourceHash,
+          boardSourceHash,
+          nodeEnv: "development",
+          minify: false,
         }),
       )
       .digest("hex")
@@ -146,6 +151,7 @@ function buildImportMap(uiSdkReactSubpaths: string[]): { imports: Record<string,
     "@ui-sdk/core": "/__murasaki/runtime/ui-sdk-core.js",
     "lucide-react": "/__murasaki/runtime/lucide-react.js",
     "@murasaki/runtime": "/__murasaki/runtime/murasaki-runtime.js",
+    "@murasaki/runtime/ds-language-board": "/__murasaki/runtime/ds-language-board.js",
   };
   for (const sub of uiSdkReactSubpaths) {
     imports[`@ui-sdk/react/${sub}`] =
@@ -165,6 +171,21 @@ function createCjsReexportEntry(pkgName: string): string {
     ...keys.map((k) => `export const ${k} = mod[${JSON.stringify(k)}];`),
     "",
   ].join("\n");
+}
+
+async function buildPreviewBridgeJs(sourcePath: string, absWorkingDir: string): Promise<string> {
+  const result = await esbuild.build({
+    entryPoints: [sourcePath],
+    bundle: true,
+    format: "iife",
+    platform: "browser",
+    target: ["es2022"],
+    minify: false,
+    write: false,
+    absWorkingDir,
+    logLevel: "silent",
+  });
+  return result.outputFiles[0]?.text ?? "";
 }
 
 async function readJsTree(dir: string, prefix = ""): Promise<Map<string, string>> {
@@ -195,8 +216,17 @@ export async function ensureMurasakiEsmRuntime(
   cacheRootDir?: string,
 ): Promise<MurasakiEsmRuntimeBundle> {
   const meta = resolveRuntimeMeta();
-  const runtimeSource = await readFile(meta.runtimeSourcePath, "utf8");
-  const sourceHash = createHash("sha256").update(runtimeSource).digest("hex").slice(0, 12);
+  const [runtimeSource, boardSource, bridgeSource] = await Promise.all([
+    readFile(meta.runtimeSourcePath, "utf8"),
+    readFile(meta.boardSourcePath, "utf8"),
+    readFile(meta.bridgeSourcePath, "utf8"),
+  ]);
+  const sourceHash = createHash("sha256")
+    .update(runtimeSource)
+    .update(boardSource)
+    .update(bridgeSource)
+    .digest("hex")
+    .slice(0, 12);
   const fullVersionHash = `${meta.versionHash}-${sourceHash}`;
 
   if (cachedEsmBundlePromise) {
@@ -247,20 +277,7 @@ export async function ensureMurasakiEsmRuntime(
     const virtualEntries: Record<string, string> = {
       react: createCjsReexportEntry("react"),
       "react-jsx-runtime": createCjsReexportEntry("react/jsx-runtime"),
-      "react-jsx-dev-runtime": [
-        'import jsxRuntime from "react/jsx-runtime";',
-        "export const Fragment = jsxRuntime.Fragment;",
-        "export function jsxDEV(type, props, key, isStaticChildren, source, _self) {",
-        "  const factory = isStaticChildren ? jsxRuntime.jsxs : jsxRuntime.jsx;",
-        "  const el = factory(type, props, key);",
-        "  if (el && source && typeof el === 'object') {",
-        "    try { Object.defineProperty(el, '_source', { value: source, enumerable: false, configurable: true }); } catch {}",
-        "  }",
-        "  return el;",
-        "}",
-        "export default { Fragment, jsxDEV };",
-        "",
-      ].join("\n"),
+      "react-jsx-dev-runtime": createCjsReexportEntry("react/jsx-dev-runtime"),
       "react-dom": createCjsReexportEntry("react-dom"),
       "react-dom-client": createCjsReexportEntry("react-dom/client"),
       "ui-sdk-core": 'export * from "@ui-sdk/core";\n',
@@ -273,6 +290,7 @@ export async function ensureMurasakiEsmRuntime(
 
     const entryPoints: Record<string, string> = {
       "murasaki-runtime": meta.runtimeSourcePath,
+      "ds-language-board": meta.boardSourcePath,
     };
     await Promise.all(
       Object.entries(virtualEntries).map(async ([key, code]) => {
@@ -298,20 +316,20 @@ export async function ensureMurasakiEsmRuntime(
       format: "esm",
       platform: "browser",
       target: ["es2022"],
-      minify: true,
+      minify: false,
       jsx: "automatic",
       jsxImportSource: "react",
       absWorkingDir: meta.corePkgDir,
       nodePaths,
       define: {
-        "process.env.NODE_ENV": '"production"',
+        "process.env.NODE_ENV": '"development"',
       },
       chunkNames: "chunks/[name]-[hash]",
       logLevel: "silent",
     });
 
     const uiSdkWebCss = await readUiSdkWebCss(meta.uiSdkCorePkgDir);
-    const bridgeJs = createPreviewBridgeScript();
+    const bridgeJs = await buildPreviewBridgeJs(meta.bridgeSourcePath, meta.corePkgDir);
 
     await mkdir(bundleDir, { recursive: true });
     const files = new Map<string, string>();

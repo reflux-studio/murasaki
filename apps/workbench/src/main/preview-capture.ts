@@ -5,8 +5,8 @@ import {
   CanvasDocumentSchema,
   type CanvasFrame,
   type PreviewRuntimeManager,
-  type ProjectService,
   readJsonFile,
+  type WorkspaceService,
 } from "@murasaki/core";
 import { BrowserWindow } from "electron";
 
@@ -148,15 +148,15 @@ async function freezeForThumbnail(
   }
 }
 
-async function runProjectPreviewCapture(options: {
-  projectId: string;
-  projectService: ProjectService;
+async function runWorkspacePreviewCapture(options: {
+  workspaceId: string;
+  workspaceService: WorkspaceService;
   previewManager: PreviewRuntimeManager;
   force?: boolean;
 }): Promise<{ saved: boolean; previewDataUrl?: string }> {
-  const { projectId, projectService, previewManager, force = false } = options;
-  const entry = await projectService.requireProjectEntry(projectId);
-  const previewPath = projectService.homeStore.getProjectPreviewPath(projectId);
+  const { workspaceId, workspaceService, previewManager, force = false } = options;
+  const entry = await workspaceService.requireWorkspaceEntry(workspaceId);
+  const previewPath = workspaceService.homeStore.getWorkspacePreviewPath(workspaceId);
 
   if (!force && existsSync(previewPath)) {
     try {
@@ -175,9 +175,9 @@ async function runProjectPreviewCapture(options: {
 
   const statuses = await previewManager.status();
   const existingServer = statuses.find(
-    (s) => s.kind === "project" && s.projectId === projectId && s.draftId === null && s.alive,
+    (s) => s.kind === "workspace" && s.workspaceId === workspaceId && s.alive,
   );
-  const server = existingServer ?? (await previewManager.start({ projectId }));
+  const server = existingServer ?? (await previewManager.start({ workspaceId }));
   const startedTemporarily = !existingServer;
 
   let win: BrowserWindow | null = null;
@@ -260,26 +260,26 @@ async function runProjectPreviewCapture(options: {
       win.destroy();
     }
     if (startedTemporarily) {
-      await previewManager.stop({ projectId }).catch(() => undefined);
+      await previewManager.stop({ workspaceId }).catch(() => undefined);
     }
   }
 }
 
-export function captureProjectPreview(options: {
-  projectId: string;
-  projectService: ProjectService;
+export function captureWorkspacePreview(options: {
+  workspaceId: string;
+  workspaceService: WorkspaceService;
   previewManager: PreviewRuntimeManager;
   force?: boolean;
 }): Promise<{ saved: boolean; previewDataUrl?: string }> {
-  const existing = inFlightCaptures.get(options.projectId);
+  const existing = inFlightCaptures.get(options.workspaceId);
   if (existing && !options.force) {
     return existing;
   }
-  const job = runProjectPreviewCapture(options).finally(() => {
-    if (inFlightCaptures.get(options.projectId) === job) {
-      inFlightCaptures.delete(options.projectId);
+  const job = runWorkspacePreviewCapture(options).finally(() => {
+    if (inFlightCaptures.get(options.workspaceId) === job) {
+      inFlightCaptures.delete(options.workspaceId);
     }
   });
-  inFlightCaptures.set(options.projectId, job);
+  inFlightCaptures.set(options.workspaceId, job);
   return job;
 }

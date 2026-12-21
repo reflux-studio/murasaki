@@ -1,34 +1,38 @@
 import { flushSync } from "react-dom";
 import { create } from "zustand";
-import { applyLocalePreference } from "@/i18n/core";
+import { applyLocalePreference, tCurrent } from "../i18n/core";
 import { createAcpSlice } from "./slices/acp-slice";
 import { createCanvasSlice } from "./slices/canvas-slice";
-import { createDesignSystemSlice } from "./slices/design-system-slice";
-import { createProjectSlice } from "./slices/project-slice";
+import { createWorkspaceSlice } from "./slices/workspace-slice";
 import {
   applyThemePreference,
   DEFAULT_CLIENT_SETTINGS,
-  makeDsBaselineProjectId,
-  resolveActiveAcpTarget,
+  resolveActiveWorkspaceId,
   serverSeqState,
   toErrMessage,
   type WorkbenchState,
 } from "./store-types";
+import { allocateWorkspaceId, deriveInitialWorkspaceName } from "./workspace-naming";
 
+export { buildAgentActionPayload } from "./agent-actions";
 export {
+  type AgentActionIntent,
   applyThemePreference,
-  BASELINE_DRAFT_ID,
+  type CanvasChoiceIntent,
+  type CanvasChoiceItem,
   type CanvasTool,
   type CanvasViewport,
+  DEFAULT_CLIENT_SETTINGS,
   type HomeSection,
-  makeDsBaselineProjectId,
+  type PresentationMode,
   type RightDrawerMode,
-  resolveActiveAcpTarget,
+  resolveActiveWorkspaceId,
   type SelectedCanvasElement,
   type WorkbenchState,
   type WorkbenchTab,
-  type WorkspaceMode,
+  type WorkspaceSettingsSection,
 } from "./store-types";
+export { allocateWorkspaceId, deriveInitialWorkspaceName } from "./workspace-naming";
 
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   initialized: false,
@@ -42,30 +46,23 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   errorMessage: null,
   statusBanner: null,
   activeTab: "home",
-  workspaceMode: "home",
   homeSection: "overview",
   sidebarOpen: true,
   rightDrawer: null,
   settingsOpen: false,
   settingsSection: "general",
+  workspaceSettingsOpen: false,
+  workspaceSettingsSection: "general",
+  presentationMode: "off",
 
-  designSystems: [],
-  trashedDesignSystems: [],
-  selectedDsId: null,
-  selectedDsVersion: undefined,
-  dsVersions: [],
-  dsInspection: null,
-
-  projects: [],
-  trashedProjects: [],
-  selectedProjectId: null,
-  projectInspection: null,
-  projectResolvedDs: null,
-
-  assetVersions: [],
+  registryDesignSystems: [],
+  workspaces: [],
+  trashedWorkspaces: [],
+  activeWorkspaceId: null,
+  workspaceInspection: null,
+  workspaceResolvedDs: null,
 
   timeline: null,
-  timelineOpen: false,
   timelineBusy: false,
   pageCheckReport: null,
 
@@ -103,8 +100,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   selectedEffortByAdapter: {},
   acpSessions: {},
   acpThreads: {},
-  referenceDirsByAsset: {},
-  pendingAttachmentsByAsset: {},
+  referenceDirsByWorkspace: {},
+  pendingAttachmentsByWorkspace: {},
   skills: [],
   activeSkillIds: ["using-murasaki"],
 
@@ -116,13 +113,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set((state) => ({
       activeTab,
       settingsOpen: false,
-      workspaceMode: activeTab === "home" ? "home" : state.workspaceMode,
+      workspaceSettingsOpen: false,
+      presentationMode: activeTab === "home" ? "off" : state.presentationMode,
     }));
     if (activeTab === "home") {
-      void window.murasaki.project
+      void window.murasaki.workspace
         .list()
-        .then((projects) => set({ projects }))
-        .catch(() => undefined);
+        .then((workspaces) => set({ workspaces }))
+        .catch((error) => set({ errorMessage: toErrMessage(error) }));
     }
   },
   setHomeSection: (homeSection) => set({ homeSection }),
@@ -132,8 +130,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set((state) => ({
       settingsOpen,
       settingsSection: section ?? state.settingsSection,
+      ...(settingsOpen ? { workspaceSettingsOpen: false } : {}),
     })),
   setSettingsSection: (settingsSection) => set({ settingsSection }),
+  setWorkspaceSettingsOpen: (workspaceSettingsOpen, section) =>
+    set((state) => ({
+      workspaceSettingsOpen,
+      workspaceSettingsSection: section ?? state.workspaceSettingsSection,
+      ...(workspaceSettingsOpen ? { settingsOpen: false } : {}),
+    })),
+  setWorkspaceSettingsSection: (workspaceSettingsSection) => set({ workspaceSettingsSection }),
+  setPresentationMode: (presentationMode) => set({ presentationMode }),
   setCanvasTool: (canvasTool) =>
     set({
       canvasTool,
@@ -193,9 +200,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   setSelectedAdapterId: (selectedAdapterId) => set({ selectedAdapterId, acpError: null }),
   switchAcpAdapter: async (adapterId) => {
     const state = get();
-    const target = resolveActiveAcpTarget(state);
+    const workspaceId = resolveActiveWorkspaceId(state);
     const { acpConnecting, acpSessions } = state;
-    if (acpConnecting || (target && acpSessions[target.draftKey]?.isRunning)) {
+    if (acpConnecting || (workspaceId && acpSessions[workspaceId]?.isRunning)) {
       return;
     }
     const adapter = state.adapters.find((a) => a.id === adapterId);
@@ -211,19 +218,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         ? { ...prev.selectedEffortByAdapter, [adapterId]: effort }
         : prev.selectedEffortByAdapter,
     }));
-    if (target) {
+    if (workspaceId) {
       const snapshot = await window.murasaki.acp
         .selectPreference({
-          projectId: target.projectId,
-          draftId: target.draftId,
+          workspaceId,
           adapterId,
           model,
           effort,
         })
-        .catch(() => null);
+        .catch((error) => {
+          set({ errorMessage: toErrMessage(error) });
+          return null;
+        });
       if (snapshot) {
         set((prev) => ({
-          acpSessions: { ...prev.acpSessions, [snapshot.draftKey]: snapshot },
+          acpSessions: { ...prev.acpSessions, [snapshot.workspaceId || workspaceId]: snapshot },
         }));
       }
     }
@@ -234,30 +243,30 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       : [...get().activeSkillIds, skillId];
     set({ activeSkillIds: nextSkillIds });
     const state = get();
-    const target = resolveActiveAcpTarget(state);
-    if (target) {
+    const workspaceId = resolveActiveWorkspaceId(state);
+    if (workspaceId) {
       void window.murasaki.acp
         .syncSkills({
-          projectId: target.projectId,
-          draftId: target.draftId,
+          workspaceId,
           adapterId: state.selectedAdapterId,
           skillIds: nextSkillIds,
         })
-        .catch(() => undefined);
+        .catch((error) => set({ errorMessage: toErrMessage(error) }));
     }
   },
 
-  openProjectWorkspace: async (projectId) => {
-    serverSeqState.projectServerSeq += 1;
+  openWorkspace: async (workspaceId) => {
+    serverSeqState.workspaceServerSeq += 1;
     set({
-      workspaceMode: "project",
       activeTab: "canvas",
       settingsOpen: false,
-      selectedProjectId: projectId,
+      workspaceSettingsOpen: false,
+      presentationMode: "off",
+      activeWorkspaceId: workspaceId,
       canvasDoc: null,
       canvasContextKey: null,
-      projectInspection: null,
-      projectResolvedDs: null,
+      workspaceInspection: null,
+      workspaceResolvedDs: null,
       pageCheckReport: null,
       selectedFrameId: null,
       selectedElement: null,
@@ -270,60 +279,53 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       errorMessage: null,
     });
 
-    await get().refreshProjectAndDrafts(projectId);
+    await get().refreshWorkspaceAndDrafts(workspaceId);
     const currentState = get();
-    if (currentState.selectedProjectId !== projectId) return;
-    void get().ensureServerRunning(undefined, { silent: true });
-  },
-
-  openDesignSystemWorkspace: async (dsId) => {
-    serverSeqState.projectServerSeq += 1;
-    set({
-      workspaceMode: "design-system",
-      activeTab: "canvas",
-      settingsOpen: false,
-      selectedDsId: dsId,
-      selectedDsVersion: undefined,
-      dsInspection: null,
-      activeCanvasPageId: null,
-      selectedFrameId: null,
-      selectedElement: null,
-      selectedElements: [],
-      rightDrawer: null,
-      errorMessage: null,
-    });
-
-    await get().refreshDesignSystem(dsId, undefined);
-    await get().refreshActiveAcpSession();
-    const currentState = get();
-    if (currentState.selectedDsId !== dsId) return;
-    void get().ensureDesignSystemServerRunning(dsId, undefined);
+    if (currentState.activeWorkspaceId !== workspaceId) return;
+    void get().ensureServerRunning({ silent: true });
   },
 
   createFromHomePrompt: async ({
-    kind = "project",
     prompt,
     designSystems: requestedSystems,
     referenceDirs: initialRefDirs,
     attachments: initialAttachments,
+    template,
   }) => {
     const trimmed = prompt.trim();
     if (!trimmed) return false;
     set({ busy: true, errorMessage: null });
     try {
-      const hasSelectedDesignSystem = Boolean(requestedSystems && requestedSystems.length > 0);
-      const resolvedKind: "project" | "design-system" = hasSelectedDesignSystem
-        ? "project"
-        : kind === "design-system"
-          ? "design-system"
-          : "project";
+      const [activeList, trashedList] = await Promise.all([
+        window.murasaki.workspace.list(),
+        window.murasaki.workspace.listTrashed(),
+      ]);
+      const existingIds = new Set([
+        ...activeList.map((item) => item.id),
+        ...trashedList.map((item) => item.id),
+      ]);
+      const slug = allocateWorkspaceId(existingIds);
+      const initialTitle = deriveInitialWorkspaceName(trimmed);
+      const resolvedRefs =
+        requestedSystems && requestedSystems.length > 0
+          ? requestedSystems.map((item) => ({
+              id: item.id,
+              ...(item.version ? { version: item.version } : {}),
+            }))
+          : undefined;
 
-      // Fast deterministic local slug & initial title so creation is instant (no LLM wait before opening)
-      const firstLine = trimmed.split(/\r?\n/)[0]?.trim() ?? trimmed;
-      const initialTitle = firstLine.length > 26 ? `${firstLine.slice(0, 26).trim()}…` : firstLine;
-      const prefix = resolvedKind === "design-system" ? "ds" : "p";
-      const randomHex = Math.random().toString(16).slice(2, 8);
-      const slug = `${prefix}-${randomHex}`;
+      await window.murasaki.workspace.init({
+        id: slug,
+        name: initialTitle,
+        description: trimmed.slice(0, 160),
+        ...(template ? { template } : {}),
+        ...(resolvedRefs ? { designSystems: resolvedRefs } : {}),
+      });
+      const [workspaces, trashedWorkspaces] = await Promise.all([
+        window.murasaki.workspace.list(),
+        window.murasaki.workspace.listTrashed(),
+      ]);
+      serverSeqState.workspaceServerSeq += 1;
 
       const runSyncTransition = async (applyState: () => void): Promise<void> => {
         const doc = typeof document !== "undefined" ? document : null;
@@ -349,127 +351,20 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         }
       };
 
-      const polishTitleInBackground = (
-        assetKind: "project" | "design-system",
-        assetId: string,
-        fallbackTitle: string,
-      ) => {
-        void window.murasaki.utility
-          .deriveMeta({
-            kind: assetKind,
-            prompt: trimmed,
-            hasSelectedDesignSystem,
-          })
-          .then(async (meta) => {
-            const polished = meta.title?.trim();
-            if (!polished || polished === fallbackTitle) return;
-            if (assetKind === "project") {
-              await window.murasaki.project.rename(assetId, polished);
-              const nextProjects = await window.murasaki.project.list();
-              set({ projects: nextProjects });
-              if (get().selectedProjectId === assetId) {
-                const inspection = await window.murasaki.project.inspect(assetId);
-                set({ projectInspection: inspection });
-              }
-            } else {
-              await window.murasaki.ds.rename(assetId, polished);
-              const nextDs = await window.murasaki.ds.list();
-              set({ designSystems: nextDs });
-              if (get().selectedDsId === assetId) {
-                const inspection = await window.murasaki.ds.inspect(assetId);
-                set({ dsInspection: inspection });
-              }
-            }
-          })
-          .catch((error) => {
-            set({ errorMessage: `自动生成标题失败：${toErrMessage(error)}` });
-          });
-      };
-
-      if (resolvedKind === "design-system") {
-        await window.murasaki.ds.init({
-          id: slug,
-          name: initialTitle,
-          description: trimmed.slice(0, 160),
-        });
-        const designSystems = await window.murasaki.ds.list();
-        const dsDraftKey = makeDsBaselineProjectId(slug);
-        serverSeqState.projectServerSeq += 1;
-        await runSyncTransition(() => {
-          set((prev) => ({
-            designSystems,
-            sidebarOpen: true,
-            workspaceMode: "design-system",
-            activeTab: "canvas",
-            settingsOpen: false,
-            selectedDsId: slug,
-            selectedDsVersion: undefined,
-            dsInspection: null,
-            activeCanvasPageId: null,
-            rightDrawer: null,
-            errorMessage: null,
-            ...(initialRefDirs && initialRefDirs.length > 0
-              ? {
-                  referenceDirsByAsset: {
-                    ...prev.referenceDirsByAsset,
-                    [dsDraftKey]: initialRefDirs,
-                  },
-                }
-              : {}),
-            ...(initialAttachments && initialAttachments.length > 0
-              ? {
-                  pendingAttachmentsByAsset: {
-                    ...prev.pendingAttachmentsByAsset,
-                    [dsDraftKey]: initialAttachments,
-                  },
-                }
-              : {}),
-          }));
-        });
-        void (async () => {
-          await get().refreshDesignSystem(slug, undefined);
-          await get().refreshActiveAcpSession();
-          if (get().selectedDsId === slug) {
-            void get().ensureDesignSystemServerRunning(slug, undefined);
-          }
-          void get().sendAcpPrompt(trimmed);
-        })();
-        polishTitleInBackground("design-system", slug, initialTitle);
-        return true;
-      }
-
-      const resolvedRefs =
-        requestedSystems && requestedSystems.length > 0
-          ? requestedSystems.map((item) => ({
-              id: item.id,
-              ...(item.version ? { version: item.version } : {}),
-            }))
-          : undefined;
-
-      await window.murasaki.project.init({
-        id: slug,
-        name: initialTitle,
-        description: trimmed.slice(0, 160),
-        ...(resolvedRefs ? { designSystems: resolvedRefs } : {}),
-      });
-      const [projects, designSystems] = await Promise.all([
-        window.murasaki.project.list(),
-        window.murasaki.ds.list(),
-      ]);
-      serverSeqState.projectServerSeq += 1;
       await runSyncTransition(() => {
         set((prev) => ({
-          projects,
-          designSystems,
+          workspaces,
+          trashedWorkspaces,
           sidebarOpen: true,
-          workspaceMode: "project",
           activeTab: "canvas",
           settingsOpen: false,
-          selectedProjectId: slug,
+          workspaceSettingsOpen: false,
+          presentationMode: "off",
+          activeWorkspaceId: slug,
           canvasDoc: null,
           canvasContextKey: null,
-          projectInspection: null,
-          projectResolvedDs: null,
+          workspaceInspection: null,
+          workspaceResolvedDs: null,
           pageCheckReport: null,
           selectedFrameId: null,
           selectedElement: null,
@@ -482,13 +377,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           errorMessage: null,
           ...(initialRefDirs && initialRefDirs.length > 0
             ? {
-                referenceDirsByAsset: { ...prev.referenceDirsByAsset, [slug]: initialRefDirs },
+                referenceDirsByWorkspace: {
+                  ...prev.referenceDirsByWorkspace,
+                  [slug]: initialRefDirs,
+                },
               }
             : {}),
           ...(initialAttachments && initialAttachments.length > 0
             ? {
-                pendingAttachmentsByAsset: {
-                  ...prev.pendingAttachmentsByAsset,
+                pendingAttachmentsByWorkspace: {
+                  ...prev.pendingAttachmentsByWorkspace,
                   [slug]: initialAttachments,
                 },
               }
@@ -496,13 +394,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         }));
       });
       void (async () => {
-        await get().refreshProjectAndDrafts(slug);
-        if (get().selectedProjectId === slug) {
-          void get().ensureServerRunning(undefined, { silent: true });
+        await get().refreshWorkspaceAndDrafts(slug);
+        if (get().activeWorkspaceId === slug) {
+          void get().ensureServerRunning({ silent: true });
         }
         void get().sendAcpPrompt(trimmed);
       })();
-      polishTitleInBackground("project", slug, initialTitle);
       return true;
     } catch (error) {
       set({ errorMessage: toErrMessage(error) });
@@ -512,26 +409,26 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  ensureProjectPreview: async (projectId, force = false) => {
+  ensureWorkspacePreview: async (workspaceId, force = false) => {
     try {
-      const res = await window.murasaki.project.capturePreview(projectId, { force });
+      const res = await window.murasaki.workspace.capturePreview(workspaceId, { force });
       if (res.saved && res.previewDataUrl) {
         const previewDataUrl = res.previewDataUrl;
         set((state) => ({
-          projects: state.projects.map((project) =>
-            project.id === projectId ? { ...project, previewDataUrl } : project,
+          workspaces: state.workspaces.map((workspace) =>
+            workspace.id === workspaceId ? { ...workspace, previewDataUrl } : workspace,
           ),
         }));
       }
-    } catch {
-      // Non-blocking background cover capture
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
     }
   },
 
   loadCanvas: async () => {
     const state = get();
-    const { selectedProjectId } = state;
-    if (!selectedProjectId) {
+    const workspaceId = resolveActiveWorkspaceId(state);
+    if (!workspaceId) {
       set({
         canvasDoc: null,
         canvasContextKey: null,
@@ -542,14 +439,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       });
       return;
     }
-    const nextContextKey = `${selectedProjectId}::main`;
+    const nextContextKey = workspaceId;
     const contextChanged = get().canvasContextKey !== nextContextKey;
     try {
       const [loaded, flowsDoc] = await Promise.all([
-        window.murasaki.canvas.load(selectedProjectId),
-        window.murasaki.canvas
-          .loadFlows(selectedProjectId)
-          .catch(() => ({ schemaVersion: "1" as const, flows: [] })),
+        window.murasaki.canvas.load(workspaceId),
+        window.murasaki.canvas.loadFlows(workspaceId),
       ]);
       const prevPage = get().activeCanvasPageId;
       const validPage =
@@ -574,20 +469,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     try {
       const wasInitialized = get().initialized;
       const [
-        designSystems,
-        trashedDesignSystems,
-        projects,
-        trashedProjects,
+        registryDesignSystems,
+        workspaces,
+        trashedWorkspaces,
         servers,
         adapters,
         skills,
         systemInfo,
         settings,
       ] = await Promise.all([
-        window.murasaki.ds.list(),
-        window.murasaki.ds.listTrashed(),
-        window.murasaki.project.list(),
-        window.murasaki.project.listTrashed(),
+        window.murasaki.registry.list(),
+        window.murasaki.workspace.list(),
+        window.murasaki.workspace.listTrashed(),
         window.murasaki.runtime.status(),
         window.murasaki.acp.discoverAdapters(),
         window.murasaki.skills.list(),
@@ -623,10 +516,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
       set({
         initialized: true,
-        designSystems,
-        trashedDesignSystems,
-        projects,
-        trashedProjects,
+        registryDesignSystems,
+        workspaces,
+        trashedWorkspaces,
         servers,
         adapters,
         selectedAdapterId: wasInitialized ? get().selectedAdapterId : firstAvailable,
@@ -650,95 +542,82 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   refreshTrash: async () => {
-    const [trashedDesignSystems, trashedProjects] = await Promise.all([
-      window.murasaki.ds.listTrashed(),
-      window.murasaki.project.listTrashed(),
-    ]);
-    set({ trashedDesignSystems, trashedProjects });
-  },
-
-  refreshDesignSystem: async (dsIdArg, versionArg) => {
-    const state = get();
-    const dsId = dsIdArg ?? state.selectedDsId;
-    if (!dsId) {
-      set({ dsInspection: null, dsVersions: [], selectedDsId: null });
-      return;
-    }
-    const isDsWorkspace = state.workspaceMode === "design-system";
     try {
-      const [versions, inspection] = await Promise.all([
-        window.murasaki.ds.listVersions(dsId),
-        window.murasaki.ds.inspect(dsId, versionArg ? { version: versionArg } : undefined),
+      const [trashedWorkspaces, workspaces] = await Promise.all([
+        window.murasaki.workspace.listTrashed(),
+        window.murasaki.workspace.list(),
       ]);
-      set({
-        selectedDsId: dsId,
-        selectedDsVersion: versionArg,
-        dsVersions: versions,
-        dsInspection: inspection,
-        ...(isDsWorkspace ? { assetVersions: versions } : {}),
-      });
-      if (isDsWorkspace) {
-        void get().refreshTimeline();
-      }
+      set({ trashedWorkspaces, workspaces });
     } catch (error) {
       set({ errorMessage: toErrMessage(error) });
     }
   },
 
-  refreshProjectAndDrafts: async (projectIdArg) => {
-    const projectId = projectIdArg ?? get().selectedProjectId;
-    if (!projectId) {
+  refreshRegistryDesignSystems: async () => {
+    try {
+      const registryDesignSystems = await window.murasaki.registry.list();
+      set({ registryDesignSystems });
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+    }
+  },
+
+  refreshWorkspaceAndDrafts: async (workspaceIdArg) => {
+    const workspaceId = workspaceIdArg ?? resolveActiveWorkspaceId(get());
+    if (!workspaceId) {
       set({
-        projectInspection: null,
-        assetVersions: [],
+        workspaceInspection: null,
+        workspaceResolvedDs: null,
         timeline: null,
+        canvasDoc: null,
+        comments: [],
       });
       return;
     }
     try {
-      const projectInspection = await window.murasaki.project.inspect(projectId);
+      const [workspaceInspection, workspaceResolvedDs] = await Promise.all([
+        window.murasaki.workspace.inspect(workspaceId),
+        window.murasaki.workspace.inspectResolvedDs(workspaceId),
+      ]);
       set({
-        selectedProjectId: projectId,
-        projectInspection,
-        projectResolvedDs: projectInspection.resolvedDesignSystem,
-        assetVersions: [],
-        selectedElement: null,
-        selectedElements: [],
+        activeWorkspaceId: workspaceId,
+        workspaceInspection,
+        workspaceResolvedDs,
         serverError: null,
         acpError: null,
       });
       void get().refreshTimeline();
-
-      await get().refreshDraftScopedAssets();
+      await Promise.all([
+        get().loadCanvas(),
+        get().refreshActiveAcpSession(),
+        get().refreshComments(workspaceId),
+      ]);
     } catch (error) {
       set({ errorMessage: toErrMessage(error) });
     }
   },
 
-  refreshProjectResolvedDs: async () => {
-    const state = get();
-    const { selectedProjectId } = state;
-    if (!selectedProjectId) {
-      set({ projectResolvedDs: null });
+  refreshWorkspaceResolvedDs: async () => {
+    const workspaceId = resolveActiveWorkspaceId(get());
+    if (!workspaceId) {
+      set({ workspaceResolvedDs: null });
       return;
     }
     try {
-      const projectResolvedDs = await window.murasaki.project.inspectResolvedDs(selectedProjectId);
-      set({ projectResolvedDs });
+      const workspaceResolvedDs = await window.murasaki.workspace.inspectResolvedDs(workspaceId);
+      set({ workspaceResolvedDs });
     } catch (error) {
       set({ errorMessage: toErrMessage(error) });
     }
   },
 
   refreshActiveAcpSession: async () => {
-    const target = resolveActiveAcpTarget(get());
-    if (!target) return;
+    const workspaceId = resolveActiveWorkspaceId(get());
+    if (!workspaceId) return;
     try {
       const [acpSession, threadList] = await Promise.all([
-        window.murasaki.acp.loadSession(target.projectId, target.draftId),
-        typeof window.murasaki.acp.listThreads === "function"
-          ? window.murasaki.acp.listThreads(target.projectId, target.draftId).catch(() => [])
-          : Promise.resolve([]),
+        window.murasaki.acp.loadSession(workspaceId),
+        window.murasaki.acp.listThreads(workspaceId).catch(() => []),
       ]);
       set((state) => {
         const persistedAdapterEnabled =
@@ -747,9 +626,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           persistedAdapterEnabled && acpSession ? acpSession.adapterId : state.selectedAdapterId;
         const nextSessions = { ...state.acpSessions };
         if (acpSession) {
-          nextSessions[target.draftKey] = acpSession;
+          nextSessions[acpSession.workspaceId || workspaceId] = acpSession;
         } else {
-          delete nextSessions[target.draftKey];
+          delete nextSessions[workspaceId];
         }
         return {
           selectedAdapterId: nextAdapterId,
@@ -770,39 +649,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               }
             : {}),
           acpSessions: nextSessions,
-          acpThreads: { ...state.acpThreads, [target.draftKey]: threadList },
-        };
-      });
-    } catch {
-      // Keep existing session snapshot on transient load error
-    }
-  },
-
-  refreshDraftScopedAssets: async () => {
-    const state = get();
-    const { selectedProjectId } = state;
-    await Promise.all([
-      get().loadCanvas(),
-      get().refreshProjectResolvedDs(),
-      get().refreshActiveAcpSession(),
-    ]);
-    if (!selectedProjectId) {
-      set({ comments: [], checkedCommentIds: [], activeCommentId: null });
-      return;
-    }
-    try {
-      const comments = await window.murasaki.comments.list(selectedProjectId, "main");
-      set((prev) => {
-        const activeIds = new Set(comments.filter((c) => c.status !== "closed").map((c) => c.id));
-        const prunedChecked = prev.checkedCommentIds.filter((id) => activeIds.has(id));
-        const nextActiveComment =
-          prev.activeCommentId && comments.some((c) => c.id === prev.activeCommentId)
-            ? prev.activeCommentId
-            : null;
-        return {
-          comments,
-          checkedCommentIds: prunedChecked,
-          activeCommentId: nextActiveComment,
+          acpThreads: { ...state.acpThreads, [workspaceId]: threadList },
         };
       });
     } catch (error) {
@@ -810,13 +657,36 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  refreshServers: async () => {
-    const servers = await window.murasaki.runtime.status();
-    set({ servers });
+  refreshWorkspaceScopedAssets: async () => {
+    const workspaceId = resolveActiveWorkspaceId(get());
+    await Promise.all([
+      get().loadCanvas(),
+      get().refreshWorkspaceResolvedDs(),
+      get().refreshActiveAcpSession(),
+    ]);
+    if (!workspaceId) {
+      set({ comments: [], checkedCommentIds: [], activeCommentId: null });
+      return;
+    }
+    await get().refreshComments(workspaceId);
   },
 
-  ...createDesignSystemSlice(set, get),
-  ...createProjectSlice(set, get),
+  refreshServers: async () => {
+    try {
+      const servers = await window.murasaki.runtime.status();
+      set({ servers });
+    } catch (error) {
+      set({ errorMessage: toErrMessage(error) });
+    }
+  },
+
+  ...createWorkspaceSlice(set, get),
   ...createCanvasSlice(set, get),
   ...createAcpSlice(set, get),
 }));
+
+export function showWorkspaceStatus(workspaceName: string): void {
+  useWorkbenchStore.setState({
+    statusBanner: tCurrent("store.workspaceCreated", { name: workspaceName }),
+  });
+}

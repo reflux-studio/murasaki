@@ -22,6 +22,7 @@ async function runCliCommand(homeDir: string, args: string[]): Promise<CliResult
         ...process.env,
         MURASAKI_HOME: homeDir,
       },
+      maxBuffer: 10 * 1024 * 1024,
     });
     return { exitCode: 0, stdout, stderr };
   } catch (error) {
@@ -34,14 +35,108 @@ async function runCliCommand(homeDir: string, args: string[]): Promise<CliResult
   }
 }
 
-async function runGit(homeDir: string, dsId: string, cwd: string, args: string[]): Promise<string> {
-  const gitDir = path.join(homeDir, "git-stores", `design-system-${dsId}.git`);
-  const { stdout } = await execFileAsync(
-    "git",
-    ["--git-dir", gitDir, "--work-tree", cwd, ...args],
-    { cwd },
+async function writeJson(filePath: string, value: unknown): Promise<void> {
+  await mkdir(path.dirname(filePath), { recursive: true });
+  await writeFile(filePath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+}
+
+async function writeRichDs(dir: string, input: { id: string; name: string }): Promise<void> {
+  await writeJson(path.join(dir, "ds.json"), {
+    schemaVersion: "1",
+    id: input.id,
+    name: input.name,
+    description: `${input.name} local design system`,
+    createdAt: "2026-01-01T00:00:00.000Z",
+  });
+  await writeJson(path.join(dir, "tokens", "tokens.dtcg.json"), {
+    primitive: {
+      color: {
+        blue600: { $type: "color", $value: "#2563eb" },
+        white: { $type: "color", $value: "#ffffff" },
+      },
+      radius: {
+        md: { $type: "borderRadius", $value: "8px" },
+      },
+    },
+    semantic: {
+      bg: {
+        canvas: { $type: "color", $value: "{primitive.color.white}" },
+      },
+      text: {
+        primary: { $type: "color", $value: "#111827" },
+        onAccent: { $type: "color", $value: "{primitive.color.white}" },
+      },
+      accent: {
+        primary: { $type: "color", $value: "{primitive.color.blue600}" },
+      },
+    },
+    component: {
+      button: {
+        radius: { $type: "borderRadius", $value: "{primitive.radius.md}" },
+      },
+    },
+  });
+  await writeJson(path.join(dir, "components", "btn.component.json"), {
+    id: "btn",
+    name: "Button",
+    category: "actions",
+    description: "Primary button component",
+    specimen: { file: "code/Button.tsx", export: "Button" },
+    props: [
+      {
+        name: "variant",
+        type: '"solid" | "ghost"',
+        default: '"solid"',
+        description: "Visual variant",
+      },
+    ],
+    usage: {
+      whenToUse: ["Primary action"],
+      whenNotToUse: ["Route navigation"],
+      instead: [],
+    },
+  });
+  await mkdir(path.join(dir, "code"), { recursive: true });
+  await writeFile(
+    path.join(dir, "code", "Button.tsx"),
+    "export function Button() { return <button>OK</button>; }\n",
+    "utf8",
   );
-  return stdout.trim();
+  await writeJson(path.join(dir, "patterns", "index.json"), {
+    patterns: [
+      {
+        id: "hero-grid",
+        name: "Hero Grid",
+        description: "Landing hero pattern",
+        slots: [
+          { name: "header", required: true, description: "Top header" },
+          { name: "body", required: true, description: "Body content" },
+        ],
+        triggers: ["scroll"],
+        components: ["btn"],
+      },
+    ],
+  });
+}
+
+async function writeMinimalDs(dir: string, input: { id: string; name: string }): Promise<void> {
+  await writeJson(path.join(dir, "ds.json"), {
+    schemaVersion: "1",
+    id: input.id,
+    name: input.name,
+    description: `${input.name} local design system`,
+    createdAt: "2026-01-01T00:00:00.000Z",
+  });
+  await writeJson(path.join(dir, "tokens", "tokens.dtcg.json"), {
+    primitive: {
+      color: {
+        brand: { $type: "color", $value: "#2563eb" },
+      },
+    },
+    semantic: {
+      accent: { primary: { $type: "color", $value: "{primitive.color.brand}" } },
+    },
+  });
 }
 
 const tempHomes: string[] = [];
@@ -61,510 +156,706 @@ afterEach(async () => {
   }
 });
 
-describe("Seam 1: Murasaki CLI DesignSystem lifecycle (real fs + real git)", () => {
-  it("initializes multiple isolated DesignSystem sandboxes with independent git repos", async () => {
+describe("Seam 1: Murasaki CLI DesignSystem Registry lifecycle (real fs + real registry)", () => {
+  it("validates, publishes, lists, inspects, diffs, queries, and exports all 5 token formats", async () => {
     const homeDir = await createTempHome();
-
-    const initAcme = await runCliCommand(homeDir, [
-      "ds",
+    const initRes = await runCliCommand(homeDir, [
+      "workspace",
       "init",
-      "acme-ds",
+      "ws-ds",
       "--name",
-      "Acme Design System",
-      "--description",
-      "B-end SaaS system",
+      "DS Source",
       "--json",
     ]);
-    expect(initAcme.exitCode).toBe(0);
-    const acmePayload = JSON.parse(initAcme.stdout) as {
-      ok: boolean;
-      designSystem: { id: string; sandboxPath: string; currentVersion: string | null };
-    };
-    expect(acmePayload.ok).toBe(true);
-    expect(acmePayload.designSystem.id).toBe("acme-ds");
-    expect(acmePayload.designSystem.currentVersion).toBeNull();
-    expect(existsSync(path.join(acmePayload.designSystem.sandboxPath, ".git"))).toBe(false);
-    expect(existsSync(path.join(homeDir, "git-stores", "design-system-acme-ds.git"))).toBe(true);
+    expect(initRes.exitCode).toBe(0);
+    const dsDir = path.join(homeDir, "workspaces", "ws-ds", "design-systems", "ink-ui");
+    await writeRichDs(dsDir, { id: "ink-ui", name: "Ink UI" });
 
-    const initBeta = await runCliCommand(homeDir, [
+    const validateRes = await runCliCommand(homeDir, [
       "ds",
-      "init",
-      "beta-ds",
-      "--name",
-      "Beta Design System",
+      "validate",
+      "--workspace",
+      "ws-ds",
+      "--ds",
+      "ink-ui",
       "--json",
     ]);
-    expect(initBeta.exitCode).toBe(0);
-    const betaPayload = JSON.parse(initBeta.stdout) as {
-      ok: boolean;
-      designSystem: { id: string; sandboxPath: string };
-    };
-    expect(betaPayload.designSystem.sandboxPath).not.toBe(acmePayload.designSystem.sandboxPath);
-    expect(existsSync(path.join(betaPayload.designSystem.sandboxPath, ".git"))).toBe(false);
-    expect(existsSync(path.join(homeDir, "git-stores", "design-system-beta-ds.git"))).toBe(true);
-
-    // Duplicate id rejected cleanly
-    const dupInit = await runCliCommand(homeDir, [
-      "ds",
-      "init",
-      "acme-ds",
-      "--name",
-      "Duplicate",
-      "--json",
-    ]);
-    expect(dupInit.exitCode).toBe(1);
-    const dupErr = JSON.parse(dupInit.stderr) as { ok: boolean; error: { code: string } };
-    expect(dupErr.ok).toBe(false);
-    expect(dupErr.error.code).toBe("DESIGN_SYSTEM_EXISTS");
-
-    // Invalid id rejected cleanly
-    const badId = await runCliCommand(homeDir, ["ds", "init", "Bad_ID", "--name", "Bad", "--json"]);
-    expect(badId.exitCode).toBe(1);
-    const badIdErr = JSON.parse(badId.stderr) as { ok: boolean; error: { code: string } };
-    expect(badIdErr.error.code).toBe("INVALID_DESIGN_SYSTEM_ID");
-
-    const listRes = await runCliCommand(homeDir, ["ds", "list", "--json"]);
-    expect(listRes.exitCode).toBe(0);
-    const listPayload = JSON.parse(listRes.stdout) as {
-      ok: boolean;
-      designSystems: Array<{ id: string }>;
-    };
-    expect(listPayload.designSystems.map((d) => d.id)).toEqual(["beta-ds", "acme-ds"]);
-  });
-
-  it("validates and inspects all five DesignSystem layers and DDR ledger", async () => {
-    const homeDir = await createTempHome();
-    await runCliCommand(homeDir, ["ds", "init", "acme-ds", "--name", "Acme DS", "--json"]);
-
-    const validateRes = await runCliCommand(homeDir, ["ds", "validate", "acme-ds", "--json"]);
     expect(validateRes.exitCode).toBe(0);
-    const valPayload = JSON.parse(validateRes.stdout) as { ok: boolean; valid: boolean };
-    expect(valPayload.ok).toBe(true);
-    expect(valPayload.valid).toBe(true);
+    expect(JSON.parse(validateRes.stdout)).toMatchObject({ ok: true, valid: true });
 
-    const inspectRes = await runCliCommand(homeDir, ["ds", "inspect", "acme-ds", "--json"]);
-    expect(inspectRes.exitCode).toBe(0);
-    const inspectPayload = JSON.parse(inspectRes.stdout) as {
-      ok: boolean;
-      source: string;
-      snapshot: {
-        foundation: { principles: string[]; layoutFramework: { shell: string } };
-        tokens: { semantic: { accent: { primary: { $value: string; $type: string } } } };
-        components: Array<{
-          id: string;
-          sourceFile?: string;
-          specimen?: { file: string; export?: string };
-          props: Array<{ name: string; type: string; default?: string }>;
-          usage: {
-            whenToUse: string[];
-            whenNotToUse: string[];
-            instead: Array<{ scenario: string }>;
-          };
-        }>;
-        patterns: unknown[];
-        exemplars: unknown[];
-        ddrs: unknown[];
-      };
-    };
-
-    expect(inspectPayload.source).toBe("working");
-    expect(inspectPayload.snapshot.foundation.layoutFramework.shell).toBe("sidebar-top-header");
-    expect(inspectPayload.snapshot.tokens.semantic.accent.primary.$value).toBe(
-      "{primitive.color.blue600}",
-    );
-    expect(inspectPayload.snapshot.tokens.semantic.accent.primary.$type).toBe("color");
-
-    const button = inspectPayload.snapshot.components.find((c) => c.id === "button");
-    expect(button).toBeDefined();
-    expect(button?.specimen?.file).toBe("code/react/Button.specimen.tsx");
-    expect(button?.props.find((p) => p.name === "variant")?.default).toBe('"primary"');
-    expect(button?.usage.whenToUse.length).toBeGreaterThan(0);
-    expect(button?.usage.instead.length).toBeGreaterThan(0);
-    expect(inspectPayload.snapshot.patterns).toEqual([]);
-    expect(inspectPayload.snapshot.exemplars).toEqual([]);
-    expect(inspectPayload.snapshot.ddrs).toEqual([]);
-  });
-
-  it("rejects invalid DTCG aliases, invalid component defaults, and broken DDR supersededBy before releasing", async () => {
-    const homeDir = await createTempHome();
-    const initRes = await runCliCommand(homeDir, [
+    const publish1 = await runCliCommand(homeDir, [
       "ds",
-      "init",
-      "acme-ds",
-      "--name",
-      "Acme DS",
-      "--json",
-    ]);
-    const sandboxPath = (JSON.parse(initRes.stdout) as { designSystem: { sandboxPath: string } })
-      .designSystem.sandboxPath;
-
-    const initialSha = await runGit(homeDir, "acme-ds", sandboxPath, ["rev-parse", "HEAD"]);
-
-    // 1. Broken DTCG token alias
-    const tokensPath = path.join(sandboxPath, "tokens", "tokens.dtcg.json");
-    const origTokens = await readFile(tokensPath, "utf8");
-    await writeFile(
-      tokensPath,
-      JSON.stringify(
-        {
-          semantic: {
-            broken: { $type: "color", $value: "{primitive.color.doesNotExist}" },
-          },
-        },
-        null,
-        2,
-      ),
-    );
-
-    const badTokenValidate = await runCliCommand(homeDir, ["ds", "validate", "acme-ds", "--json"]);
-    expect(badTokenValidate.exitCode).toBe(1);
-    const badTokenJson = JSON.parse(badTokenValidate.stdout) as {
-      valid: boolean;
-      issues: Array<{ layer: string; message: string }>;
-    };
-    expect(badTokenJson.valid).toBe(false);
-    expect(badTokenJson.issues.some((i) => i.layer === "tokens")).toBe(true);
-
-    // 1b. Circular DTCG token alias
-    await writeFile(
-      tokensPath,
-      JSON.stringify(
-        {
-          semantic: {
-            a: { $type: "color", $value: "{semantic.b}" },
-            b: { $type: "color", $value: "{semantic.a}" },
-          },
-        },
-        null,
-        2,
-      ),
-    );
-    const circularValidate = await runCliCommand(homeDir, ["ds", "validate", "acme-ds", "--json"]);
-    expect(circularValidate.exitCode).toBe(1);
-    const circularJson = JSON.parse(circularValidate.stdout) as {
-      issues: Array<{ layer: string; message: string }>;
-    };
-    expect(circularJson.issues.some((i) => i.message.includes("Circular DTCG token alias"))).toBe(
-      true,
-    );
-
-    // Release must fail and create zero commits or tags
-    const blockedRelease = await runCliCommand(homeDir, ["ds", "release", "acme-ds", "--json"]);
-    expect(blockedRelease.exitCode).toBe(1);
-    const blockedErr = JSON.parse(blockedRelease.stderr) as { error: { code: string } };
-    expect(blockedErr.error.code).toBe("DESIGN_SYSTEM_VALIDATION_FAILED");
-    expect(await runGit(homeDir, "acme-ds", sandboxPath, ["rev-parse", "HEAD"])).toBe(initialSha);
-    expect(await runGit(homeDir, "acme-ds", sandboxPath, ["tag", "-l"])).toBe("");
-
-    await writeFile(tokensPath, origTokens);
-
-    // 2. Duplicate prop name validation
-    const buttonPath = path.join(sandboxPath, "components", "button.component.json");
-    const origButton = await readFile(buttonPath, "utf8");
-    const parsedButton = JSON.parse(origButton) as {
-      props: Array<{ name: string; type: string; description: string }>;
-    };
-    parsedButton.props.push({ name: "variant", type: "string", description: "Duplicate prop" });
-    await writeFile(buttonPath, JSON.stringify(parsedButton, null, 2));
-
-    const badCompValidate = await runCliCommand(homeDir, ["ds", "validate", "acme-ds", "--json"]);
-    expect(badCompValidate.exitCode).toBe(1);
-    const badCompJson = JSON.parse(badCompValidate.stdout) as {
-      issues: Array<{ layer: string; path: string }>;
-    };
-    expect(badCompJson.issues.some((i) => i.layer === "components")).toBe(true);
-    await writeFile(buttonPath, origButton);
-
-    // 3. Superseded DDR with missing or invalid supersededBy
-    const ddrPath = path.join(sandboxPath, "ddr", "index.json");
-    await writeFile(
-      ddrPath,
-      JSON.stringify(
-        {
-          ddrs: [
-            {
-              id: "ddr-0001",
-              title: "Edit form modal",
-              status: "Superseded",
-              rationale: "Initial choice",
-              decision: "Use centered modal",
-              createdAt: "2026-11-21T00:00:00.000Z",
-              supersededBy: "ddr-9999",
-            },
-          ],
-        },
-        null,
-        2,
-      ),
-    );
-
-    const badDdrValidate = await runCliCommand(homeDir, ["ds", "validate", "acme-ds", "--json"]);
-    expect(badDdrValidate.exitCode).toBe(1);
-    const badDdrJson = JSON.parse(badDdrValidate.stdout) as {
-      issues: Array<{ layer: string; message: string }>;
-    };
-    expect(badDdrJson.issues.some((i) => i.layer === "ddr")).toBe(true);
-  });
-
-  it("releases SemVer tags, inspects immutable versions, diffs snapshots, and rejects invalid/empty releases", async () => {
-    const homeDir = await createTempHome();
-    const initRes = await runCliCommand(homeDir, [
-      "ds",
-      "init",
-      "acme-ds",
-      "--name",
-      "Acme DS",
-      "--json",
-    ]);
-    const sandboxPath = (JSON.parse(initRes.stdout) as { designSystem: { sandboxPath: string } })
-      .designSystem.sandboxPath;
-
-    // Release initial v0.1.0
-    const rel1 = await runCliCommand(homeDir, [
-      "ds",
-      "release",
-      "acme-ds",
-      "--notes",
-      "Initial baseline",
-      "--json",
-    ]);
-    expect(rel1.exitCode).toBe(0);
-    const rel1Json = JSON.parse(rel1.stdout) as {
-      release: { version: string; tag: string };
-    };
-    expect(rel1Json.release.version).toBe("0.1.0");
-    expect(rel1Json.release.tag).toBe("v0.1.0");
-
-    // Empty no-op release must be rejected
-    const emptyRel = await runCliCommand(homeDir, ["ds", "release", "acme-ds", "--json"]);
-    expect(emptyRel.exitCode).toBe(1);
-    const emptyErr = JSON.parse(emptyRel.stderr) as { error: { code: string } };
-    expect(emptyErr.error.code).toBe("NOTHING_TO_RELEASE");
-
-    // Extend DesignSystem: semantic token + drawer component + pattern + accepted DDR
-    const tokensPath = path.join(sandboxPath, "tokens", "tokens.dtcg.json");
-    const tokens = JSON.parse(await readFile(tokensPath, "utf8")) as {
-      semantic: { bg: Record<string, unknown> };
-    };
-    tokens.semantic.bg.elevated = { $type: "color", $value: "{primitive.color.white}" };
-    await writeFile(tokensPath, JSON.stringify(tokens, null, 2));
-
-    await mkdir(path.join(sandboxPath, "components"), { recursive: true });
-    await writeFile(
-      path.join(sandboxPath, "components", "drawer.component.json"),
-      JSON.stringify(
-        {
-          id: "drawer",
-          name: "Drawer",
-          description: "Slide-over panel for multi-field B-end editing.",
-          props: [
-            {
-              name: "width",
-              type: '"400px" | "640px" | "960px"',
-              default: '"640px"',
-              description: "Drawer width",
-            },
-          ],
-          usage: {
-            whenToUse: ["Editing entities with more than 5 fields."],
-            whenNotToUse: ["Simple destructive confirmation."],
-            instead: [{ scenario: "Destructive confirm", use: "Modal confirm dialog" }],
-          },
-        },
-        null,
-        2,
-      ),
-    );
-
-    await writeFile(
-      path.join(sandboxPath, "patterns", "index.json"),
-      JSON.stringify(
-        {
-          patterns: [
-            {
-              id: "entity-edit-drawer",
-              name: "Entity Edit Drawer",
-              description: "Standard slide-over edit pattern with sticky footer actions.",
-              slots: [
-                { name: "header", required: true, description: "Title and close trigger" },
-                { name: "form", required: true, description: "Structured form body" },
-                {
-                  name: "footer",
-                  required: true,
-                  description: "Cancel left, primary submit right",
-                },
-              ],
-              triggers: ["Edit button on table row"],
-              components: ["drawer", "button"],
-            },
-          ],
-        },
-        null,
-        2,
-      ),
-    );
-
-    await writeFile(
-      path.join(sandboxPath, "ddr", "index.json"),
-      JSON.stringify(
-        {
-          ddrs: [
-            {
-              id: "ddr-0001",
-              title: "Use 640px Drawer for >5 field forms",
-              status: "Accepted",
-              rationale: "Preserves list context behind slide-over panel.",
-              decision: "All entity edit forms with >5 fields use ProductDrawer width=640px.",
-              createdAt: "2026-11-21T10:00:00.000Z",
-            },
-          ],
-        },
-        null,
-        2,
-      ),
-    );
-
-    // Release v0.2.0 via --bump minor
-    const rel2 = await runCliCommand(homeDir, [
-      "ds",
-      "release",
-      "acme-ds",
+      "publish",
+      "--workspace",
+      "ws-ds",
+      "--ds",
+      "ink-ui",
       "--bump",
       "minor",
-      "--notes",
-      "Add Drawer & entity edit pattern",
       "--json",
     ]);
-    expect(rel2.exitCode).toBe(0);
-    const rel2Json = JSON.parse(rel2.stdout) as {
-      release: { version: string; tag: string };
+    expect(publish1.exitCode).toBe(0);
+    const publish1Json = JSON.parse(publish1.stdout) as {
+      ok: boolean;
+      release: { dsId: string; version: string; summary: { title?: string; notes?: string } };
     };
-    expect(rel2Json.release.version).toBe("0.2.0");
+    expect(publish1Json.release.dsId).toBe("ink-ui");
+    expect(publish1Json.release.version).toBe("0.1.0");
+    expect(publish1Json.release.summary.title).toBe("Ink UI 首次发布");
 
-    // Make an uncommitted working-tree change, then inspect 0.1.0 without touching working tree
-    const workingTokenDraft = JSON.stringify({
-      ...tokens,
-      semantic: {
-        ...tokens.semantic,
-        bg: {
-          ...tokens.semantic.bg,
-          draftOnly: { $type: "color", $value: "{primitive.color.slate50}" },
-        },
-      },
-    });
-    await writeFile(tokensPath, workingTokenDraft);
+    const tokensPath = path.join(dsDir, "tokens", "tokens.dtcg.json");
+    const tokens = JSON.parse(await readFile(tokensPath, "utf8")) as {
+      semantic: Record<string, unknown>;
+    };
+    tokens.semantic.elevated = {
+      $type: "color",
+      $value: "{primitive.color.blue600}",
+    };
+    await writeFile(tokensPath, JSON.stringify(tokens, null, 2));
+
+    const publish2 = await runCliCommand(homeDir, [
+      "ds",
+      "publish",
+      "--workspace",
+      "ws-ds",
+      "--bump",
+      "minor",
+      "--title",
+      "Add elevated token",
+      "--notes",
+      "Adds semantic.elevated",
+      "--json",
+    ]);
+    expect(publish2.exitCode).toBe(0);
+    const publish2Json = JSON.parse(publish2.stdout) as {
+      release: { version: string; summary: { title?: string; notes?: string } };
+    };
+    expect(publish2Json.release.version).toBe("0.2.0");
+    expect(publish2Json.release.summary.title).toBe("Add elevated token");
+    expect(publish2Json.release.summary.notes).toBe("Adds semantic.elevated");
+
+    const listRegistry = await runCliCommand(homeDir, ["ds", "list", "--json"]);
+    expect(listRegistry.exitCode).toBe(0);
+    const listRegistryJson = JSON.parse(listRegistry.stdout) as {
+      designSystems: Array<{ dsId: string; latestVersion: string }>;
+    };
+    expect(listRegistryJson.designSystems).toEqual(
+      expect.arrayContaining([expect.objectContaining({ dsId: "ink-ui", latestVersion: "0.2.0" })]),
+    );
+
+    const listLocal = await runCliCommand(homeDir, [
+      "ds",
+      "list",
+      "--workspace",
+      "ws-ds",
+      "--json",
+    ]);
+    expect(listLocal.exitCode).toBe(0);
+    const listLocalJson = JSON.parse(listLocal.stdout) as {
+      designSystems: Array<{ dsId: string; valid: boolean }>;
+    };
+    expect(listLocalJson.designSystems).toEqual(
+      expect.arrayContaining([expect.objectContaining({ dsId: "ink-ui", valid: true })]),
+    );
 
     const inspectV1 = await runCliCommand(homeDir, [
       "ds",
       "inspect",
-      "acme-ds",
+      "ink-ui",
       "--version",
       "0.1.0",
       "--json",
     ]);
     expect(inspectV1.exitCode).toBe(0);
-    const v1Json = JSON.parse(inspectV1.stdout) as {
-      source: string;
+    const inspectV1Json = JSON.parse(inspectV1.stdout) as {
       version: string;
-      snapshot: { components: Array<{ id: string }>; patterns: unknown[]; ddrs: unknown[] };
+      source: string;
+      snapshot: { assets: Array<{ id: string }> };
     };
-    expect(v1Json.source).toBe("tag");
-    expect(v1Json.version).toBe("0.1.0");
-    expect(v1Json.snapshot.components.map((c) => c.id)).toEqual(["button"]);
-    expect(v1Json.snapshot.patterns).toEqual([]);
-    expect(v1Json.snapshot.ddrs).toEqual([]);
-    // Working tree must remain untouched
-    expect(await readFile(tokensPath, "utf8")).toBe(workingTokenDraft);
+    expect(inspectV1Json.version).toBe("0.1.0");
+    expect(inspectV1Json.source).toBe("registry");
+    expect(inspectV1Json.snapshot.assets.map((a) => a.id)).toContain("btn");
 
-    // Reject downgrade and duplicate versions
-    const downgradeRes = await runCliCommand(homeDir, [
+    const inspectLocal = await runCliCommand(homeDir, [
       "ds",
-      "release",
-      "acme-ds",
-      "--version",
-      "0.1.5",
+      "inspect",
+      "ink-ui",
+      "--workspace",
+      "ws-ds",
       "--json",
     ]);
-    expect(downgradeRes.exitCode).toBe(1);
-    expect((JSON.parse(downgradeRes.stderr) as { error: { code: string } }).error.code).toBe(
-      "INVALID_VERSION",
-    );
-
-    const dupVerRes = await runCliCommand(homeDir, [
-      "ds",
-      "release",
-      "acme-ds",
-      "--version",
-      "0.2.0",
-      "--json",
-    ]);
-    expect(dupVerRes.exitCode).toBe(1);
-    expect((JSON.parse(dupVerRes.stderr) as { error: { code: string } }).error.code).toBe(
-      "INVALID_VERSION",
-    );
-
-    // Check versions list
-    const versionsRes = await runCliCommand(homeDir, ["ds", "versions", "acme-ds", "--json"]);
-    expect(versionsRes.exitCode).toBe(0);
-    const versionsJson = JSON.parse(versionsRes.stdout) as {
-      versions: Array<{ version: string; tag: string }>;
+    expect(inspectLocal.exitCode).toBe(0);
+    const inspectLocalJson = JSON.parse(inspectLocal.stdout) as {
+      source: string;
+      snapshot: { tokens: { semantic: Record<string, unknown> } };
     };
-    expect(versionsJson.versions.map((v) => v.version)).toEqual(["0.1.0", "0.2.0"]);
+    expect(inspectLocalJson.source).toBe("local");
+    expect(inspectLocalJson.snapshot.tokens.semantic.elevated).toBeDefined();
 
-    // Diff 0.1.0 -> 0.2.0
-    const diffRes = await runCliCommand(homeDir, [
+    const diffRegistry = await runCliCommand(homeDir, [
       "ds",
       "diff",
-      "acme-ds",
+      "ink-ui",
       "0.1.0",
       "0.2.0",
       "--json",
     ]);
-    expect(diffRes.exitCode).toBe(0);
-    const diffJson = JSON.parse(diffRes.stdout) as {
-      diff: {
-        fromVersion: string;
-        toVersion: string;
-        tokens: { added: string[] };
-        components: { added: string[] };
-        patterns: { added: string[] };
-        ddrs: { added: string[] };
-      };
+    expect(diffRegistry.exitCode).toBe(0);
+    const diffRegistryJson = JSON.parse(diffRegistry.stdout) as {
+      diff: { tokens: { added: string[] }; recommendedBump: string };
     };
-    expect(diffJson.diff.fromVersion).toBe("0.1.0");
-    expect(diffJson.diff.toVersion).toBe("0.2.0");
-    expect(diffJson.diff.tokens.added).toContain("semantic.bg.elevated");
-    expect(diffJson.diff.components.added).toEqual(["drawer"]);
-    expect(diffJson.diff.patterns.added).toEqual(["entity-edit-drawer"]);
-    expect(diffJson.diff.ddrs.added).toEqual(["ddr-0001"]);
+    expect(diffRegistryJson.diff.tokens.added).toContain("semantic.elevated");
+    expect(diffRegistryJson.diff.recommendedBump).toBe("minor");
 
-    // Explicit --version release using the uncommitted workingTokenDraft edit
-    const rel3 = await runCliCommand(homeDir, [
+    const diffLocal = await runCliCommand(homeDir, [
       "ds",
-      "release",
-      "acme-ds",
-      "--version",
-      "0.3.0",
-      "--notes",
-      "Explicit version release",
+      "diff",
+      "ink-ui",
+      "--workspace",
+      "ws-ds",
+      "--from",
+      "0.1.0",
       "--json",
     ]);
-    expect(rel3.exitCode).toBe(0);
-    const rel3Json = JSON.parse(rel3.stdout) as { release: { version: string; tag: string } };
-    expect(rel3Json.release.version).toBe("0.3.0");
-    expect(rel3Json.release.tag).toBe("v0.3.0");
-  });
+    expect(diffLocal.exitCode).toBe(0);
+    const diffLocalJson = JSON.parse(diffLocal.stdout) as {
+      toVersion: string;
+      diff: { tokens: { added: string[] } };
+    };
+    expect(diffLocalJson.toVersion).toBe("local");
+    expect(diffLocalJson.diff.tokens.added).toContain("semantic.elevated");
 
-  it("exposes zero raw Git subcommands in CLI help", async () => {
+    const queryRes = await runCliCommand(homeDir, [
+      "ds",
+      "query",
+      "--workspace",
+      "ws-ds",
+      "--ds",
+      "ink-ui",
+      "--collection",
+      "patterns",
+      "--kind",
+      "asset",
+      "--query",
+      "hero",
+      "--json",
+    ]);
+    expect(queryRes.exitCode).toBe(0);
+    const queryJson = JSON.parse(queryRes.stdout) as {
+      count: number;
+      items: Array<{ id: string; kind: string }>;
+    };
+    expect(queryJson.count).toBeGreaterThanOrEqual(1);
+    expect(queryJson.items).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: "hero-grid", kind: "asset" })]),
+    );
+
+    const formatMarkers: Record<string, string> = {
+      css: ":root",
+      tailwind: "@theme",
+      swiftui: "public enum MurasakiTokens",
+      compose: "object MurasakiTokens",
+      qss: "QWidget",
+    };
+    for (const [format, marker] of Object.entries(formatMarkers)) {
+      const exportRes = await runCliCommand(homeDir, [
+        "ds",
+        "export-tokens",
+        "ink-ui",
+        "--version",
+        "0.1.0",
+        "--format",
+        format,
+        "--json",
+      ]);
+      expect(exportRes.exitCode, `format ${format}`).toBe(0);
+      const exportJson = JSON.parse(exportRes.stdout) as { output: string; format: string };
+      expect(exportJson.format).toBe(format);
+      expect(exportJson.output).toContain(marker);
+    }
+  });
+});
+
+describe("Seam 1b: Murasaki CLI Workspace lifecycle & Preview commands", () => {
+  it("executes all 19 workspace subcommands and 4 preview subcommands with --json", async () => {
+    const homeDir = await createTempHome();
+    const exportOut = path.join(homeDir, "exported-workspace");
+    const captureOut = path.join(homeDir, "captures");
+
+    // Seed a local DesignSystem and publish it via CLI.
+    const initSource = await runCliCommand(homeDir, [
+      "workspace",
+      "init",
+      "ws-ds",
+      "--name",
+      "DS Source",
+      "--json",
+    ]);
+    expect(initSource.exitCode).toBe(0);
+    const sourceDsDir = path.join(homeDir, "workspaces", "ws-ds", "design-systems", "ink-ui");
+    await writeMinimalDs(sourceDsDir, { id: "ink-ui", name: "Ink UI" });
+
+    expect(
+      (
+        await runCliCommand(homeDir, [
+          "ds",
+          "publish",
+          "--workspace",
+          "ws-ds",
+          "--ds",
+          "ink-ui",
+          "--bump",
+          "minor",
+          "--json",
+        ])
+      ).exitCode,
+    ).toBe(0);
+
+    const tokensPath = path.join(sourceDsDir, "tokens", "tokens.dtcg.json");
+    const tokens = JSON.parse(await readFile(tokensPath, "utf8")) as {
+      semantic: Record<string, unknown>;
+    };
+    tokens.semantic.elevated = {
+      $type: "color",
+      $value: "{primitive.color.brand}",
+    };
+    await writeFile(tokensPath, JSON.stringify(tokens, null, 2));
+    expect(
+      (
+        await runCliCommand(homeDir, [
+          "ds",
+          "publish",
+          "--workspace",
+          "ws-ds",
+          "--bump",
+          "minor",
+          "--json",
+        ])
+      ).exitCode,
+    ).toBe(0);
+
+    const initDemo = await runCliCommand(homeDir, [
+      "workspace",
+      "init",
+      "ws-demo",
+      "--name",
+      "Demo Workspace",
+      "--description",
+      "Workspace lifecycle fixture",
+      "--ds",
+      "ink-ui",
+      "--ds-version",
+      "0.1.0",
+      "--json",
+    ]);
+    expect(initDemo.exitCode).toBe(0);
+    const initDemoJson = JSON.parse(initDemo.stdout) as {
+      workspace: {
+        id: string;
+        sandboxPath: string;
+        designSystems: Array<{ id: string; version: string }>;
+      };
+    };
+    expect(initDemoJson.workspace.id).toBe("ws-demo");
+    expect(initDemoJson.workspace.designSystems).toEqual([{ id: "ink-ui", version: "0.1.0" }]);
+    expect(existsSync(path.join(initDemoJson.workspace.sandboxPath, "workspace.json"))).toBe(true);
+
+    const listRes = await runCliCommand(homeDir, ["workspace", "list", "--json"]);
+    expect(listRes.exitCode).toBe(0);
+    const listJson = JSON.parse(listRes.stdout) as { workspaces: Array<{ id: string }> };
+    expect(listJson.workspaces.map((w) => w.id)).toEqual(
+      expect.arrayContaining(["ws-ds", "ws-demo"]),
+    );
+
+    const inspectRes = await runCliCommand(homeDir, ["workspace", "inspect", "ws-demo", "--json"]);
+    expect(inspectRes.exitCode).toBe(0);
+    const inspectJson = JSON.parse(inspectRes.stdout) as {
+      inspection: { manifest: { id: string; name: string } };
+      designSystem: { snapshot: { assets: unknown[] } };
+    };
+    expect(inspectJson.inspection.manifest.id).toBe("ws-demo");
+    expect(Array.isArray(inspectJson.designSystem.snapshot.assets)).toBe(true);
+
+    const renameRes = await runCliCommand(homeDir, [
+      "workspace",
+      "rename",
+      "ws-demo",
+      "Demo Renamed",
+      "--json",
+    ]);
+    expect(renameRes.exitCode).toBe(0);
+    expect((JSON.parse(renameRes.stdout) as { workspace: { name: string } }).workspace.name).toBe(
+      "Demo Renamed",
+    );
+
+    const duplicateRes = await runCliCommand(homeDir, [
+      "workspace",
+      "duplicate",
+      "ws-demo",
+      "--id",
+      "ws-demo-copy",
+      "--name",
+      "Demo Copy",
+      "--json",
+    ]);
+    expect(duplicateRes.exitCode).toBe(0);
+    expect((JSON.parse(duplicateRes.stdout) as { workspace: { id: string } }).workspace.id).toBe(
+      "ws-demo-copy",
+    );
+
+    const trashRes = await runCliCommand(homeDir, ["workspace", "trash", "ws-demo-copy", "--json"]);
+    expect(trashRes.exitCode).toBe(0);
+    expect(
+      (JSON.parse(trashRes.stdout) as { workspace: { trashedAt?: string } }).workspace.trashedAt,
+    ).toBeTruthy();
+
+    const trashedList = await runCliCommand(homeDir, [
+      "workspace",
+      "list",
+      "--trash",
+      "trashed",
+      "--json",
+    ]);
+    expect(trashedList.exitCode).toBe(0);
+    expect(
+      (JSON.parse(trashedList.stdout) as { workspaces: Array<{ id: string }> }).workspaces.map(
+        (w) => w.id,
+      ),
+    ).toContain("ws-demo-copy");
+
+    const restoreRes = await runCliCommand(homeDir, [
+      "workspace",
+      "restore",
+      "ws-demo-copy",
+      "--json",
+    ]);
+    expect(restoreRes.exitCode).toBe(0);
+    expect(
+      (JSON.parse(restoreRes.stdout) as { workspace: { trashedAt?: string } }).workspace.trashedAt,
+    ).toBeUndefined();
+
+    const deleteRes = await runCliCommand(homeDir, [
+      "workspace",
+      "delete",
+      "ws-demo-copy",
+      "--json",
+    ]);
+    expect(deleteRes.exitCode).toBe(0);
+    expect((JSON.parse(deleteRes.stdout) as { result: { deleted: boolean } }).result.deleted).toBe(
+      true,
+    );
+
+    const createAppRes = await runCliCommand(homeDir, [
+      "workspace",
+      "create-app",
+      "ws-demo",
+      "--id",
+      "web",
+      "--name",
+      "Web App",
+      "--targets",
+      "web-desktop",
+      "--ds",
+      "ink-ui",
+      "--json",
+    ]);
+    expect(createAppRes.exitCode).toBe(0);
+    expect(
+      (JSON.parse(createAppRes.stdout) as { result: { app: { id: string } } }).result.app.id,
+    ).toBe("web");
+
+    const updateAppRes = await runCliCommand(homeDir, [
+      "workspace",
+      "update-app",
+      "ws-demo",
+      "web",
+      "--name",
+      "Web Console",
+      "--targets",
+      "web-desktop,responsive",
+      "--ds",
+      "ink-ui",
+      "--json",
+    ]);
+    expect(updateAppRes.exitCode).toBe(0);
+    const updateAppJson = JSON.parse(updateAppRes.stdout) as {
+      result: { app: { name: string; targets: string[] } };
+    };
+    expect(updateAppJson.result.app.name).toBe("Web Console");
+    expect(updateAppJson.result.app.targets).toEqual(["web-desktop", "responsive"]);
+
+    const deleteAppRes = await runCliCommand(homeDir, [
+      "workspace",
+      "delete-app",
+      "ws-demo",
+      "web",
+      "--json",
+    ]);
+    expect(deleteAppRes.exitCode).toBe(0);
+    expect(
+      (JSON.parse(deleteAppRes.stdout) as { result: { apps: unknown[] } }).result.apps,
+    ).toEqual([]);
+
+    const recreateAppRes = await runCliCommand(homeDir, [
+      "workspace",
+      "create-app",
+      "ws-demo",
+      "--id",
+      "web",
+      "--name",
+      "Web App",
+      "--targets",
+      "web-desktop",
+      "--ds",
+      "ink-ui",
+      "--json",
+    ]);
+    expect(recreateAppRes.exitCode).toBe(0);
+
+    const commitRes = await runCliCommand(homeDir, [
+      "workspace",
+      "commit",
+      "ws-demo",
+      "--type",
+      "page",
+      "--title",
+      "Add Web App",
+      "--summary",
+      "Initial web app shell",
+      "--pages",
+      "HomePage",
+      "--system",
+      "ink-ui",
+      "--json",
+    ]);
+    expect(commitRes.exitCode).toBe(0);
+    const commitJson = JSON.parse(commitRes.stdout) as {
+      milestone: { sha: string; type: string; title: string };
+    };
+    expect(commitJson.milestone.type).toBe("page");
+    expect(commitJson.milestone.title).toBe("Add Web App");
+
+    const timelineRes = await runCliCommand(homeDir, [
+      "workspace",
+      "timeline",
+      "ws-demo",
+      "--json",
+    ]);
+    expect(timelineRes.exitCode).toBe(0);
+    const timelineJson = JSON.parse(timelineRes.stdout) as {
+      timeline: { milestones: Array<{ title: string }> };
+    };
+    expect(timelineJson.timeline.milestones.map((m) => m.title)).toContain("Add Web App");
+
+    const restoreSnapshotRes = await runCliCommand(homeDir, [
+      "workspace",
+      "restore-snapshot",
+      "ws-demo",
+      commitJson.milestone.sha,
+      "--json",
+    ]);
+    expect(restoreSnapshotRes.exitCode).toBe(0);
+    expect(
+      (JSON.parse(restoreSnapshotRes.stdout) as { result: { restoredSha: string } }).result
+        .restoredSha,
+    ).toBe(commitJson.milestone.sha);
+
+    const unbindRes = await runCliCommand(homeDir, [
+      "workspace",
+      "unbind-ds",
+      "ws-demo",
+      "ink-ui",
+      "--json",
+    ]);
+    expect(unbindRes.exitCode).toBe(0);
+    expect(
+      (JSON.parse(unbindRes.stdout) as { result: { designSystems: unknown[] } }).result
+        .designSystems,
+    ).toEqual([]);
+
+    const bindRes = await runCliCommand(homeDir, [
+      "workspace",
+      "bind-ds",
+      "ws-demo",
+      "ink-ui",
+      "--version",
+      "0.1.0",
+      "--json",
+    ]);
+    expect(bindRes.exitCode).toBe(0);
+    expect(
+      (JSON.parse(bindRes.stdout) as { result: { designSystems: Array<{ version: string }> } })
+        .result.designSystems[0]?.version,
+    ).toBe("0.1.0");
+
+    const upgradeRes = await runCliCommand(homeDir, [
+      "workspace",
+      "upgrade-ds",
+      "ws-demo",
+      "ink-ui",
+      "0.2.0",
+      "--json",
+    ]);
+    expect(upgradeRes.exitCode).toBe(0);
+    expect(
+      (JSON.parse(upgradeRes.stdout) as { result: { toVersion: string } }).result.toVersion,
+    ).toBe("0.2.0");
+
+    const checkRes = await runCliCommand(homeDir, [
+      "workspace",
+      "check",
+      "ws-demo",
+      "--skip-runtime",
+      "--json",
+    ]);
+    expect(checkRes.exitCode).toBe(0);
+    const checkJson = JSON.parse(checkRes.stdout) as {
+      report: { floor: { syntaxErrors: unknown[] }; workspaceId: string };
+    };
+    expect(checkJson.report.workspaceId).toBe("ws-demo");
+    expect(checkJson.report.floor.syntaxErrors).toEqual([]);
+
+    const exportRes = await runCliCommand(homeDir, [
+      "workspace",
+      "export",
+      "ws-demo",
+      "--out",
+      exportOut,
+      "--json",
+    ]);
+    expect(exportRes.exitCode).toBe(0);
+    expect(existsSync(path.join(exportOut, "workspace.json"))).toBe(true);
+    expect(existsSync(path.join(exportOut, ".git"))).toBe(false);
+    expect(existsSync(path.join(exportOut, "HANDOFF.json"))).toBe(true);
+
+    const startRes = await runCliCommand(homeDir, ["preview", "start", "ws-demo", "--json"]);
+    expect(startRes.exitCode).toBe(0);
+    const startJson = JSON.parse(startRes.stdout) as {
+      server: { workspaceId: string; url: string };
+    };
+    expect(startJson.server.workspaceId).toBe("ws-demo");
+    expect(startJson.server.url).toContain("/s/ws-demo");
+
+    const statusRes = await runCliCommand(homeDir, ["preview", "status", "ws-demo", "--json"]);
+    expect(statusRes.exitCode).toBe(0);
+    const statusJson = JSON.parse(statusRes.stdout) as {
+      servers: Array<{ workspaceId: string }>;
+    };
+    expect(statusJson.servers.map((s) => s.workspaceId)).toContain("ws-demo");
+
+    const captureRes = await runCliCommand(homeDir, [
+      "preview",
+      "capture",
+      "ws-demo",
+      "--out",
+      captureOut,
+      "--route",
+      "/",
+      "--json",
+    ]);
+    expect(captureRes.exitCode).toBe(0);
+    const captureJson = JSON.parse(captureRes.stdout) as {
+      capture: { screenshots: Array<{ filePath: string }> };
+    };
+    expect(captureJson.capture.screenshots).toHaveLength(2);
+    for (const shot of captureJson.capture.screenshots) {
+      expect(existsSync(shot.filePath)).toBe(true);
+    }
+
+    const stopRes = await runCliCommand(homeDir, ["preview", "stop", "ws-demo", "--json"]);
+    expect(stopRes.exitCode).toBe(0);
+    expect((JSON.parse(stopRes.stdout) as { ok: boolean }).ok).toBe(true);
+  }, 180_000);
+
+  it("removes legacy top-level project/commit/timeline/check commands and exposes exactly workspace/ds/preview groups", async () => {
     const homeDir = await createTempHome();
     const rootHelp = await runCliCommand(homeDir, ["--help"]);
-    const dsHelp = await runCliCommand(homeDir, ["ds", "--help"]);
     expect(rootHelp.exitCode).toBe(0);
+    const workspaceHelp = await runCliCommand(homeDir, ["workspace", "--help"]);
+    expect(workspaceHelp.exitCode).toBe(0);
+    const dsHelp = await runCliCommand(homeDir, ["ds", "--help"]);
     expect(dsHelp.exitCode).toBe(0);
+    const previewHelp = await runCliCommand(homeDir, ["preview", "--help"]);
+    expect(previewHelp.exitCode).toBe(0);
 
-    const combined = `${rootHelp.stdout}\n${dsHelp.stdout}`;
-    for (const forbidden of ["tag", "branch", "worktree", "checkout", "merge", "rebase"]) {
-      expect(combined).not.toMatch(new RegExp(`^\\s+${forbidden}\\b`, "m"));
+    const rootCommands = ["workspace", "ds", "preview"];
+    for (const name of rootCommands) {
+      expect(rootHelp.stdout).toMatch(new RegExp(`^\\s{2}${name}\\b`, "m"));
     }
+    for (const forbidden of ["project", "commit", "timeline", "restore", "check"]) {
+      expect(rootHelp.stdout).not.toMatch(new RegExp(`^\\s{2}${forbidden}\\b`, "m"));
+    }
+
+    const workspaceSubcommands = [
+      "init",
+      "list",
+      "inspect",
+      "rename",
+      "duplicate",
+      "trash",
+      "restore",
+      "delete",
+      "create-app",
+      "update-app",
+      "delete-app",
+      "bind-ds",
+      "unbind-ds",
+      "upgrade-ds",
+      "timeline",
+      "commit",
+      "restore-snapshot",
+      "check",
+      "export",
+    ];
+    const dsSubcommands = [
+      "list",
+      "inspect",
+      "validate",
+      "publish",
+      "query",
+      "diff",
+      "export-tokens",
+    ];
+    const previewSubcommands = ["start", "stop", "status", "capture"];
+    for (const name of workspaceSubcommands) {
+      expect(workspaceHelp.stdout).toMatch(new RegExp(`^\\s{2}${name}\\b`, "m"));
+    }
+    for (const name of dsSubcommands) {
+      expect(dsHelp.stdout).toMatch(new RegExp(`^\\s{2}${name}\\b`, "m"));
+    }
+    for (const name of previewSubcommands) {
+      expect(previewHelp.stdout).toMatch(new RegExp(`^\\s{2}${name}\\b`, "m"));
+    }
+    expect(workspaceSubcommands).toHaveLength(19);
+    expect(dsSubcommands).toHaveLength(7);
+    expect(previewSubcommands).toHaveLength(4);
+
+    const legacyProject = await runCliCommand(homeDir, ["project", "list", "--json"]);
+    expect(legacyProject.exitCode).not.toBe(0);
+  });
+
+  it("benchmark reset.mjs passes Node syntax check and contains zero legacy service symbols", async () => {
+    const resetPath = path.resolve(
+      import.meta.dirname,
+      "../../../benchmarks/b2b-admin-10pages/reset.mjs",
+    );
+    const { stdout } = await execFileAsync(process.execPath, ["--check", resetPath]);
+    expect(stdout).toBe("");
+    const source = await readFile(resetPath, "utf8");
+    expect(source).toContain("WorkspaceService");
+    for (const forbidden of [
+      ["Project", "Service"].join(""),
+      ["DesignSystem", "Service"].join(""),
+      ["SummaryGenerator", "Service"].join(""),
+      ["Asset", "Kind"].join(""),
+      ["asset", "Kind"].join(""),
+      ["project", "Id"].join(""),
+      ["project", "Service"].join(""),
+    ]) {
+      expect(source).not.toContain(forbidden);
+    }
+    const dts = await readFile(resetPath.replace(/\.mjs$/, ".d.mts"), "utf8");
+    expect(dts).not.toContain(["project", "Id"].join(""));
+    expect(dts).toContain("workspaceId");
   });
 });

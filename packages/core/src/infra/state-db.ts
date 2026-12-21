@@ -1,15 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { writeFileAtomic } from "./atomic-file.js";
 
 export interface PersistedAgentThread {
   id: string;
-  draftKey: string;
-  projectId: string;
-  draftId: string | null;
-  boundDraftId: string | null;
+  workspaceId: string;
   title: string;
   activeAdapterId: string;
   activeModel?: string;
@@ -21,9 +18,7 @@ export interface PersistedAgentThread {
 }
 
 export interface PersistedSessionMeta {
-  draftKey: string;
-  projectId: string;
-  draftId?: string | null;
+  workspaceId: string;
   activeAdapterId: string;
   activeModel?: string;
   activeEffort?: string;
@@ -32,7 +27,7 @@ export interface PersistedSessionMeta {
 
 export interface PersistedChatMessage {
   id: string;
-  draftKey: string;
+  threadId: string;
   seq: number;
   role: "user" | "assistant" | "system";
   adapterId?: string;
@@ -48,7 +43,7 @@ export interface PersistedChatMessage {
 }
 
 export interface PersistedProviderThread {
-  draftKey: string;
+  threadId: string;
   adapterId: string;
   nativeThreadId: string;
   lastSyncedSeq: number;
@@ -64,9 +59,7 @@ export interface PersistedProviderCacheRow {
 
 export interface PersistedCommentThreadRow {
   id: string;
-  draftKey: string;
-  projectId: string;
-  draftId: string;
+  workspaceId: string;
   route: string;
   anchorKind: string;
   anchorJson: string;
@@ -90,10 +83,268 @@ function sanitizeKeyForFilename(value: string): string {
   return value.replace(/[^a-zA-Z0-9._-]/g, "_");
 }
 
+function stripDsPrefix(key: string): string {
+  return key.startsWith("ds:") ? key.slice(3) : key;
+}
+
+function normalizeWorkspaceKey(key: string): string {
+  let k = stripDsPrefix(key);
+  const idx = k.indexOf("::t-");
+  if (idx !== -1) k = k.slice(0, idx);
+  return k;
+}
+
+function rewriteLegacyCwd(cwd: string, homeDir: string): string {
+  const norm = cwd.replace(/\\/g, "/");
+  const home = path.resolve(homeDir).replace(/\\/g, "/");
+  const dsMatch = /(.*)\/design-systems\/([^/]+)\/?$/.exec(norm);
+  if (dsMatch?.[2]) return path.join(home, "workspaces", dsMatch[2]);
+  const projMatch = /(.*)\/projects\/([^/]+)(?:\/main)?\/?$/.exec(norm);
+  if (projMatch?.[2]) return path.join(home, "workspaces", projMatch[2]);
+  const workspaceMainMatch = /(.*)\/workspaces\/([^/]+)\/main\/?$/.exec(norm);
+  if (workspaceMainMatch?.[2]) return path.join(home, "workspaces", workspaceMainMatch[2]);
+  return cwd;
+}
+
+function tableColumnNames(db: DatabaseSync, table: string): Set<string> {
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name?: string }>;
+  return new Set(rows.map((r) => r.name).filter((n): n is string => Boolean(n)));
+}
+
+function workspaceDirExists(homeDir: string, id: string): boolean {
+  if (!id || id === "." || id === ".." || id.includes("/") || id.includes("\\")) {
+    return false;
+  }
+  return (
+    existsSync(path.join(homeDir, "workspaces", id)) ||
+    existsSync(path.join(homeDir, ".trash", "workspaces", id)) ||
+    existsSync(path.join(homeDir, "design-systems", id)) ||
+    existsSync(path.join(homeDir, ".trash", "projects", id))
+  );
+}
+
+/**
+ * Smoothly migrate legacy multi-key tables (`asset_key`, `bound_draft_id`, `draft_key`,
+ * `project_id`, `draft_id`) to the single-key workspace model.
+ */
+function migrateLegacySchema(db: DatabaseSync, homeDir: string): void {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    // Drop stale temp tables left behind by older non-transactional migration attempts.
+    db.exec(`
+      DROP TABLE IF EXISTS _mig_agent_sessions;
+      DROP TABLE IF EXISTS _mig_agent_threads;
+      DROP TABLE IF EXISTS _mig_comment_threads;
+    `);
+
+    const sessionCols = tableColumnNames(db, "agent_sessions");
+    if (sessionCols.has("asset_key") && !sessionCols.has("workspace_id")) {
+      db.exec(`
+        CREATE TABLE _mig_agent_sessions (
+          workspace_id TEXT PRIMARY KEY,
+          active_adapter_id TEXT NOT NULL,
+          active_model TEXT,
+          active_effort TEXT,
+          updated_at TEXT NOT NULL
+        );
+      `);
+      const rows = db
+        .prepare(
+          "SELECT asset_key, active_adapter_id, active_model, active_effort, updated_at FROM agent_sessions",
+        )
+        .all() as Array<Record<string, unknown>>;
+      const byWorkspace = new Map<string, Record<string, unknown>>();
+      for (const row of rows) {
+        const workspaceId = normalizeWorkspaceKey(String(row.asset_key));
+        if (!workspaceDirExists(homeDir, workspaceId)) continue;
+        const prev = byWorkspace.get(workspaceId);
+        if (!prev || String(row.updated_at) >= String(prev.updated_at)) {
+          byWorkspace.set(workspaceId, row);
+        }
+      }
+      const insert = db.prepare(
+        `INSERT INTO _mig_agent_sessions (workspace_id, active_adapter_id, active_model, active_effort, updated_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      );
+      for (const [workspaceId, row] of byWorkspace.entries()) {
+        insert.run(
+          workspaceId,
+          String(row.active_adapter_id),
+          typeof row.active_model === "string" ? row.active_model : null,
+          typeof row.active_effort === "string" ? row.active_effort : null,
+          String(row.updated_at),
+        );
+      }
+      db.exec("DROP TABLE agent_sessions");
+      db.exec("ALTER TABLE _mig_agent_sessions RENAME TO agent_sessions");
+    }
+
+    let keepThreadIds: Set<string> | null = null;
+    const threadCols = tableColumnNames(db, "agent_threads");
+    if (threadCols.has("asset_key") && !threadCols.has("workspace_id")) {
+      db.exec(`
+        CREATE TABLE _mig_agent_threads (
+          id TEXT PRIMARY KEY,
+          workspace_id TEXT NOT NULL,
+          title TEXT NOT NULL,
+          active_adapter_id TEXT NOT NULL,
+          active_model TEXT,
+          active_effort TEXT,
+          is_active INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX idx_agent_threads_workspace
+          ON _mig_agent_threads (workspace_id, updated_at DESC);
+      `);
+      const rows = db
+        .prepare(
+          "SELECT id, asset_key, title, active_adapter_id, active_model, active_effort, is_active, created_at, updated_at FROM agent_threads",
+        )
+        .all() as Array<Record<string, unknown>>;
+      const byId = new Map<string, { workspaceId: string; row: Record<string, unknown> }>();
+      for (const row of rows) {
+        const workspaceId = normalizeWorkspaceKey(String(row.asset_key));
+        if (!workspaceDirExists(homeDir, workspaceId)) continue;
+        const id = stripDsPrefix(String(row.id));
+        const prev = byId.get(id);
+        if (!prev || String(row.updated_at) >= String(prev.row.updated_at)) {
+          byId.set(id, { workspaceId, row });
+        }
+      }
+      const insert = db.prepare(
+        `INSERT INTO _mig_agent_threads (id, workspace_id, title, active_adapter_id, active_model, active_effort, is_active, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      keepThreadIds = new Set<string>();
+      for (const [id, entry] of byId.entries()) {
+        const { row, workspaceId } = entry;
+        keepThreadIds.add(id);
+        insert.run(
+          id,
+          workspaceId,
+          String(row.title),
+          String(row.active_adapter_id),
+          typeof row.active_model === "string" ? row.active_model : null,
+          typeof row.active_effort === "string" ? row.active_effort : null,
+          Number(row.is_active ?? 0) === 1 ? 1 : 0,
+          String(row.created_at),
+          String(row.updated_at),
+        );
+      }
+      db.exec("DROP TABLE agent_threads");
+      db.exec("ALTER TABLE _mig_agent_threads RENAME TO agent_threads");
+    }
+
+    const providerCols = tableColumnNames(db, "agent_provider_threads");
+    if (providerCols.size > 0) {
+      const rows = db
+        .prepare(
+          "SELECT thread_id, adapter_id, native_thread_id, last_synced_seq, cwd, updated_at FROM agent_provider_threads",
+        )
+        .all() as Array<Record<string, unknown>>;
+      const byKey = new Map<string, Record<string, unknown>>();
+      for (const row of rows) {
+        const threadId = stripDsPrefix(String(row.thread_id));
+        if (keepThreadIds && !keepThreadIds.has(threadId)) continue;
+        const key = `${threadId}\u0000${String(row.adapter_id)}`;
+        const prev = byKey.get(key);
+        if (!prev || String(row.updated_at) >= String(prev.updated_at)) {
+          byKey.set(key, { ...row, thread_id: threadId });
+        }
+      }
+      db.exec("DELETE FROM agent_provider_threads");
+      const insertProvider = db.prepare(
+        `INSERT INTO agent_provider_threads (thread_id, adapter_id, native_thread_id, last_synced_seq, cwd, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      );
+      for (const row of byKey.values()) {
+        insertProvider.run(
+          String(row.thread_id),
+          String(row.adapter_id),
+          String(row.native_thread_id),
+          Number(row.last_synced_seq ?? 0),
+          rewriteLegacyCwd(String(row.cwd), homeDir),
+          String(row.updated_at),
+        );
+      }
+    }
+
+    if (keepThreadIds && tableColumnNames(db, "agent_messages").size > 0) {
+      const messageThreads = db
+        .prepare("SELECT DISTINCT thread_id FROM agent_messages")
+        .all() as Array<{ thread_id?: unknown }>;
+      const deleteMessagesForThread = db.prepare("DELETE FROM agent_messages WHERE thread_id = ?");
+      const rewriteMessagesThread = db.prepare(
+        "UPDATE agent_messages SET thread_id = ? WHERE thread_id = ?",
+      );
+      for (const row of messageThreads) {
+        const rawThreadId = String(row.thread_id);
+        const normalizedThreadId = stripDsPrefix(rawThreadId);
+        if (!keepThreadIds.has(normalizedThreadId)) {
+          deleteMessagesForThread.run(rawThreadId);
+        } else if (normalizedThreadId !== rawThreadId) {
+          rewriteMessagesThread.run(normalizedThreadId, rawThreadId);
+        }
+      }
+    }
+
+    const commentCols = tableColumnNames(db, "comment_threads");
+    if (commentCols.has("project_id") && !commentCols.has("workspace_id")) {
+      db.exec(`
+        CREATE TABLE _mig_comment_threads (
+          id TEXT PRIMARY KEY,
+          workspace_id TEXT NOT NULL,
+          route TEXT NOT NULL,
+          anchor_kind TEXT NOT NULL DEFAULT 'element',
+          anchor_json TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'open',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX idx_comment_threads_workspace
+          ON _mig_comment_threads (workspace_id, status);
+      `);
+      const rows = db
+        .prepare(
+          "SELECT id, project_id, route, anchor_kind, anchor_json, status, created_at, updated_at FROM comment_threads",
+        )
+        .all() as Array<Record<string, unknown>>;
+      const insert = db.prepare(
+        `INSERT INTO _mig_comment_threads (id, workspace_id, route, anchor_kind, anchor_json, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const row of rows) {
+        insert.run(
+          String(row.id),
+          stripDsPrefix(String(row.project_id)),
+          String(row.route),
+          String(row.anchor_kind),
+          String(row.anchor_json),
+          String(row.status),
+          String(row.created_at),
+          String(row.updated_at),
+        );
+      }
+      db.exec("DROP TABLE comment_threads");
+      db.exec("ALTER TABLE _mig_comment_threads RENAME TO comment_threads");
+    }
+
+    db.exec("COMMIT");
+  } catch (error) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // Preserve the original migration failure when rollback itself fails.
+    }
+    throw error;
+  }
+}
+
 /**
  * WAL-backed SQLite persistence using Node 24 / Electron 45 built-in `node:sqlite`.
- * Owns durable project-scoped agent threads (each carrying its mutable `bound_draft_id` branch
- * pointer), per-harness native thread handles, CoT/tool-call history, provider caches, and comments.
+ * Owns durable workspace-scoped agent threads (each carrying its own Adapter/Model/Effort
+ * preference), per-harness native thread handles, CoT/tool-call history, provider caches, and comments.
  */
 export class MurasakiStateDb {
   readonly homeDir: string;
@@ -111,13 +362,30 @@ export class MurasakiStateDb {
     }
     mkdirSync(path.dirname(this.dbPath), { recursive: true });
     const db = new DatabaseSync(this.dbPath);
-    db.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA busy_timeout = 5000;
-      PRAGMA foreign_keys = ON;
+    try {
+      db.exec(`
+        PRAGMA journal_mode = WAL;
+        PRAGMA busy_timeout = 5000;
+        PRAGMA foreign_keys = OFF;
+      `);
 
+      migrateLegacySchema(db, this.homeDir);
+
+      db.exec("PRAGMA foreign_keys = ON;");
+      const fkViolations = db.prepare("PRAGMA foreign_key_check").all() as Array<
+        Record<string, unknown>
+      >;
+      if (fkViolations.length > 0) {
+        throw new Error(
+          `SQLite foreign key check failed after schema migration: ${JSON.stringify(
+            fkViolations.slice(0, 5),
+          )}`,
+        );
+      }
+
+      db.exec(`
       CREATE TABLE IF NOT EXISTS agent_sessions (
-        asset_key TEXT PRIMARY KEY,
+        workspace_id TEXT PRIMARY KEY,
         active_adapter_id TEXT NOT NULL,
         active_model TEXT,
         active_effort TEXT,
@@ -126,8 +394,7 @@ export class MurasakiStateDb {
 
       CREATE TABLE IF NOT EXISTS agent_threads (
         id TEXT PRIMARY KEY,
-        asset_key TEXT NOT NULL,
-        bound_draft_id TEXT,
+        workspace_id TEXT NOT NULL,
         title TEXT NOT NULL,
         active_adapter_id TEXT NOT NULL,
         active_model TEXT,
@@ -137,8 +404,8 @@ export class MurasakiStateDb {
         updated_at TEXT NOT NULL
       );
 
-      CREATE INDEX IF NOT EXISTS idx_agent_threads_asset
-        ON agent_threads (asset_key, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_agent_threads_workspace
+        ON agent_threads (workspace_id, updated_at DESC);
 
       CREATE TABLE IF NOT EXISTS agent_messages (
         id TEXT PRIMARY KEY,
@@ -178,9 +445,7 @@ export class MurasakiStateDb {
 
       CREATE TABLE IF NOT EXISTS comment_threads (
         id TEXT PRIMARY KEY,
-        draft_key TEXT NOT NULL,
-        project_id TEXT NOT NULL,
-        draft_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
         route TEXT NOT NULL,
         anchor_kind TEXT NOT NULL DEFAULT 'element',
         anchor_json TEXT NOT NULL,
@@ -189,8 +454,8 @@ export class MurasakiStateDb {
         updated_at TEXT NOT NULL
       );
 
-      CREATE INDEX IF NOT EXISTS idx_comment_threads_draft
-        ON comment_threads (draft_key, status);
+      CREATE INDEX IF NOT EXISTS idx_comment_threads_workspace
+        ON comment_threads (workspace_id, status);
 
       CREATE TABLE IF NOT EXISTS comment_messages (
         id TEXT PRIMARY KEY,
@@ -206,31 +471,35 @@ export class MurasakiStateDb {
 
       CREATE INDEX IF NOT EXISTS idx_comment_messages_thread
         ON comment_messages (thread_id, created_at);
-    `);
-    const columns = db.prepare("PRAGMA table_info(agent_messages)").all() as Array<{
-      name?: string;
-    }>;
-    if (!columns.some((c) => c.name === "parts_json")) {
-      db.exec("ALTER TABLE agent_messages ADD COLUMN parts_json TEXT");
+      `);
+      const columns = tableColumnNames(db, "agent_messages");
+      if (!columns.has("parts_json")) {
+        db.exec("ALTER TABLE agent_messages ADD COLUMN parts_json TEXT");
+      }
+      this.db = db;
+      return db;
+    } catch (error) {
+      try {
+        db.close();
+      } catch {
+        // Ignore close failure; surface the initialization error instead.
+      }
+      throw error;
     }
-    this.db = db;
-    return db;
   }
 
-  getSessionMeta(assetKey: string): PersistedSessionMeta | null {
+  getSessionMeta(workspaceId: string): PersistedSessionMeta | null {
     const row = this.getDb()
       .prepare(
-        `SELECT asset_key, active_adapter_id, active_model, active_effort, updated_at
-         FROM agent_sessions WHERE asset_key = ?`,
+        `SELECT workspace_id, active_adapter_id, active_model, active_effort, updated_at
+         FROM agent_sessions WHERE workspace_id = ?`,
       )
-      .get(assetKey) as Record<string, unknown> | undefined;
+      .get(workspaceId) as Record<string, unknown> | undefined;
     if (!row) {
       return null;
     }
-    const key = String(row.asset_key);
     return {
-      draftKey: key,
-      projectId: key,
+      workspaceId: String(row.workspace_id),
       activeAdapterId: String(row.active_adapter_id),
       activeModel: typeof row.active_model === "string" ? row.active_model : undefined,
       activeEffort: typeof row.active_effort === "string" ? row.active_effort : undefined,
@@ -242,16 +511,16 @@ export class MurasakiStateDb {
     const updatedAt = meta.updatedAt ?? new Date().toISOString();
     this.getDb()
       .prepare(
-        `INSERT INTO agent_sessions (asset_key, active_adapter_id, active_model, active_effort, updated_at)
+        `INSERT INTO agent_sessions (workspace_id, active_adapter_id, active_model, active_effort, updated_at)
          VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (asset_key) DO UPDATE SET
+         ON CONFLICT (workspace_id) DO UPDATE SET
            active_adapter_id = excluded.active_adapter_id,
            active_model = excluded.active_model,
            active_effort = excluded.active_effort,
            updated_at = excluded.updated_at`,
       )
       .run(
-        meta.draftKey,
+        meta.workspaceId,
         meta.activeAdapterId,
         meta.activeModel ?? null,
         meta.activeEffort ?? null,
@@ -269,7 +538,7 @@ export class MurasakiStateDb {
 
     return rows.map((row) => ({
       id: String(row.id),
-      draftKey: String(row.thread_id),
+      threadId: String(row.thread_id),
       seq: Number(row.seq),
       role: row.role as PersistedChatMessage["role"],
       adapterId: typeof row.adapter_id === "string" ? row.adapter_id : undefined,
@@ -300,7 +569,7 @@ export class MurasakiStateDb {
       )
       .run(
         msg.id,
-        msg.draftKey,
+        msg.threadId,
         msg.seq,
         msg.role,
         msg.adapterId ?? null,
@@ -395,7 +664,7 @@ export class MurasakiStateDb {
       return null;
     }
     return {
-      draftKey: String(row.thread_id),
+      threadId: String(row.thread_id),
       adapterId: String(row.adapter_id),
       nativeThreadId: String(row.native_thread_id),
       lastSyncedSeq: Number(row.last_synced_seq ?? 0),
@@ -412,7 +681,7 @@ export class MurasakiStateDb {
       )
       .all(threadId) as Array<Record<string, unknown>>;
     return rows.map((row) => ({
-      draftKey: String(row.thread_id),
+      threadId: String(row.thread_id),
       adapterId: String(row.adapter_id),
       nativeThreadId: String(row.native_thread_id),
       lastSyncedSeq: Number(row.last_synced_seq ?? 0),
@@ -436,7 +705,7 @@ export class MurasakiStateDb {
            updated_at = excluded.updated_at`,
       )
       .run(
-        thread.draftKey,
+        thread.threadId,
         thread.adapterId,
         thread.nativeThreadId,
         thread.lastSyncedSeq,
@@ -451,7 +720,7 @@ export class MurasakiStateDb {
       .run(threadId, adapterId);
   }
 
-  deleteProviderThreadsForDraft(threadId: string): void {
+  deleteProviderThreadsForThread(threadId: string): void {
     this.getDb().prepare("DELETE FROM agent_provider_threads WHERE thread_id = ?").run(threadId);
   }
 
@@ -489,8 +758,8 @@ export class MurasakiStateDb {
         `INSERT INTO provider_cache (adapter_id, snapshot_json, updated_at)
          VALUES (?, ?, ?)
          ON CONFLICT (adapter_id) DO UPDATE SET
-           snapshot_json = excluded.snapshot_json,
-           updated_at = excluded.updated_at`,
+            snapshot_json = excluded.snapshot_json,
+            updated_at = excluded.updated_at`,
       )
       .run(adapterId, snapshotJson, stamp);
   }
@@ -499,18 +768,16 @@ export class MurasakiStateDb {
     this.getDb().prepare("DELETE FROM provider_cache WHERE adapter_id = ?").run(adapterId);
   }
 
-  listCommentThreads(draftKey: string): PersistedCommentThreadRow[] {
+  listCommentThreads(workspaceId: string): PersistedCommentThreadRow[] {
     const rows = this.getDb()
       .prepare(
-        `SELECT id, draft_key, project_id, draft_id, route, anchor_kind, anchor_json, status, created_at, updated_at
-         FROM comment_threads WHERE draft_key = ? ORDER BY created_at ASC`,
+        `SELECT id, workspace_id, route, anchor_kind, anchor_json, status, created_at, updated_at
+         FROM comment_threads WHERE workspace_id = ? ORDER BY created_at ASC`,
       )
-      .all(draftKey) as Array<Record<string, unknown>>;
+      .all(workspaceId) as Array<Record<string, unknown>>;
     return rows.map((row) => ({
       id: String(row.id),
-      draftKey: String(row.draft_key),
-      projectId: String(row.project_id),
-      draftId: String(row.draft_id),
+      workspaceId: String(row.workspace_id),
       route: String(row.route),
       anchorKind: String(row.anchor_kind),
       anchorJson: String(row.anchor_json),
@@ -523,7 +790,7 @@ export class MurasakiStateDb {
   getCommentThread(id: string): PersistedCommentThreadRow | null {
     const row = this.getDb()
       .prepare(
-        `SELECT id, draft_key, project_id, draft_id, route, anchor_kind, anchor_json, status, created_at, updated_at
+        `SELECT id, workspace_id, route, anchor_kind, anchor_json, status, created_at, updated_at
          FROM comment_threads WHERE id = ?`,
       )
       .get(id) as Record<string, unknown> | undefined;
@@ -532,9 +799,7 @@ export class MurasakiStateDb {
     }
     return {
       id: String(row.id),
-      draftKey: String(row.draft_key),
-      projectId: String(row.project_id),
-      draftId: String(row.draft_id),
+      workspaceId: String(row.workspace_id),
       route: String(row.route),
       anchorKind: String(row.anchor_kind),
       anchorJson: String(row.anchor_json),
@@ -547,14 +812,12 @@ export class MurasakiStateDb {
   insertCommentThread(row: PersistedCommentThreadRow): void {
     this.getDb()
       .prepare(
-        `INSERT INTO comment_threads (id, draft_key, project_id, draft_id, route, anchor_kind, anchor_json, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO comment_threads (id, workspace_id, route, anchor_kind, anchor_json, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         row.id,
-        row.draftKey,
-        row.projectId,
-        row.draftId,
+        row.workspaceId,
         row.route,
         row.anchorKind,
         row.anchorJson,
@@ -632,14 +895,9 @@ export class MurasakiStateDb {
   }
 
   private mapThreadRow(row: Record<string, unknown>): PersistedAgentThread {
-    const assetKey = String(row.asset_key);
-    const boundDraftId = typeof row.bound_draft_id === "string" ? row.bound_draft_id : null;
     return {
       id: String(row.id),
-      draftKey: assetKey,
-      projectId: assetKey,
-      draftId: boundDraftId,
-      boundDraftId,
+      workspaceId: String(row.workspace_id),
       title: String(row.title),
       activeAdapterId: String(row.active_adapter_id),
       activeModel: typeof row.active_model === "string" ? row.active_model : undefined,
@@ -651,17 +909,17 @@ export class MurasakiStateDb {
     };
   }
 
-  listThreads(assetKey: string): PersistedAgentThread[] {
+  listThreads(workspaceId: string): PersistedAgentThread[] {
     const rows = this.getDb()
       .prepare(
-        `SELECT t.id, t.asset_key, t.bound_draft_id, t.title, t.active_adapter_id,
+        `SELECT t.id, t.workspace_id, t.title, t.active_adapter_id,
                 t.active_model, t.active_effort, t.is_active, t.created_at, t.updated_at,
                 (SELECT COUNT(*) FROM agent_messages m WHERE m.thread_id = t.id AND m.role != 'system') AS msg_count
          FROM agent_threads t
-         WHERE t.asset_key = ?
+         WHERE t.workspace_id = ?
          ORDER BY t.is_active DESC, t.updated_at DESC, t.created_at DESC`,
       )
-      .all(assetKey) as Array<Record<string, unknown>>;
+      .all(workspaceId) as Array<Record<string, unknown>>;
 
     return rows.map((row) => this.mapThreadRow(row));
   }
@@ -669,7 +927,7 @@ export class MurasakiStateDb {
   getThread(threadId: string): PersistedAgentThread | null {
     const row = this.getDb()
       .prepare(
-        `SELECT t.id, t.asset_key, t.bound_draft_id, t.title, t.active_adapter_id,
+        `SELECT t.id, t.workspace_id, t.title, t.active_adapter_id,
                 t.active_model, t.active_effort, t.is_active, t.created_at, t.updated_at,
                 (SELECT COUNT(*) FROM agent_messages m WHERE m.thread_id = t.id AND m.role != 'system') AS msg_count
          FROM agent_threads t
@@ -679,28 +937,28 @@ export class MurasakiStateDb {
     return row ? this.mapThreadRow(row) : null;
   }
 
-  getActiveThread(assetKey: string): PersistedAgentThread | null {
-    const threads = this.listThreads(assetKey);
+  getActiveThread(workspaceId: string): PersistedAgentThread | null {
+    const threads = this.listThreads(workspaceId);
     return threads.find((t) => t.isActive) ?? threads[0] ?? null;
   }
 
-  getActiveThreadStrict(assetKey: string): PersistedAgentThread | null {
-    const threads = this.listThreads(assetKey);
+  getActiveThreadStrict(workspaceId: string): PersistedAgentThread | null {
+    const threads = this.listThreads(workspaceId);
     return threads.find((t) => t.isActive) ?? null;
   }
 
-  clearActiveThread(assetKey: string): void {
+  clearActiveThread(workspaceId: string): void {
     this.getDb()
-      .prepare("UPDATE agent_threads SET is_active = 0 WHERE asset_key = ?")
-      .run(assetKey);
+      .prepare("UPDATE agent_threads SET is_active = 0 WHERE workspace_id = ?")
+      .run(workspaceId);
   }
 
-  pruneEmptyThreads(assetKey: string, excludeThreadIds?: string | Set<string>): void {
+  pruneEmptyThreads(workspaceId: string, excludeThreadIds?: string | Set<string>): void {
     const excludeSet =
       typeof excludeThreadIds === "string"
         ? new Set([excludeThreadIds])
         : (excludeThreadIds ?? new Set<string>());
-    const emptyIds = this.listThreads(assetKey)
+    const emptyIds = this.listThreads(workspaceId)
       .filter((t) => t.messageCount === 0 && !excludeSet.has(t.id))
       .map((t) => t.id);
     if (emptyIds.length === 0) return;
@@ -708,33 +966,32 @@ export class MurasakiStateDb {
     for (const id of emptyIds) {
       db.prepare("DELETE FROM agent_messages WHERE thread_id = ?").run(id);
       db.prepare("DELETE FROM agent_provider_threads WHERE thread_id = ?").run(id);
-      if (id !== assetKey) {
-        db.prepare("DELETE FROM agent_sessions WHERE asset_key = ?").run(id);
-      }
-      db.prepare("DELETE FROM agent_threads WHERE id = ? AND asset_key = ?").run(id, assetKey);
+      db.prepare("DELETE FROM agent_threads WHERE id = ? AND workspace_id = ?").run(
+        id,
+        workspaceId,
+      );
     }
   }
 
   createThread(input: {
-    draftKey: string;
-    projectId: string;
-    draftId: string | null;
+    workspaceId: string;
     title?: string;
     activeAdapterId: string;
     activeModel?: string;
     activeEffort?: string;
   }): PersistedAgentThread {
-    const id = `${input.draftKey}::t-${randomUUID().slice(0, 8)}`;
+    const id = `${input.workspaceId}::t-${randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
     const db = this.getDb();
-    db.prepare("UPDATE agent_threads SET is_active = 0 WHERE asset_key = ?").run(input.draftKey);
+    db.prepare("UPDATE agent_threads SET is_active = 0 WHERE workspace_id = ?").run(
+      input.workspaceId,
+    );
     db.prepare(
-      `INSERT INTO agent_threads (id, asset_key, bound_draft_id, title, active_adapter_id, active_model, active_effort, is_active, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+      `INSERT INTO agent_threads (id, workspace_id, title, active_adapter_id, active_model, active_effort, is_active, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
     ).run(
       id,
-      input.draftKey,
-      input.draftId ?? null,
+      input.workspaceId,
       input.title?.trim() || "新对话",
       input.activeAdapterId,
       input.activeModel ?? null,
@@ -742,43 +999,26 @@ export class MurasakiStateDb {
       now,
       now,
     );
-    this.upsertSessionMeta({
-      draftKey: id,
-      projectId: input.projectId,
-      draftId: input.draftId,
-      activeAdapterId: input.activeAdapterId,
-      activeModel: input.activeModel,
-      activeEffort: input.activeEffort,
-      updatedAt: now,
-    });
-    return this.getActiveThread(input.draftKey) as PersistedAgentThread;
+    return this.getActiveThread(input.workspaceId) as PersistedAgentThread;
   }
 
-  setActiveThread(assetKey: string, threadId: string): PersistedAgentThread | null {
+  setActiveThread(workspaceId: string, threadId: string): PersistedAgentThread | null {
     const db = this.getDb();
     const row = db
-      .prepare("SELECT id FROM agent_threads WHERE id = ? AND asset_key = ?")
-      .get(threadId, assetKey) as { id?: string } | undefined;
+      .prepare("SELECT id FROM agent_threads WHERE id = ? AND workspace_id = ?")
+      .get(threadId, workspaceId) as { id?: string } | undefined;
     if (!row?.id) {
       return null;
     }
-    db.prepare("UPDATE agent_threads SET is_active = 0 WHERE asset_key = ?").run(assetKey);
+    db.prepare("UPDATE agent_threads SET is_active = 0 WHERE workspace_id = ?").run(workspaceId);
     db.prepare("UPDATE agent_threads SET is_active = 1 WHERE id = ?").run(threadId);
-    return this.getActiveThread(assetKey);
-  }
-
-  updateThreadBoundDraft(threadId: string, boundDraftId: string | null): void {
-    const updatedAt = new Date().toISOString();
-    this.getDb()
-      .prepare("UPDATE agent_threads SET bound_draft_id = ?, updated_at = ? WHERE id = ?")
-      .run(boundDraftId, updatedAt, threadId);
+    return this.getActiveThread(workspaceId);
   }
 
   touchThread(
     threadId: string,
     patch?: {
       title?: string;
-      boundDraftId?: string | null;
       activeAdapterId?: string;
       activeModel?: string;
       activeEffort?: string;
@@ -791,10 +1031,6 @@ export class MurasakiStateDb {
     if (patch?.title !== undefined) {
       sets.push("title = ?");
       params.push(patch.title);
-    }
-    if (patch?.boundDraftId !== undefined) {
-      sets.push("bound_draft_id = ?");
-      params.push(patch.boundDraftId);
     }
     if (patch?.activeAdapterId !== undefined) {
       sets.push("active_adapter_id = ?");
@@ -831,21 +1067,23 @@ export class MurasakiStateDb {
     }
   }
 
-  deleteThread(assetKey: string, threadId: string): PersistedAgentThread | null {
+  deleteThread(workspaceId: string, threadId: string): PersistedAgentThread | null {
     const db = this.getDb();
     db.prepare("DELETE FROM agent_messages WHERE thread_id = ?").run(threadId);
     db.prepare("DELETE FROM agent_provider_threads WHERE thread_id = ?").run(threadId);
-    db.prepare("DELETE FROM agent_sessions WHERE asset_key = ?").run(threadId);
-    db.prepare("DELETE FROM agent_threads WHERE id = ? AND asset_key = ?").run(threadId, assetKey);
+    db.prepare("DELETE FROM agent_threads WHERE id = ? AND workspace_id = ?").run(
+      threadId,
+      workspaceId,
+    );
 
-    const remaining = this.listThreads(assetKey);
+    const remaining = this.listThreads(workspaceId);
     if (remaining.length > 0 && !remaining.some((t) => t.isActive)) {
       const next = remaining[0];
       if (next) {
-        this.setActiveThread(assetKey, next.id);
+        this.setActiveThread(workspaceId, next.id);
       }
     }
-    return this.getActiveThread(assetKey);
+    return this.getActiveThread(workspaceId);
   }
 
   async writeHandoffFile(key: string, content: string): Promise<string> {
@@ -859,27 +1097,21 @@ export class MurasakiStateDb {
     return handoffPath;
   }
 
-  deleteProjectData(assetKey: string): void {
+  deleteWorkspaceData(workspaceId: string): void {
     const db = this.getDb();
-    const prefix = `${assetKey}::%`;
     db.exec("BEGIN");
     try {
       db.prepare(
         `DELETE FROM agent_messages
-         WHERE thread_id IN (SELECT id FROM agent_threads WHERE asset_key = ?)
-            OR thread_id LIKE ?`,
-      ).run(assetKey, prefix);
+         WHERE thread_id IN (SELECT id FROM agent_threads WHERE workspace_id = ?)`,
+      ).run(workspaceId);
       db.prepare(
         `DELETE FROM agent_provider_threads
-         WHERE thread_id IN (SELECT id FROM agent_threads WHERE asset_key = ?)
-            OR thread_id LIKE ?`,
-      ).run(assetKey, prefix);
-      db.prepare("DELETE FROM agent_sessions WHERE asset_key = ? OR asset_key LIKE ?").run(
-        assetKey,
-        prefix,
-      );
-      db.prepare("DELETE FROM agent_threads WHERE asset_key = ?").run(assetKey);
-      db.prepare("DELETE FROM comment_threads WHERE project_id = ?").run(assetKey);
+         WHERE thread_id IN (SELECT id FROM agent_threads WHERE workspace_id = ?)`,
+      ).run(workspaceId);
+      db.prepare("DELETE FROM agent_sessions WHERE workspace_id = ?").run(workspaceId);
+      db.prepare("DELETE FROM agent_threads WHERE workspace_id = ?").run(workspaceId);
+      db.prepare("DELETE FROM comment_threads WHERE workspace_id = ?").run(workspaceId);
       db.exec("COMMIT");
     } catch (error) {
       try {

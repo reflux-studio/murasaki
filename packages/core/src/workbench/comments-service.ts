@@ -3,8 +3,8 @@ import { z } from "zod";
 import { GovernanceError } from "../errors.js";
 import { persistAttachmentImage } from "../infra/image-utils.js";
 import { MurasakiStateDb, type PersistedCommentThreadRow } from "../infra/state-db.js";
-import { ProjectService } from "../project/service.js";
 import { HomeStore } from "../registry/home-store.js";
+import { WorkspaceService } from "../workspace/service.js";
 
 export const ElementBoundsSchema = z.object({
   x: z.number(),
@@ -112,8 +112,7 @@ export type CommentMessage = z.infer<typeof CommentMessageSchema>;
 
 export const DesignCommentSchema = z.object({
   id: z.string().min(1),
-  projectId: z.string().min(1),
-  draftId: z.string().min(1),
+  workspaceId: z.string().min(1),
   route: z.string().min(1),
   anchorKind: z.enum(["element", "point", "region", "general"]),
   anchor: CommentAnchorSchema,
@@ -129,8 +128,7 @@ export type DesignComment = z.infer<typeof DesignCommentSchema>;
 
 export const CommentsLedgerSchema = z.object({
   schemaVersion: z.literal("1"),
-  projectId: z.string().min(1),
-  draftId: z.string().min(1),
+  workspaceId: z.string().min(1),
   comments: z.array(z.unknown()),
 });
 
@@ -166,12 +164,8 @@ export interface UpdateCommentInput {
 
 export interface CommentServiceOptions {
   homeDir?: string;
-  projectService?: ProjectService;
+  workspaceService?: WorkspaceService;
   stateDb?: MurasakiStateDb;
-}
-
-function makeDraftKey(projectId: string, draftId = "main"): string {
-  return `${projectId}::${draftId || "main"}`;
 }
 
 function normalizeAnchorInput(raw: unknown): CommentAnchor {
@@ -200,14 +194,14 @@ function normalizeStatusInput(status: string | undefined): DesignCommentStatus {
  */
 export class CommentService {
   readonly homeStore: HomeStore;
-  readonly projectService: ProjectService;
+  readonly workspaceService: WorkspaceService;
   readonly stateDb: MurasakiStateDb;
   private readonly ownsStateDb: boolean;
 
   constructor(options: CommentServiceOptions = {}) {
     this.homeStore = new HomeStore(options.homeDir);
-    this.projectService =
-      options.projectService ?? new ProjectService({ homeDir: options.homeDir });
+    this.workspaceService =
+      options.workspaceService ?? new WorkspaceService({ homeDir: options.homeDir });
     if (options.stateDb) {
       this.stateDb = options.stateDb;
       this.ownsStateDb = false;
@@ -217,8 +211,8 @@ export class CommentService {
     }
   }
 
-  private async ensureActiveTarget(projectId: string, _draftId?: string): Promise<void> {
-    await this.projectService.requireProjectEntry(projectId);
+  private async ensureActiveTarget(workspaceId: string): Promise<void> {
+    await this.workspaceService.requireWorkspaceEntry(workspaceId);
   }
 
   close(): void {
@@ -266,8 +260,7 @@ export class CommentService {
 
     return {
       id: row.id,
-      projectId: row.projectId,
-      draftId: row.draftId,
+      workspaceId: row.workspaceId,
       route: row.route,
       anchorKind: anchor.kind,
       anchor,
@@ -281,16 +274,14 @@ export class CommentService {
   }
 
   private async persistAttachments(
-    projectId: string,
-    draftId: string,
+    workspaceId: string,
     items: CommentAttachmentInput[] | undefined,
   ): Promise<CommentAttachment[]> {
     const out: CommentAttachment[] = [];
     for (const item of items ?? []) {
       const saved = await persistAttachmentImage({
         homeDir: this.homeStore.homeDir,
-        projectId,
-        draftId,
+        workspaceId,
         label: item.label,
         dataUrl: item.dataUrl,
         sourcePath: item.path,
@@ -307,12 +298,11 @@ export class CommentService {
   }
 
   async list(
-    projectId: string,
-    draftId: string,
+    workspaceId: string,
     options: { includeClosed?: boolean; status?: DesignCommentStatus } = {},
   ): Promise<DesignComment[]> {
-    await this.ensureActiveTarget(projectId, draftId);
-    const rows = this.stateDb.listCommentThreads(makeDraftKey(projectId, draftId));
+    await this.ensureActiveTarget(workspaceId);
+    const rows = this.stateDb.listCommentThreads(workspaceId);
     let threads = rows.map((row) => this.hydrateThread(row));
     if (options.status) {
       threads = threads.filter((t) => t.status === options.status);
@@ -322,28 +312,21 @@ export class CommentService {
     return threads;
   }
 
-  async create(
-    projectId: string,
-    draftId: string,
-    input: CreateCommentInput,
-  ): Promise<DesignComment> {
-    await this.ensureActiveTarget(projectId, draftId);
+  async create(workspaceId: string, input: CreateCommentInput): Promise<DesignComment> {
+    await this.ensureActiveTarget(workspaceId);
     const body = input.body.trim();
     if (!body) {
       throw new GovernanceError("INVALID_COMMENT_BODY", "Comment body must not be empty.");
     }
 
     const anchor = normalizeAnchorInput(input.anchor);
-    const attachments = await this.persistAttachments(projectId, draftId, input.attachments);
+    const attachments = await this.persistAttachments(workspaceId, input.attachments);
     const now = new Date().toISOString();
     const id = `cmt-${randomUUID().slice(0, 8)}`;
-    const draftKey = makeDraftKey(projectId, draftId);
 
     this.stateDb.insertCommentThread({
       id,
-      draftKey,
-      projectId,
-      draftId,
+      workspaceId,
       route: input.route || "/",
       anchorKind: anchor.kind,
       anchorJson: JSON.stringify(anchor),
@@ -370,17 +353,16 @@ export class CommentService {
   }
 
   async reply(
-    projectId: string,
-    draftId: string,
+    workspaceId: string,
     commentId: string,
     input: ReplyCommentInput,
   ): Promise<DesignComment> {
-    await this.ensureActiveTarget(projectId, draftId);
+    await this.ensureActiveTarget(workspaceId);
     const row = this.stateDb.getCommentThread(commentId);
-    if (!row || row.draftKey !== makeDraftKey(projectId, draftId)) {
+    if (!row || row.workspaceId !== workspaceId) {
       throw new GovernanceError(
         "COMMENT_NOT_FOUND",
-        `Comment "${commentId}" was not found on Draft "${draftId}".`,
+        `Comment "${commentId}" was not found in workspace "${workspaceId}".`,
       );
     }
 
@@ -389,7 +371,7 @@ export class CommentService {
       throw new GovernanceError("INVALID_COMMENT_BODY", "Reply body must not be empty.");
     }
 
-    const attachments = await this.persistAttachments(projectId, draftId, input.attachments);
+    const attachments = await this.persistAttachments(workspaceId, input.attachments);
     const now = new Date().toISOString();
 
     this.stateDb.insertCommentMessage({
@@ -420,26 +402,24 @@ export class CommentService {
   }
 
   async updateStatus(
-    projectId: string,
-    draftId: string,
+    workspaceId: string,
     commentId: string,
     status: DesignCommentStatus,
   ): Promise<DesignComment> {
-    return this.update(projectId, draftId, commentId, { status });
+    return this.update(workspaceId, commentId, { status });
   }
 
   async update(
-    projectId: string,
-    draftId: string,
+    workspaceId: string,
     commentId: string,
     input: UpdateCommentInput,
   ): Promise<DesignComment> {
-    await this.ensureActiveTarget(projectId, draftId);
+    await this.ensureActiveTarget(workspaceId);
     const row = this.stateDb.getCommentThread(commentId);
-    if (!row || row.draftKey !== makeDraftKey(projectId, draftId)) {
+    if (!row || row.workspaceId !== workspaceId) {
       throw new GovernanceError(
         "COMMENT_NOT_FOUND",
-        `Comment "${commentId}" was not found on Draft "${draftId}".`,
+        `Comment "${commentId}" was not found in workspace "${workspaceId}".`,
       );
     }
 
@@ -469,22 +449,18 @@ export class CommentService {
     return this.hydrateThread(updated);
   }
 
-  async resolve(projectId: string, draftId: string, commentId: string): Promise<DesignComment> {
-    return this.update(projectId, draftId, commentId, { status: "closed" });
+  async resolve(workspaceId: string, commentId: string): Promise<DesignComment> {
+    return this.update(workspaceId, commentId, { status: "closed" });
   }
 
-  async reopen(projectId: string, draftId: string, commentId: string): Promise<DesignComment> {
-    return this.update(projectId, draftId, commentId, { status: "open" });
+  async reopen(workspaceId: string, commentId: string): Promise<DesignComment> {
+    return this.update(workspaceId, commentId, { status: "open" });
   }
 
-  async remove(
-    projectId: string,
-    draftId: string,
-    commentId: string,
-  ): Promise<{ removed: boolean }> {
-    await this.ensureActiveTarget(projectId, draftId);
+  async remove(workspaceId: string, commentId: string): Promise<{ removed: boolean }> {
+    await this.ensureActiveTarget(workspaceId);
     const row = this.stateDb.getCommentThread(commentId);
-    if (!row || row.draftKey !== makeDraftKey(projectId, draftId)) {
+    if (!row || row.workspaceId !== workspaceId) {
       return { removed: false };
     }
     const removed = this.stateDb.deleteCommentThread(commentId);

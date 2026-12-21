@@ -40,7 +40,7 @@ export interface CanvasCommentsDrawerProps {
   activeCommentId: string | null;
   onToggleCommentChecked: (commentId: string) => void;
   onSelectComment: (commentId: string) => void;
-  onRunEditComment: (prompt: string) => void;
+  onRunEditComment: (prompt: string, commentId: string) => void;
   onToggleCommentStatus: (comment: DesignComment) => Promise<void>;
   onDeleteComment: (commentId: string) => Promise<void>;
   editingCommentId: string | null;
@@ -321,7 +321,7 @@ export function CanvasCommentsDrawer({
                         <button
                           type="button"
                           onClick={() => {
-                            onRunEditComment(`请处理画布评论「${anchorLabel}」：${c.body}`);
+                            onRunEditComment(`请处理画布评论「${anchorLabel}」：${c.body}`, c.id);
                           }}
                           title={t("canvas.runEditCommentTooltip")}
                           className="inline-flex h-5 items-center gap-1 rounded-md border border-border/80 bg-card px-1.5 text-[10.5px] font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-accent"

@@ -28,9 +28,10 @@
 
 - 修改预打包运行时依赖时需同步检查 `packages/core/src/runtime/runtime-bundle.ts` 与 `packages/core/runtime-src/murasaki-runtime.tsx`。
 - 关键测试：`packages/core/tests/runtime-preview.test.ts`、`packages/core/tests/canvas-scenes.test.ts`。
-- **已知缺口**：当前 `LivePreviewDiagnostics` 尚未将溢出检测、坏图检测、真实像素对比度检测聚合为统一的确定性体检工具（规划在 `linear-studio-reset` 中演进）。
+- **已知缺口**：预览运行时仍使用生产版 React bundle 导致报错信息被压缩，且 `PreviewRuntimeManager` 内部文件监听与 Electron 主进程 `WorkspaceWatcher` 尚处于双轨并存状态（已在 `unified-workspace-convergence` 立项收敛）。
 
 ## 演进来源
 
 - `2026-11-core-and-ds-foundation` 协议层跨端无关与预览解耦（2026-11）：[归档](../archived/2026-11-core-and-ds-foundation/)
 - `2026-12-canvas-ui-sdk-runtime` 无限画布协议、`murasaki-ui-sdk` 进程内编译运行时与静态导出（2026-12）：[归档](../archived/2026-12-canvas-ui-sdk-runtime/)
+- `2026-12-linear-studio-reset` `PageCheckService`（`floor` / `reflex` / `delta`）确定性体检传感器与画布选择组（2026-12）：[归档](../archived/2026-12-linear-studio-reset/)

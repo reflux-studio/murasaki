@@ -1,48 +1,53 @@
+import semver from "semver";
 import { z } from "zod";
 import { TargetPlatformSchema } from "./canvas.js";
-import { DdrIndexSchema } from "./design-system.js";
+import { DdrIndexSchema, DesignSystemIdSchema } from "./design-system.js";
 
-export const ProjectIdSchema = z
+export const WorkspaceIdSchema = z
   .string()
   .regex(
     /^[a-z0-9][a-z0-9-]{1,62}$/,
-    "Project id must be 2-63 lowercase alphanumeric characters or hyphens, starting with [a-z0-9].",
+    "Workspace id must be 2-63 lowercase alphanumeric characters or hyphens, starting with [a-z0-9].",
   );
 
-export const DesignSystemRefSchema = z.object({
-  id: z.string().min(1),
-  version: z.string().min(1),
-  tag: z.string().min(1),
+export const ExternalDsRefSchema = z.object({
+  id: DesignSystemIdSchema,
+  version: z
+    .string()
+    .min(1)
+    .refine((value) => semver.valid(value) !== null, {
+      message: "External DesignSystem version must be a valid SemVer string.",
+    }),
 });
 
-export type DesignSystemRef = z.infer<typeof DesignSystemRefSchema>;
+export type ExternalDsRef = z.infer<typeof ExternalDsRefSchema>;
 
 export const AppConfigSchema = z.object({
-  id: ProjectIdSchema,
+  id: WorkspaceIdSchema,
   name: z.string().min(1),
   targets: z.array(TargetPlatformSchema).default([]),
-  /** Explicitly bound DesignSystem IDs (external pool or local `design-systems/<id>`). Empty means no DS bound. */
+  /** Explicitly bound DesignSystem IDs (external registry or local `design-systems/<id>`). Empty means none. */
   designSystems: z.array(z.string().min(1)).default([]),
 });
 
 export type AppConfig = z.infer<typeof AppConfigSchema>;
 
-export const ProjectManifestSchema = z.object({
+export const WorkspaceManifestSchema = z.object({
   schemaVersion: z.literal("1"),
-  id: ProjectIdSchema,
+  id: WorkspaceIdSchema,
   name: z.string().min(1),
   description: z.string(),
   createdAt: z.string().min(1),
   runtime: z.literal("murasaki-ui-sdk").optional(),
   /** Apps inside this workspace (`apps/<appId>/`), each owning its own targets and explicit DS bindings. */
   apps: z.array(AppConfigSchema).default([]),
-  /** Ordered list of pinned external DesignSystem packages available in this workspace. */
-  designSystems: z.array(DesignSystemRefSchema).default([]),
+  /** Ordered list of pinned external DesignSystem packages (global SemVer Registry). */
+  designSystems: z.array(ExternalDsRefSchema).default([]),
 });
 
-export type ProjectManifest = z.infer<typeof ProjectManifestSchema>;
+export type WorkspaceManifest = z.infer<typeof WorkspaceManifestSchema>;
 
-export function getProjectDesignSystemRefs(manifest: ProjectManifest): DesignSystemRef[] {
+export function getWorkspaceDesignSystemRefs(manifest: WorkspaceManifest): ExternalDsRef[] {
   return manifest.designSystems ?? [];
 }
 
@@ -79,4 +84,4 @@ export const PresentationFlowsDocumentSchema = z.object({
 
 export type PresentationFlowsDocument = z.infer<typeof PresentationFlowsDocumentSchema>;
 
-export const ProjectDdrIndexSchema = DdrIndexSchema;
+export const WorkspaceDdrIndexSchema = DdrIndexSchema;

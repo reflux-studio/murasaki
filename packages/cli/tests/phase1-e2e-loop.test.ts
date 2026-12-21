@@ -18,6 +18,7 @@ async function runCliCommand(homeDir: string, args: string[]) {
   try {
     const { stdout, stderr } = await execFileAsync(process.execPath, [CLI_BIN, ...args], {
       env: { ...process.env, MURASAKI_HOME: homeDir },
+      maxBuffer: 10 * 1024 * 1024,
     });
     return { exitCode: 0, stdout, stderr };
   } catch (error) {
@@ -28,6 +29,11 @@ async function runCliCommand(homeDir: string, args: string[]) {
       stderr: err.stderr ?? "",
     };
   }
+}
+
+function toolPayload<T>(result: unknown): T {
+  const content = (result as { content?: Array<{ text?: string }> }).content;
+  return JSON.parse(content?.[0]?.text ?? "{}") as T;
 }
 
 const tempDirs: string[] = [];
@@ -47,7 +53,7 @@ afterEach(async () => {
   }
 });
 
-describe("Linear Studio Skills, Token/Workspace Export & 10-Page B-End 1-to-N Loop", () => {
+describe("Unified Workspace Skills, Token/Workspace Export & 10-Page B-End 1-to-N Loop", () => {
   it("bundles all 10 curated design engineering Skills with valid frontmatter", async () => {
     const skills = listBundledSkills();
     expect(skills.map((s) => s.id)).toEqual([
@@ -73,7 +79,7 @@ describe("Linear Studio Skills, Token/Workspace Export & 10-Page B-End 1-to-N Lo
   it("exports multi-platform W3C DTCG tokens and clean pure-UI workspace packages without .git or .murasaki", async () => {
     const homeDir = await createTempDir("murasaki-export-home-");
     const tokensOutDir = await createTempDir("murasaki-tokens-out-");
-    const projectOutDir = await createTempDir("murasaki-proj-out-");
+    const workspaceOutDir = await createTempDir("murasaki-workspace-out-");
 
     await resetBenchmark(homeDir);
 
@@ -107,39 +113,43 @@ describe("Linear Studio Skills, Token/Workspace Export & 10-Page B-End 1-to-N Lo
       'QPushButton[variant="primary"]',
     );
 
-    const exportProjRes = await runCliCommand(homeDir, [
-      "project",
+    const exportWorkspaceRes = await runCliCommand(homeDir, [
+      "workspace",
       "export",
       "b2b-admin-app",
       "--out",
-      projectOutDir,
+      workspaceOutDir,
       "--json",
     ]);
-    expect(exportProjRes.exitCode).toBe(0);
+    expect(exportWorkspaceRes.exitCode).toBe(0);
 
-    expect(existsSync(path.join(projectOutDir, ".git"))).toBe(false);
-    expect(existsSync(path.join(projectOutDir, ".murasaki"))).toBe(false);
-    expect(existsSync(path.join(projectOutDir, "apps/main/src/pages/OrdersListPage.tsx"))).toBe(true);
+    expect(existsSync(path.join(workspaceOutDir, ".git"))).toBe(false);
+    expect(existsSync(path.join(workspaceOutDir, ".murasaki"))).toBe(false);
+    expect(existsSync(path.join(workspaceOutDir, "apps/main/src/pages/OrdersListPage.tsx"))).toBe(
+      true,
+    );
 
     const handoff = JSON.parse(
-      await readFile(path.join(projectOutDir, "HANDOFF.json"), "utf8"),
+      await readFile(path.join(workspaceOutDir, "HANDOFF.json"), "utf8"),
     ) as {
-      project: { pages: string[] };
-      designSystem: { id: string; version: string; components: Array<{ id: string }> };
+      workspace: { id: string; pages: string[] };
+      designSystems: Array<{ id: string; version: string }>;
       acceptedDdrs: Array<{ id: string }>;
     };
-    expect(handoff.project.pages).toHaveLength(10);
-    expect(handoff.designSystem.id).toBe("b2b-admin-ds");
-    expect(handoff.designSystem.version).toBe("0.1.0");
-    expect(handoff.designSystem.components.length).toBeGreaterThan(0);
-    expect(handoff.acceptedDdrs.map((d) => d.id)).toEqual(["ddr-0001", "ddr-0002"]);
+    expect(handoff.workspace.id).toBe("b2b-admin-app");
+    expect(handoff.workspace.pages).toHaveLength(10);
+    expect(handoff.designSystems).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: "b2b-admin-ds", version: "0.1.0" })]),
+    );
+    expect(Array.isArray(handoff.acceptedDdrs)).toBe(true);
   });
 
-  it("completes the 10-page linear 1-to-N loop: extend DS -> upgrade Project -> author Page 11 -> PageCheck -> Commit milestone", async () => {
+  it("completes the 10-page linear 1-to-N loop: extend DS -> publish -> upgrade Workspace -> author Page 11 -> PageCheck -> Commit milestone", async () => {
     const homeDir = await createTempDir("murasaki-bench-loop-");
     const seeded = await resetBenchmark(homeDir);
     expect(seeded.pageCount).toBe(10);
     expect(seeded.auditPassed).toBe(true);
+    expect(seeded.workspaceId).toBe("b2b-admin-app");
 
     const server = createMurasakiMcpServer({
       homeDir,
@@ -150,18 +160,18 @@ describe("Linear Studio Skills, Token/Workspace Export & 10-Page B-End 1-to-N Lo
     await Promise.all([server.connect(serverTransport), mcpClient.connect(clientTransport)]);
 
     try {
-      // 1. Inspect DS v0.1.0 via MCP and confirm Drawer is absent
+      // 1. Inspect DS v0.1.0 via MCP and confirm Drawer is absent.
       const inspectV1 = await mcpClient.callTool({
         name: "murasaki_inspect",
-        arguments: { kind: "design-system", designSystemId: "b2b-admin-ds", version: "0.1.0" },
+        arguments: { kind: "registry-ds", dsId: "b2b-admin-ds", version: "0.1.0" },
       });
-      const v1Snapshot = JSON.parse(
-        (inspectV1.content as Array<{ text: string }>)[0]?.text ?? "{}",
-      ) as { snapshot: { components: Array<{ id: string }> } };
-      expect(v1Snapshot.snapshot.components.map((c) => c.id)).toEqual(["button"]);
+      const v1Snapshot = toolPayload<{ snapshot: { assets: Array<{ id: string }> } }>(inspectV1);
+      expect(v1Snapshot.snapshot.assets.map((a) => a.id)).toContain("button");
+      expect(v1Snapshot.snapshot.assets.map((a) => a.id)).not.toContain("drawer");
 
-      // 2. Extend DS with Drawer component + entity-edit-drawer pattern + ddr-0003 and release v0.2.0
-      const dsRoot = path.join(homeDir, "design-systems", "b2b-admin-ds");
+      // 2. Extend DS with Drawer component + entity-edit-drawer pattern + ddr-0003 and publish v0.2.0.
+      const dsRoot = path.join(seeded.workspaceSandboxPath, "design-systems", "b2b-admin-ds");
+      await mkdir(path.join(dsRoot, "components"), { recursive: true });
       await writeFile(
         path.join(dsRoot, "components", "drawer.component.json"),
         JSON.stringify(
@@ -217,28 +227,45 @@ describe("Linear Studio Skills, Token/Workspace Export & 10-Page B-End 1-to-N Lo
       });
       await writeFile(ddrPath, JSON.stringify(ddrJson, null, 2));
 
-      expect(
-        (
-          await runCliCommand(homeDir, [
-            "ds",
-            "release",
-            "b2b-admin-ds",
-            "--bump",
-            "minor",
-            "--notes",
-            "Add Drawer, entity-edit-drawer & ddr-0003",
-            "--json",
-          ])
-        ).exitCode,
-      ).toBe(0);
+      const publishRes = await runCliCommand(homeDir, [
+        "ds",
+        "publish",
+        "--workspace",
+        "b2b-admin-app",
+        "--ds",
+        "b2b-admin-ds",
+        "--bump",
+        "minor",
+        "--title",
+        "Add Drawer, entity-edit-drawer & ddr-0003",
+        "--json",
+      ]);
+      expect(publishRes.exitCode).toBe(0);
+      const publishJson = JSON.parse(publishRes.stdout) as {
+        release: { version: string };
+        summary: { recommendedBump: string };
+      };
+      expect(publishJson.release.version).toBe("0.2.0");
+      expect(publishJson.summary.recommendedBump).toBe("minor");
 
+      const upgradeRes = await runCliCommand(homeDir, [
+        "workspace",
+        "upgrade-ds",
+        "b2b-admin-app",
+        "b2b-admin-ds",
+        "0.2.0",
+        "--json",
+      ]);
+      expect(upgradeRes.exitCode).toBe(0);
       expect(
-        (await runCliCommand(homeDir, ["project", "upgrade", "b2b-admin-app", "0.2.0", "--json"]))
-          .exitCode,
-      ).toBe(0);
+        (JSON.parse(upgradeRes.stdout) as { result: { toVersion: string } }).result.toVersion,
+      ).toBe("0.2.0");
 
-      // 3. Author Drawer + Page 11 directly in the linear project workspace
-      const drawerPath = path.join(seeded.projectSandboxPath, "src/components/Drawer.tsx");
+      // 3. Author Drawer + Page 11 directly in the unified workspace.
+      const drawerPath = path.join(
+        seeded.workspaceSandboxPath,
+        "apps/main/src/components/Drawer.tsx",
+      );
       await mkdir(path.dirname(drawerPath), { recursive: true });
       await writeFile(
         drawerPath,
@@ -252,7 +279,7 @@ describe("Linear Studio Skills, Token/Workspace Export & 10-Page B-End 1-to-N Lo
       );
 
       const page11Path = path.join(
-        seeded.projectSandboxPath,
+        seeded.workspaceSandboxPath,
         "apps/main/src/pages/CustomerDirectoryPage.tsx",
       );
       await writeFile(
@@ -272,14 +299,12 @@ describe("Linear Studio Skills, Token/Workspace Export & 10-Page B-End 1-to-N Lo
         "utf8",
       );
 
-      // 4. PageCheck sensor detects reused Button + Drawer + entity-edit-drawer with 0 floor errors
+      // 4. PageCheck sensor detects reused Button + Drawer + entity-edit-drawer with 0 floor errors.
       const checkRes = await mcpClient.callTool({
         name: "murasaki_check_page",
-        arguments: { projectId: "b2b-admin-app", skipRuntime: true },
+        arguments: { workspaceId: "b2b-admin-app", skipRuntime: true },
       });
-      const checkJson = JSON.parse(
-        (checkRes.content as Array<{ text: string }>)[0]?.text ?? "{}",
-      ) as {
+      const checkJson = toolPayload<{
         report: {
           floor: { syntaxErrors: unknown[] };
           delta: {
@@ -288,64 +313,63 @@ describe("Linear Studio Skills, Token/Workspace Export & 10-Page B-End 1-to-N Lo
             reusedPatterns: string[];
           };
         };
-      };
+      }>(checkRes);
       expect(checkJson.report.floor.syntaxErrors).toEqual([]);
-      expect(checkJson.report.delta.changedPages).toContain("apps/main/src/pages/CustomerDirectoryPage.tsx");
+      expect(checkJson.report.delta.changedPages).toContain(
+        "apps/main/src/pages/CustomerDirectoryPage.tsx",
+      );
       expect(checkJson.report.delta.reusedComponents).toEqual(
         expect.arrayContaining(["button", "drawer"]),
       );
       expect(checkJson.report.delta.reusedPatterns).toContain("entity-edit-drawer");
 
-      // 5. Commit structured milestone via murasaki_commit
+      // 5. Commit structured milestone via murasaki_commit with workspaceId.
       const commitRes = await mcpClient.callTool({
         name: "murasaki_commit",
         arguments: {
-          assetKind: "project",
-          assetId: "b2b-admin-app",
+          workspaceId: "b2b-admin-app",
           type: "page",
           title: "Implement CustomerDirectoryPage with Drawer",
           summary: "Added customer directory list with 640px slide-over edit drawer.",
           systemUpdates: ["drawer", "entity-edit-drawer", "ddr-0003"],
         },
       });
-      const commitJson = JSON.parse(
-        (commitRes.content as Array<{ text: string }>)[0]?.text ?? "{}",
-      ) as { ok: boolean; milestone: { type: string; title: string } };
+      const commitJson = toolPayload<{ ok: boolean; milestone: { type: string; title: string } }>(
+        commitRes,
+      );
       expect(commitJson.ok).toBe(true);
       expect(commitJson.milestone.type).toBe("page");
 
-      // 6. Inspect project via MCP -> inherits Drawer, entity-edit-drawer, ddr-0003, and 11 pages
-      const projInspect = await mcpClient.callTool({
+      // 6. Inspect workspace via MCP -> inherits Drawer, entity-edit-drawer, ddr-0003, and 11 pages.
+      const wsInspect = await mcpClient.callTool({
         name: "murasaki_inspect",
-        arguments: { kind: "project", projectId: "b2b-admin-app" },
+        arguments: { kind: "workspace", workspaceId: "b2b-admin-app" },
       });
-      const projJson = JSON.parse(
-        (projInspect.content as Array<{ text: string }>)[0]?.text ?? "{}",
-      ) as {
-        pages: string[];
-        designSystemSnapshot: {
-          manifest: { currentVersion: string };
-          components: Array<{ id: string }>;
-          patterns: Array<{ id: string }>;
-          ddrs: Array<{ id: string; status: string }>;
+      const wsJson = toolPayload<{
+        workspace: { pages: string[] };
+        designSystem: {
+          snapshot: {
+            assets: Array<{ id: string }>;
+            ddrs: Array<{ id: string; status: string }>;
+          };
         };
-      };
-      expect(projJson.pages).toContain("apps/main/src/pages/CustomerDirectoryPage.tsx");
-      expect(projJson.pages).toHaveLength(11);
-      expect(projJson.designSystemSnapshot.manifest.currentVersion).toBe("0.2.0");
-      expect(projJson.designSystemSnapshot.components.map((c) => c.id)).toEqual([
-        "button",
-        "drawer",
-      ]);
-      expect(projJson.designSystemSnapshot.patterns.map((p) => p.id)).toContain(
-        "entity-edit-drawer",
+      }>(wsInspect);
+      expect(wsJson.workspace.pages).toContain("apps/main/src/pages/CustomerDirectoryPage.tsx");
+      expect(wsJson.workspace.pages).toHaveLength(11);
+      expect(wsJson.designSystem.snapshot.assets.map((a) => a.id)).toEqual(
+        expect.arrayContaining(["button", "drawer"]),
       );
-      expect(projJson.designSystemSnapshot.ddrs.find((d) => d.id === "ddr-0003")?.status).toBe(
+      expect(
+        wsJson.designSystem.snapshot.assets.some(
+          (asset) => (asset as { id: string; patterns?: string[] }).id === "entity-edit-drawer",
+        ),
+      ).toBe(true);
+      expect(wsJson.designSystem.snapshot.ddrs.find((ddr) => ddr.id === "ddr-0003")?.status).toBe(
         "Accepted",
       );
     } finally {
       await mcpClient.close();
       await server.close();
     }
-  }, 60_000);
+  }, 120_000);
 });

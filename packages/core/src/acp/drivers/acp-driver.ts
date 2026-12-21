@@ -1,5 +1,4 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -472,38 +471,9 @@ export class GenericAcpDriverSession implements AgentDriverSession {
       })
       .onRequest(acp.methods.client.fs.writeTextFile, async (ctx) => {
         const policy = getSandboxPolicy();
-        if (policy?.isBaseline || policy?.permissionMode === "ask") {
-          throw new SandboxBoundaryError(
-            "Current session is read-only. Open a Draft and allow edits before modifying files.",
-          );
-        }
         const writeRoots =
           policy && policy.allowedWriteRoots.length > 0 ? policy.allowedWriteRoots : [context.cwd];
         const absPath = resolveInsideSandbox(writeRoots, context.cwd, ctx.params.path);
-        if (policy?.permissionMode === "supervised") {
-          const callbacks = getCallbacks();
-          if (!callbacks) {
-            throw new SandboxBoundaryError(
-              "Cannot write file without an active session confirmation handler.",
-            );
-          }
-          const permRes = await callbacks.onPermissionRequest({
-            toolCallId: `fs-write-${randomUUID().slice(0, 8)}`,
-            title: `Write ${ctx.params.path}`,
-            kind: "edit",
-            rawInput: { path: ctx.params.path },
-            options: [
-              { optionId: "allow_once", name: "Allow", kind: "allow_once" },
-              { optionId: "reject_once", name: "Deny", kind: "reject_once" },
-            ],
-          });
-          if (
-            permRes.outcome.outcome !== "selected" ||
-            !permRes.outcome.optionId.startsWith("allow")
-          ) {
-            throw new SandboxBoundaryError(`Write to "${ctx.params.path}" was denied by user.`);
-          }
-        }
         await mkdir(path.dirname(absPath), { recursive: true });
         await writeFileAtomic(absPath, ctx.params.content);
         return {};

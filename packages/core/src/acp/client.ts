@@ -1,15 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import path from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
-import { DesignSystemService } from "../design-system/service.js";
 import { GovernanceError } from "../errors.js";
-import { hasWorkingChanges } from "../infra/git-sandbox.js";
+import { isEnoentError } from "../infra/fs-errors.js";
 import { isSafeImageFile } from "../infra/image-utils.js";
 import { MurasakiStateDb, type PersistedAgentThread } from "../infra/state-db.js";
-import { ProjectService } from "../project/service.js";
 import { resolveMurasakiHome } from "../registry/home-store.js";
-import { type AssetKind, TimelineService } from "../timeline/service.js";
+import { TimelineService } from "../timeline/service.js";
+import { WorkspaceService } from "../workspace/service.js";
 import {
   AgentAdapterRegistry,
   type AgentAdapterSpec,
@@ -45,57 +45,15 @@ import {
   buildContextualPrompt,
   buildHandoffPrefix,
   formatTranscriptMessages,
-  makeAssetKey,
-  normalizeDraftId,
   PROBE_CACHE_TTL_MS,
   parsePersistedMessage,
   resolveMessageParts,
   runWithConcurrency,
 } from "./prompt-builder.js";
-import {
-  type AgentPermissionMode,
-  type AgentSandboxPolicy,
-  evaluateToolPermissionGuard,
-} from "./sandbox-guard.js";
-import {
-  type AcpChatMessage,
-  type AcpContextPayload,
-  type AcpDraftSessionSnapshot,
-  type AcpElementContextOptions,
-  type AcpMarkerKind,
-  type AcpMarkerMeta,
-  type AcpMessageElementEcho,
-  type AcpMessagePart,
-  type AcpPermissionRequestView,
-  type AcpPlanStep,
-  type AcpPlanStepStatus,
-  type AcpPromptAttachment,
-  type AcpQuestionAnswerItem,
-  type AcpQuestionItem,
-  type AcpQuestionOption,
-  type AcpQuestionRequestView,
-  type AcpQueuedPromptView,
-  type AcpSessionEvent,
-  type AcpSessionManagerOptions,
-  type AcpSessionPlan,
-  type AcpThreadSummary,
-  BASELINE_DRAFT_ID,
-  type ManagedSessionState,
-  makeDesignSystemBaselineProjectId,
-  type UserTurnIntent,
-} from "./session-types.js";
-import {
-  materializeProviderSkills,
-  resolveProviderSkillsDir,
-  type SkillMaterializeItem,
-} from "./skill-injector.js";
-
-export type {
+import { type AgentSandboxPolicy, evaluateToolPermissionGuard } from "./sandbox-guard.js";
+import type {
   AcpChatMessage,
-  AcpConfigOptionChoice,
-  AcpConfigOptionView,
   AcpContextPayload,
-  AcpDraftSessionSnapshot,
   AcpElementContextOptions,
   AcpMarkerKind,
   AcpMarkerMeta,
@@ -113,54 +71,67 @@ export type {
   AcpSessionEvent,
   AcpSessionManagerOptions,
   AcpSessionPlan,
+  AcpSessionSnapshot,
+  AcpThreadSummary,
+  ManagedSessionState,
+  UserTurnIntent,
+} from "./session-types.js";
+import {
+  materializeProviderSkills,
+  resolveProviderSkillsDir,
+  type SkillMaterializeItem,
+} from "./skill-injector.js";
+
+export type {
+  AcpChatMessage,
+  AcpConfigOptionChoice,
+  AcpConfigOptionView,
+  AcpContextPayload,
+  AcpElementContextOptions,
+  AcpMarkerKind,
+  AcpMarkerMeta,
+  AcpMessageElementEcho,
+  AcpMessagePart,
+  AcpPermissionRequestView,
+  AcpPlanStep,
+  AcpPlanStepStatus,
+  AcpPromptAttachment,
+  AcpQuestionAnswerItem,
+  AcpQuestionItem,
+  AcpQuestionOption,
+  AcpQuestionRequestView,
+  AcpQueuedPromptView,
+  AcpSessionEvent,
+  AcpSessionManagerOptions,
+  AcpSessionPlan,
+  AcpSessionSnapshot,
   AcpThreadSummary,
   AcpToolCallRecord,
   McpLaunchSpec,
   UserTurnIntent,
 };
-export {
-  appendMessagePart,
-  BASELINE_DRAFT_ID,
-  buildContextualPrompt,
-  makeDesignSystemBaselineProjectId,
-  resolveMessageParts,
-};
+export { appendMessagePart, buildContextualPrompt, resolveMessageParts };
 
 export class AcpSessionManager {
   readonly timelineService: TimelineService;
-  readonly designSystemService: DesignSystemService;
-  readonly projectService: ProjectService;
+  readonly workspaceService: WorkspaceService;
   readonly adapterRegistry: AgentAdapterRegistry;
   readonly stateDb: MurasakiStateDb | null;
   readonly codexPool = new CodexAppServerPool();
   private readonly homeDir?: string;
-  private defaultPermissionMode: AgentPermissionMode;
-  private readonly permissionModes = new Map<string, AgentPermissionMode>();
   private defaultMcpServer?: McpLaunchSpec;
   private readonly resolveSkills?: (skillIds?: string[]) => Promise<SkillMaterializeItem[]>;
   private readonly sessionsByThread = new Map<string, ManagedSessionState>();
-  private readonly activeThreadByAsset = new Map<string, string | null>();
-  private readonly pendingDraftByAsset = new Map<string, string | null>();
+  private readonly activeThreadByWorkspace = new Map<string, string | null>();
   private readonly listeners = new Set<(event: AcpSessionEvent) => void>();
 
   constructor(options: AcpSessionManagerOptions = {}) {
     this.homeDir = options.homeDir;
-    this.defaultPermissionMode = options.defaultPermissionMode ?? "auto";
-    this.designSystemService =
-      options.designSystemService ?? new DesignSystemService({ homeDir: options.homeDir });
-    this.projectService =
-      options.projectService ??
-      new ProjectService({
-        homeDir: options.homeDir,
-        designSystemService: this.designSystemService,
-      });
+    this.workspaceService =
+      options.workspaceService ?? new WorkspaceService({ homeDir: options.homeDir });
     this.timelineService =
       options.timelineService ??
-      new TimelineService({
-        homeDir: options.homeDir,
-        projectService: this.projectService,
-        designSystemService: this.designSystemService,
-      });
+      new TimelineService({ homeDir: options.homeDir, workspaceService: this.workspaceService });
     this.adapterRegistry = options.adapterRegistry ?? new AgentAdapterRegistry();
     this.defaultMcpServer = options.defaultMcpServer;
     this.resolveSkills = options.resolveSkills;
@@ -171,73 +142,86 @@ export class AcpSessionManager {
     }
   }
 
-  private getActiveThreadIdForAsset(assetKey: string): string | null {
-    if (this.activeThreadByAsset.has(assetKey)) {
-      return this.activeThreadByAsset.get(assetKey) ?? null;
+  private getActiveThreadIdForWorkspace(workspaceId: string): string | null {
+    if (this.activeThreadByWorkspace.has(workspaceId)) {
+      return this.activeThreadByWorkspace.get(workspaceId) ?? null;
     }
-    return this.stateDb?.getActiveThreadStrict(assetKey)?.id ?? null;
+    return this.stateDb?.getActiveThreadStrict(workspaceId)?.id ?? null;
   }
 
-  private getActiveSession(assetKey: string): ManagedSessionState | undefined {
-    const activeThreadId = this.getActiveThreadIdForAsset(assetKey);
+  private getActiveSession(workspaceId: string): ManagedSessionState | undefined {
+    const activeThreadId = this.getActiveThreadIdForWorkspace(workspaceId);
     if (activeThreadId) {
       const exact = this.sessionsByThread.get(activeThreadId);
       if (exact) return exact;
     }
-    const exactFallback = this.sessionsByThread.get(assetKey);
-    if (exactFallback && !this.activeThreadByAsset.has(assetKey)) {
+    const exactFallback = this.sessionsByThread.get(workspaceId);
+    if (exactFallback && !this.activeThreadByWorkspace.has(workspaceId)) {
       return exactFallback;
     }
     return undefined;
   }
 
-  private getLiveSessionsForAsset(assetKey: string): ManagedSessionState[] {
-    return Array.from(this.sessionsByThread.values()).filter((s) => s.draftKey === assetKey);
+  private getLiveSessionsForWorkspace(workspaceId: string): ManagedSessionState[] {
+    return Array.from(this.sessionsByThread.values()).filter((s) => s.workspaceId === workspaceId);
   }
 
-  private getLiveThreadIdsForAsset(assetKey: string): Set<string> {
+  private getLiveThreadIdsForWorkspace(workspaceId: string): Set<string> {
     const ids = new Set<string>();
     for (const s of this.sessionsByThread.values()) {
-      if (s.draftKey === assetKey) ids.add(s.threadId);
+      if (s.workspaceId === workspaceId) ids.add(s.threadId);
     }
     return ids;
   }
 
-  setDefaultPermissionMode(mode: AgentPermissionMode): void {
-    this.defaultPermissionMode = mode;
-  }
-
-  async setPermissionMode(
-    projectId: string,
-    _draftId: string | null | undefined,
-    mode: AgentPermissionMode,
-  ): Promise<AcpDraftSessionSnapshot | null> {
-    const assetKey = makeAssetKey(projectId);
-    const prevMode = this.permissionModes.get(assetKey) ?? this.defaultPermissionMode;
-    this.permissionModes.set(assetKey, mode);
-    const crossedDshBoundary = (prevMode === "ask") !== (mode === "ask");
-    const toDispose: string[] = [];
-    for (const state of this.getLiveSessionsForAsset(assetKey)) {
-      const stateCrossed = (state.sandboxPolicy.permissionMode === "ask") !== (mode === "ask");
-      state.sandboxPolicy.permissionMode = mode;
-      state.driver.setPermissionMode?.(mode);
-      if (
-        state.adapterId === "deepseek-harness" &&
-        !state.isRunning &&
-        (crossedDshBoundary || stateCrossed)
-      ) {
-        toDispose.push(state.threadId);
+  private getEffectivePreference(input: { workspaceId: string; threadId?: string | null }): {
+    activeAdapterId?: string;
+    activeModel?: string;
+    activeEffort?: string;
+  } | null {
+    const threadId = input.threadId;
+    if (threadId && threadId !== input.workspaceId) {
+      const thread = this.stateDb?.getThread(threadId);
+      if (thread) {
+        return {
+          activeAdapterId: thread.activeAdapterId,
+          activeModel: thread.activeModel,
+          activeEffort: thread.activeEffort,
+        };
       }
     }
-    for (const tid of toDispose) {
-      await this.disposeSession(projectId, null, tid).catch(() => undefined);
+    const meta = this.stateDb?.getSessionMeta(input.workspaceId);
+    if (meta) {
+      return {
+        activeAdapterId: meta.activeAdapterId,
+        activeModel: meta.activeModel,
+        activeEffort: meta.activeEffort,
+      };
     }
-    const active = this.getActiveSession(assetKey);
-    if (active) {
-      this.emitState(active);
-      return this.toSnapshot(active);
+    return null;
+  }
+
+  private persistPreferences(input: {
+    workspaceId: string;
+    threadId?: string | null;
+    activeAdapterId: string;
+    activeModel?: string;
+    activeEffort?: string;
+  }): void {
+    if (!this.stateDb) return;
+    if (input.threadId && input.threadId !== input.workspaceId) {
+      this.stateDb.touchThread(input.threadId, {
+        activeAdapterId: input.activeAdapterId,
+        activeModel: input.activeModel,
+        activeEffort: input.activeEffort,
+      });
     }
-    return this.loadPersistedSession(projectId);
+    this.stateDb.upsertSessionMeta({
+      workspaceId: input.workspaceId,
+      activeAdapterId: input.activeAdapterId,
+      activeModel: input.activeModel,
+      activeEffort: input.activeEffort,
+    });
   }
 
   private cancelPendingPermissions(
@@ -246,25 +230,21 @@ export class AcpSessionManager {
   ): number {
     let removed = 0;
     for (const [reqId, pending] of state.pendingPermissions.entries()) {
-      if (predicate && !predicate(pending.view)) {
-        continue;
-      }
+      if (predicate && !predicate(pending.view)) continue;
       state.pendingPermissions.delete(reqId);
       pending.cleanup?.();
       pending.view.status = "cancelled";
       pending.resolve({ outcome: { outcome: "cancelled" } });
       this.emit({
         type: "permission_resolved",
-        draftKey: state.draftKey,
+        workspaceId: state.workspaceId,
         threadId: state.threadId,
         requestId: reqId,
         outcome: "cancelled",
       });
       removed += 1;
     }
-    if (removed > 0) {
-      this.emitState(state);
-    }
+    if (removed > 0) this.emitState(state);
     return removed;
   }
 
@@ -281,16 +261,14 @@ export class AcpSessionManager {
       });
       this.emit({
         type: "question_resolved",
-        draftKey: state.draftKey,
+        workspaceId: state.workspaceId,
         threadId: state.threadId,
         requestId: reqId,
         outcome: "cancelled",
       });
       removed += 1;
     }
-    if (removed > 0) {
-      this.emitState(state);
-    }
+    if (removed > 0) this.emitState(state);
     return removed;
   }
 
@@ -311,11 +289,9 @@ export class AcpSessionManager {
     const state =
       this.sessionsByThread.get(sessionTargetKey) ??
       this.getActiveSession(sessionTargetKey) ??
-      this.getLiveSessionsForAsset(sessionTargetKey).find((s) => s.isRunning) ??
-      this.getLiveSessionsForAsset(sessionTargetKey)[0];
-    if (!state) {
-      return null;
-    }
+      this.getLiveSessionsForWorkspace(sessionTargetKey).find((s) => s.isRunning) ??
+      this.getLiveSessionsForWorkspace(sessionTargetKey)[0];
+    if (!state) return null;
 
     if (input.clear || !input.steps || input.steps.length === 0) {
       state.plan = null;
@@ -340,7 +316,6 @@ export class AcpSessionManager {
           ? prev.completedAt
           : now
         : undefined;
-
       return {
         id: stepId,
         title: raw.title.trim(),
@@ -377,8 +352,8 @@ export class AcpSessionManager {
     const state =
       this.sessionsByThread.get(sessionTargetKey) ??
       this.getActiveSession(sessionTargetKey) ??
-      this.getLiveSessionsForAsset(sessionTargetKey).find((s) => s.isRunning) ??
-      this.getLiveSessionsForAsset(sessionTargetKey)[0];
+      this.getLiveSessionsForWorkspace(sessionTargetKey).find((s) => s.isRunning) ??
+      this.getLiveSessionsForWorkspace(sessionTargetKey)[0];
     if (!state) {
       return {
         answered: false,
@@ -387,20 +362,15 @@ export class AcpSessionManager {
       };
     }
     if (input.signal?.aborted) {
-      return {
-        answered: false,
-        answers: [],
-        reason: "Question request cancelled or timed out.",
-      };
+      return { answered: false, answers: [], reason: "Question request cancelled or timed out." };
     }
 
     this.cancelPendingQuestions(state);
-
     const requestId = `ask-${randomUUID().slice(0, 8)}`;
     const view: AcpQuestionRequestView = {
       requestId,
       sessionId: state.sessionId,
-      draftKey: state.draftKey,
+      workspaceId: state.workspaceId,
       ...(input.title ? { title: input.title } : {}),
       questions: input.questions,
       status: "pending",
@@ -420,16 +390,14 @@ export class AcpSessionManager {
           });
           this.emit({
             type: "question_resolved",
-            draftKey: state.draftKey,
+            workspaceId: state.workspaceId,
             threadId: state.threadId,
             requestId,
             outcome: "cancelled",
           });
           this.emitState(state);
         };
-        if (input.signal) {
-          input.signal.addEventListener("abort", onAbort, { once: true });
-        }
+        if (input.signal) input.signal.addEventListener("abort", onAbort, { once: true });
         state.pendingQuestions.set(requestId, {
           view,
           resolve,
@@ -439,7 +407,7 @@ export class AcpSessionManager {
         });
         this.emit({
           type: "question_requested",
-          draftKey: state.draftKey,
+          workspaceId: state.workspaceId,
           threadId: state.threadId,
           question: { ...view },
         });
@@ -449,12 +417,10 @@ export class AcpSessionManager {
   }
 
   async resolveUserQuestion(
-    projectId: string,
-    _draftId: string | null | undefined,
+    workspaceId: string,
     requestId: string,
     decision: { answers?: AcpQuestionAnswerItem[]; cancelled?: boolean },
   ): Promise<void> {
-    const assetKey = makeAssetKey(projectId);
     let state: ManagedSessionState | undefined;
     for (const candidate of this.sessionsByThread.values()) {
       if (candidate.pendingQuestions.has(requestId)) {
@@ -462,9 +428,9 @@ export class AcpSessionManager {
         break;
       }
     }
-    state ??= this.getActiveSession(assetKey);
+    state ??= this.getActiveSession(workspaceId);
     if (!state) {
-      throw new GovernanceError("ACP_SESSION_NOT_FOUND", `No active session for "${assetKey}".`);
+      throw new GovernanceError("ACP_SESSION_NOT_FOUND", `No active session for "${workspaceId}".`);
     }
     const pending = state.pendingQuestions.get(requestId);
     if (!pending) {
@@ -473,7 +439,6 @@ export class AcpSessionManager {
         `Question request "${requestId}" not found or already resolved.`,
       );
     }
-
     state.pendingQuestions.delete(requestId);
     pending.cleanup?.();
     if (decision.cancelled) {
@@ -485,20 +450,17 @@ export class AcpSessionManager {
       });
       this.emit({
         type: "question_resolved",
-        draftKey: state.draftKey,
+        workspaceId: state.workspaceId,
         threadId: state.threadId,
         requestId,
         outcome: "cancelled",
       });
     } else {
       pending.view.status = "answered";
-      pending.resolve({
-        answered: true,
-        answers: decision.answers ?? [],
-      });
+      pending.resolve({ answered: true, answers: decision.answers ?? [] });
       this.emit({
         type: "question_resolved",
-        draftKey: state.draftKey,
+        workspaceId: state.workspaceId,
         threadId: state.threadId,
         requestId,
         outcome: "answered",
@@ -523,31 +485,21 @@ export class AcpSessionManager {
     const state =
       this.sessionsByThread.get(sessionTargetKey) ??
       this.getActiveSession(sessionTargetKey) ??
-      this.getLiveSessionsForAsset(sessionTargetKey).find((s) => s.isRunning) ??
-      this.getLiveSessionsForAsset(sessionTargetKey)[0];
+      this.getLiveSessionsForWorkspace(sessionTargetKey).find((s) => s.isRunning) ??
+      this.getLiveSessionsForWorkspace(sessionTargetKey)[0];
     if (!state) {
       return {
         approved: false,
         reason: "No active Workbench conversation session found for inline approval.",
       };
     }
-    if (!input.highImpact && state.sandboxPolicy.permissionMode === "auto") {
+    if (!input.highImpact) {
       return { approved: true };
     }
-    if (state.sandboxPolicy.permissionMode === "ask") {
-      return {
-        approved: false,
-        reason: "Permission mode is set to Ask (consultation only).",
-      };
-    }
     if (input.signal?.aborted) {
-      return {
-        approved: false,
-        reason: "Approval request cancelled or timed out.",
-      };
+      return { approved: false, reason: "Approval request cancelled or timed out." };
     }
 
-    // Supersede any stale duplicate inline approval targeting the exact same kind/asset/draft
     const rawRec =
       input.rawInput && typeof input.rawInput === "object"
         ? (input.rawInput as Record<string, unknown>)
@@ -560,7 +512,7 @@ export class AcpSessionManager {
         view.rawInput && typeof view.rawInput === "object"
           ? (view.rawInput as Record<string, unknown>)
           : null;
-      return viewRec?.assetId === rawRec.assetId && viewRec?.draftId === rawRec.draftId;
+      return viewRec?.workspaceId === rawRec.workspaceId;
     });
 
     const requestId = `perm-${randomUUID().slice(0, 8)}`;
@@ -569,7 +521,7 @@ export class AcpSessionManager {
     const view: AcpPermissionRequestView = {
       requestId,
       sessionId: state.sessionId,
-      draftKey: state.draftKey,
+      workspaceId: state.workspaceId,
       toolCallId: `inline-${requestId}`,
       title: input.title,
       ...(input.description ? { description: input.description } : {}),
@@ -592,16 +544,14 @@ export class AcpSessionManager {
         resolve({ outcome: { outcome: "cancelled" } });
         this.emit({
           type: "permission_resolved",
-          draftKey: state.draftKey,
+          workspaceId: state.workspaceId,
           threadId: state.threadId,
           requestId,
           outcome: "cancelled",
         });
         this.emitState(state);
       };
-      if (input.signal) {
-        input.signal.addEventListener("abort", onAbort, { once: true });
-      }
+      if (input.signal) input.signal.addEventListener("abort", onAbort, { once: true });
       state.pendingPermissions.set(requestId, {
         view,
         resolve,
@@ -611,7 +561,7 @@ export class AcpSessionManager {
       });
       this.emit({
         type: "permission_requested",
-        draftKey: state.draftKey,
+        workspaceId: state.workspaceId,
         threadId: state.threadId,
         permission: { ...view },
       });
@@ -628,38 +578,17 @@ export class AcpSessionManager {
   }
 
   private async resolveSessionTarget(
-    projectId: string,
-    _draftId?: string | null,
+    workspaceId: string,
     adapterId?: string,
-    explicitPermissionMode?: AgentPermissionMode,
-  ): Promise<{
-    cwd: string;
-    boundDraftId: string | null;
-    injectSkills: boolean;
-    sandboxPolicy: AgentSandboxPolicy;
-  }> {
+  ): Promise<{ cwd: string; sandboxPolicy: AgentSandboxPolicy }> {
     const resolvedHome = resolveMurasakiHome(this.homeDir);
-    const assetKey = makeAssetKey(projectId);
-    const permissionMode =
-      explicitPermissionMode ?? this.permissionModes.get(assetKey) ?? this.defaultPermissionMode;
-    const isDs = projectId.startsWith("ds:");
-    const assetKind: AssetKind = isDs ? "design-system" : "project";
-    const assetId = isDs ? projectId.slice(3) : projectId;
-
-    const mainDir = await this.timelineService.resolveWorkspaceDir(assetKind, assetId);
-    const workspaceRoot = mainDir;
-
+    const workspaceDir = await this.timelineService.resolveWorkspaceDir(workspaceId);
     return {
-      cwd: workspaceRoot,
-      boundDraftId: null,
-      injectSkills: true,
+      cwd: workspaceDir,
       sandboxPolicy: {
-        permissionMode,
-        isBaseline: false,
-        workspaceRoot,
-        activeDraftId: null,
-        allowedReadRoots: [workspaceRoot],
-        allowedWriteRoots: [mainDir],
+        workspaceRoot: workspaceDir,
+        allowedReadRoots: [workspaceDir],
+        allowedWriteRoots: [workspaceDir],
         murasakiHomeDir: resolvedHome,
         adapterId,
       },
@@ -674,16 +603,12 @@ export class AcpSessionManager {
       for (const row of rows) {
         try {
           const parsed = JSON.parse(row.snapshotJson) as ProviderProbeSnapshot;
-          if (parsed && typeof parsed.adapterId === "string") {
-            snapshots.push(parsed);
-          }
+          if (parsed && typeof parsed.adapterId === "string") snapshots.push(parsed);
         } catch {
           // ignore corrupt cache row
         }
       }
-      if (snapshots.length > 0) {
-        this.adapterRegistry.setCachedProbes(snapshots);
-      }
+      if (snapshots.length > 0) this.adapterRegistry.setCachedProbes(snapshots);
     } catch {
       // ignore unreadable db during construction
     }
@@ -702,16 +627,10 @@ export class AcpSessionManager {
     }
   }
 
-  private toSnapshot(state: ManagedSessionState): AcpDraftSessionSnapshot {
+  private toSnapshot(state: ManagedSessionState): AcpSessionSnapshot {
     return {
-      draftKey: state.draftKey,
+      workspaceId: state.workspaceId,
       threadId: state.threadId,
-      projectId: state.projectId,
-      draftId: state.boundDraftId,
-      boundDraftId: state.boundDraftId,
-      permissionMode: state.sandboxPolicy.permissionMode,
-      isBaseline: Boolean(state.sandboxPolicy.isBaseline),
-      allowedWriteRoots: [...state.sandboxPolicy.allowedWriteRoots],
       sessionId: state.sessionId,
       adapterId: state.adapterId,
       cwd: state.cwd,
@@ -775,15 +694,11 @@ export class AcpSessionManager {
     patch: Partial<AgentProviderOverride>,
   ): DiscoveredAgentAdapter[] {
     const prev = this.adapterRegistry.getOverrides()[adapterId] ?? {};
-    const merged: AgentProviderOverride = {
-      ...prev,
-      ...patch,
-    };
+    const merged: AgentProviderOverride = { ...prev, ...patch };
     if (patch.binaryPath !== undefined && !patch.binaryPath.trim()) {
       delete merged.binaryPath;
     }
     this.adapterRegistry.setOverride(adapterId, merged);
-
     if (
       patch.binaryPath !== undefined ||
       patch.extraArgs !== undefined ||
@@ -794,10 +709,6 @@ export class AcpSessionManager {
     return this.adapterRegistry.discoverAdapters();
   }
 
-  /**
-   * Probe local enabled CLIs for version, auth state, and available models with 30-min SQLite cache.
-   * Disabled harnesses are never probed unless explicitly listed in `options.adapterIds`.
-   */
   async probeAdapters(
     options: { force?: boolean; adapterIds?: string[] } = {},
   ): Promise<DiscoveredAgentAdapter[]> {
@@ -856,79 +767,32 @@ export class AcpSessionManager {
     return this.adapterRegistry.discoverAdapters();
   }
 
-  getSessionSnapshot(projectId: string, _draftId?: string | null): AcpDraftSessionSnapshot | null {
-    const state = this.getActiveSession(makeAssetKey(projectId));
+  getSessionSnapshot(workspaceId: string): AcpSessionSnapshot | null {
+    const state = this.getActiveSession(workspaceId);
     return state ? this.toSnapshot(state) : null;
   }
 
-  findActiveDraftKeyForAsset(
-    assetKind: AssetKind,
-    assetId: string,
-    preferredDraftId?: string,
-    sessionKey?: string,
-  ): string | null {
-    if (sessionKey) {
-      if (this.sessionsByThread.has(sessionKey)) {
-        return sessionKey;
-      }
-      const activeByKey = this.getActiveSession(sessionKey);
-      if (activeByKey) return activeByKey.threadId;
+  private getExistingActiveThreadId(workspaceId: string): string | null {
+    if (this.activeThreadByWorkspace.has(workspaceId)) {
+      return this.activeThreadByWorkspace.get(workspaceId) ?? null;
     }
-    const projectKey =
-      assetKind === "design-system" ? makeDesignSystemBaselineProjectId(assetId) : assetId;
-    const matching = this.getLiveSessionsForAsset(projectKey);
-    if (preferredDraftId) {
-      const boundMatch =
-        matching.find((s) => s.boundDraftId === preferredDraftId && s.isRunning) ??
-        matching.find((s) => s.boundDraftId === preferredDraftId);
-      if (boundMatch) {
-        return boundMatch.threadId;
-      }
-    }
-    const running = matching.find((state) => state.isRunning);
-    if (running) {
-      return running.threadId;
-    }
-    const active = this.getActiveSession(projectKey);
-    if (active) {
-      return active.threadId;
-    }
-    return matching[0]?.threadId ?? null;
-  }
-
-  private getExistingActiveThreadId(projectId: string): string | null {
-    const assetKey = makeAssetKey(projectId);
-    if (this.activeThreadByAsset.has(assetKey)) {
-      return this.activeThreadByAsset.get(assetKey) ?? null;
-    }
-    if (!this.stateDb) {
-      return assetKey;
-    }
-    return this.stateDb.getActiveThreadStrict(assetKey)?.id ?? null;
+    if (!this.stateDb) return workspaceId;
+    return this.stateDb.getActiveThreadStrict(workspaceId)?.id ?? null;
   }
 
   private ensureThreadForFirstMessage(input: {
-    projectId: string;
-    draftId?: string | null;
+    workspaceId: string;
     firstUserText: string;
     adapterId?: string;
     model?: string;
     effort?: string;
   }): string {
-    const assetKey = makeAssetKey(input.projectId);
-    if (!this.stateDb) {
-      return assetKey;
-    }
-    const existingActive = this.getExistingActiveThreadId(input.projectId);
-    if (existingActive && existingActive !== assetKey) {
-      return existingActive;
-    }
-    const pendingDraft = this.pendingDraftByAsset.get(assetKey);
-    const boundDraftId =
-      pendingDraft !== undefined ? pendingDraft : normalizeDraftId(input.draftId);
-    this.pendingDraftByAsset.delete(assetKey);
+    const workspaceId = input.workspaceId;
+    if (!this.stateDb) return workspaceId;
+    const existingActive = this.getExistingActiveThreadId(input.workspaceId);
+    if (existingActive && existingActive !== workspaceId) return existingActive;
 
-    const assetMeta = this.stateDb.getSessionMeta(assetKey);
+    const assetMeta = this.stateDb.getSessionMeta(workspaceId);
     const adapters = this.adapterRegistry.discoverAdapters();
     const fallbackAdapter =
       adapters.find((a) => a.enabled && a.available)?.id ?? adapters[0]?.id ?? "codex";
@@ -936,9 +800,7 @@ export class AcpSessionManager {
     const adapterSpec = adapters.find((a) => a.id === adapterId);
     const derivedTitle = input.firstUserText.replace(/\s+/g, " ").trim().slice(0, 48) || "新对话";
     const created = this.stateDb.createThread({
-      draftKey: assetKey,
-      projectId: input.projectId,
-      draftId: boundDraftId,
+      workspaceId,
       title: derivedTitle,
       activeAdapterId: adapterId,
       activeModel:
@@ -950,22 +812,19 @@ export class AcpSessionManager {
         (assetMeta?.activeAdapterId === adapterId ? assetMeta.activeEffort : undefined) ??
         adapterSpec?.defaultEffort,
     });
-    this.activeThreadByAsset.set(assetKey, created.id);
+    this.activeThreadByWorkspace.set(workspaceId, created.id);
     return created.id;
   }
 
   private enrichThreadSummaries(
-    assetKey: string,
+    workspaceId: string,
     rows: PersistedAgentThread[],
   ): AcpThreadSummary[] {
-    const activeId = this.getActiveThreadIdForAsset(assetKey);
+    const activeId = this.getActiveThreadIdForWorkspace(workspaceId);
     return rows.map((th) => {
       const live = this.sessionsByThread.get(th.id);
-      const boundDraftId = live ? live.boundDraftId : th.boundDraftId;
       return {
         ...th,
-        draftId: boundDraftId,
-        boundDraftId,
         isActive: activeId !== undefined ? th.id === activeId : th.isActive,
         isRunning: Boolean(live?.isRunning),
         pendingPermissionCount: live?.pendingPermissions.size ?? 0,
@@ -973,405 +832,123 @@ export class AcpSessionManager {
     });
   }
 
-  async listThreads(projectId: string, _draftId?: string | null): Promise<AcpThreadSummary[]> {
-    const assetKey = makeAssetKey(projectId);
-    if (!this.stateDb) {
-      return [];
-    }
-    const liveIds = this.getLiveThreadIdsForAsset(assetKey);
-    this.stateDb.pruneEmptyThreads(assetKey, liveIds);
+  async listThreads(workspaceId: string): Promise<AcpThreadSummary[]> {
+    if (!this.stateDb) return [];
+    const liveIds = this.getLiveThreadIdsForWorkspace(workspaceId);
+    this.stateDb.pruneEmptyThreads(workspaceId, liveIds);
     const rows = this.stateDb
-      .listThreads(assetKey)
+      .listThreads(workspaceId)
       .filter((th) => th.messageCount > 0 || liveIds.has(th.id));
-    return this.enrichThreadSummaries(assetKey, rows);
+    return this.enrichThreadSummaries(workspaceId, rows);
   }
 
   async createThread(input: {
-    projectId: string;
-    draftId?: string | null;
+    workspaceId: string;
     title?: string;
     adapterId?: string;
     model?: string;
     effort?: string;
-  }): Promise<{ snapshot: AcpDraftSessionSnapshot | null; threads: AcpThreadSummary[] }> {
-    const normalizedDraft = normalizeDraftId(input.draftId);
-    await this.resolveSessionTarget(input.projectId, normalizedDraft, input.adapterId).catch(
-      async () => {
-        await this.resolveSessionTarget(input.projectId, null, input.adapterId);
-      },
-    );
-    const assetKey = makeAssetKey(input.projectId);
-    if (!this.stateDb) {
-      return { snapshot: null, threads: [] };
-    }
-    // Never interrupt or dispose live background threads when creating a new conversation tab.
-    this.activeThreadByAsset.set(assetKey, null);
-    this.pendingDraftByAsset.set(assetKey, normalizedDraft);
-    this.stateDb.clearActiveThread(assetKey);
-    this.stateDb.pruneEmptyThreads(assetKey, this.getLiveThreadIdsForAsset(assetKey));
+  }): Promise<{ snapshot: AcpSessionSnapshot | null; threads: AcpThreadSummary[] }> {
+    const workspaceId = input.workspaceId;
+    if (!this.stateDb) return { snapshot: null, threads: [] };
+    this.activeThreadByWorkspace.set(workspaceId, null);
+    this.stateDb.clearActiveThread(workspaceId);
+    this.stateDb.pruneEmptyThreads(workspaceId, this.getLiveThreadIdsForWorkspace(workspaceId));
     if (input.adapterId) {
       this.stateDb.upsertSessionMeta({
-        draftKey: assetKey,
-        projectId: input.projectId,
-        draftId: normalizedDraft,
+        workspaceId,
         activeAdapterId: input.adapterId,
         activeModel: input.model,
         activeEffort: input.effort,
       });
     }
-    return { snapshot: null, threads: await this.listThreads(input.projectId) };
+    return { snapshot: null, threads: await this.listThreads(input.workspaceId) };
   }
 
   async switchThread(input: {
-    projectId: string;
-    draftId?: string | null;
+    workspaceId: string;
     threadId: string;
-  }): Promise<{ snapshot: AcpDraftSessionSnapshot | null; threads: AcpThreadSummary[] }> {
-    const assetKey = makeAssetKey(input.projectId);
-    if (!this.stateDb) {
-      return { snapshot: null, threads: [] };
-    }
-    // Only switch the active UI pointer; keep any running background threads alive.
-    this.activeThreadByAsset.set(assetKey, input.threadId);
-    this.pendingDraftByAsset.delete(assetKey);
-    const switched = this.stateDb.setActiveThread(assetKey, input.threadId);
+  }): Promise<{ snapshot: AcpSessionSnapshot | null; threads: AcpThreadSummary[] }> {
+    const workspaceId = input.workspaceId;
+    if (!this.stateDb) return { snapshot: null, threads: [] };
+    this.activeThreadByWorkspace.set(workspaceId, input.threadId);
+    const switched = this.stateDb.setActiveThread(workspaceId, input.threadId);
     if (!switched) {
       throw new GovernanceError(
         "ACP_THREAD_NOT_FOUND",
-        `Thread "${input.threadId}" not found for "${input.projectId}".`,
+        `Thread "${input.threadId}" not found for "${input.workspaceId}".`,
       );
     }
     const liveTarget = this.sessionsByThread.get(input.threadId);
     const snapshot = liveTarget
       ? this.toSnapshot(liveTarget)
-      : await this.loadPersistedSession(input.projectId);
-    if (snapshot) {
-      this.emit({ type: "session_state", snapshot });
-    }
-    return { snapshot, threads: await this.listThreads(input.projectId) };
-  }
-
-  async switchThreadDraft(input: {
-    projectId: string;
-    threadId?: string;
-    draftId: string | null;
-    reason?: "user" | "opened" | "finalized" | "discarded";
-    title?: string;
-    versionTag?: string;
-  }): Promise<{ snapshot: AcpDraftSessionSnapshot | null; threads: AcpThreadSummary[] }> {
-    const assetKey = makeAssetKey(input.projectId);
-    const reason = input.reason ?? "user";
-    const targetDraftId = normalizeDraftId(input.draftId);
-    const activeThreadId = input.threadId ?? this.getActiveThreadIdForAsset(assetKey);
-    const live =
-      (activeThreadId ? this.sessionsByThread.get(activeThreadId) : undefined) ??
-      (!input.threadId ? this.getActiveSession(assetKey) : undefined);
-    const targetThreadId = activeThreadId ?? live?.threadId ?? null;
-    const isPersistedThread = Boolean(targetThreadId && targetThreadId !== assetKey);
-
-    if (reason === "user" && live?.isRunning) {
-      throw new GovernanceError(
-        "ACP_SESSION_BUSY",
-        "Stop the active turn or open a new thread before switching branches.",
-      );
-    }
-
-    const resolvedTarget = await this.resolveSessionTarget(
-      input.projectId,
-      targetDraftId,
-      live?.adapterId,
-    );
-
-    if (!isPersistedThread) {
-      this.pendingDraftByAsset.set(assetKey, resolvedTarget.boundDraftId);
-    }
-
-    if (!isPersistedThread && !live) {
-      return {
-        snapshot: null,
-        threads: await this.listThreads(input.projectId),
-      };
-    }
-
-    const prevThread =
-      isPersistedThread && targetThreadId ? this.stateDb?.getThread(targetThreadId) : null;
-    const prevDraftId = live ? live.boundDraftId : (prevThread?.boundDraftId ?? null);
-
-    if (isPersistedThread && targetThreadId) {
-      this.stateDb?.updateThreadBoundDraft(targetThreadId, resolvedTarget.boundDraftId);
-    }
-
-    if (live) {
-      live.draftId = resolvedTarget.boundDraftId;
-      live.boundDraftId = resolvedTarget.boundDraftId;
-      live.sandboxPolicy = {
-        ...live.sandboxPolicy,
-        isBaseline: resolvedTarget.sandboxPolicy.isBaseline,
-        activeDraftId: resolvedTarget.boundDraftId,
-        allowedWriteRoots: resolvedTarget.sandboxPolicy.allowedWriteRoots,
-      };
-      live.driver.setSandboxPolicy?.(live.sandboxPolicy);
-    }
-
-    const markerKind: AcpMarkerKind =
-      reason === "opened"
-        ? "draft_opened"
-        : reason === "finalized"
-          ? "draft_finalized"
-          : reason === "discarded"
-            ? "draft_discarded"
-            : "draft_switched";
-    const markerMeta: AcpMarkerMeta = {
-      draftId: reason === "finalized" || reason === "discarded" ? prevDraftId : targetDraftId,
-      title: input.title,
-      versionTag: input.versionTag,
-    };
-    const markerText =
-      markerKind === "draft_opened"
-        ? `已进入「${input.title ?? targetDraftId ?? ""}」`
-        : markerKind === "draft_finalized"
-          ? `已发布正式版 ${input.versionTag ?? ""}，回到主线`
-          : markerKind === "draft_discarded"
-            ? `已回退「${input.title ?? prevDraftId ?? ""}」，回到主线`
-            : targetDraftId
-              ? `切换到「${input.title ?? targetDraftId}」`
-              : "切换到主线";
-
-    const seq = live
-      ? this.allocateSeq(live)
-      : isPersistedThread && targetThreadId
-        ? (this.stateDb?.getNextMessageSeq(targetThreadId) ?? 1)
-        : 1;
-    const markerMsg: AcpChatMessage = {
-      id: `sys-${randomUUID().slice(0, 8)}`,
-      seq,
-      role: "system",
-      text: markerText,
-      markerKind,
-      markerMeta,
-      timestamp: new Date().toISOString(),
-    };
-
-    if (live) {
-      if (live.isRunning && live.activeAssistantMessageId) {
-        const activeAssistant = live.messages.find((m) => m.id === live.activeAssistantMessageId);
-        if (activeAssistant) {
-          this.stateDb?.updateMessage(activeAssistant.id, {
-            text: activeAssistant.text,
-            thoughtText: activeAssistant.thoughtText,
-            toolCallsJson: JSON.stringify(activeAssistant.toolCalls ?? []),
-            partsJson: JSON.stringify(activeAssistant.parts ?? []),
-          });
-        }
-        live.activeAssistantMessageId = null;
-      }
-      live.messages.push(markerMsg);
-    }
-    if (isPersistedThread && targetThreadId) {
-      this.stateDb?.insertMessage({
-        id: markerMsg.id,
-        draftKey: targetThreadId,
-        seq,
-        role: "system",
-        text: markerMsg.text,
-        markerKind,
-        markerMetaJson: JSON.stringify(markerMeta),
-        timestamp: markerMsg.timestamp,
-      });
-    }
-
-    const snapshot = live
-      ? this.toSnapshot(live)
-      : await this.loadPersistedSession(input.projectId);
-    if (
-      snapshot &&
-      (!this.getActiveThreadIdForAsset(assetKey) ||
-        this.getActiveThreadIdForAsset(assetKey) === targetThreadId)
-    ) {
-      this.emit({ type: "session_state", snapshot });
-    }
-    return { snapshot, threads: await this.listThreads(input.projectId) };
-  }
-
-  async handleDraftLifecycle(event: {
-    action: "opened" | "finalized" | "discarded";
-    assetKind: AssetKind;
-    assetId: string;
-    draftId: string;
-    title?: string;
-    versionTag?: string;
-  }): Promise<void> {
-    const assetKey =
-      event.assetKind === "design-system"
-        ? makeDesignSystemBaselineProjectId(event.assetId)
-        : event.assetId;
-
-    if (event.action === "opened") {
-      const matching = this.getLiveSessionsForAsset(assetKey);
-      const target =
-        matching.find((s) => s.isRunning) ?? this.getActiveSession(assetKey) ?? matching[0];
-      if (target && target.boundDraftId !== event.draftId) {
-        await this.switchThreadDraft({
-          projectId: assetKey,
-          threadId: target.threadId,
-          draftId: event.draftId,
-          reason: "opened",
-          title: event.title,
-        }).catch(() => undefined);
-      } else if (this.pendingDraftByAsset.get(assetKey) === null) {
-        this.pendingDraftByAsset.set(assetKey, event.draftId);
-      }
-      return;
-    }
-
-    // Finalized or discarded: move ALL threads standing on that Draft back to main without killing live processes!
-    const impactedThreadIds = new Set<string>();
-    for (const s of this.getLiveSessionsForAsset(assetKey)) {
-      this.cancelPendingPermissions(s, (view) => {
-        const rec =
-          view.rawInput && typeof view.rawInput === "object"
-            ? (view.rawInput as Record<string, unknown>)
-            : null;
-        return rec?.draftId === event.draftId;
-      });
-      if (s.boundDraftId === event.draftId) {
-        impactedThreadIds.add(s.threadId);
-      }
-    }
-    if (this.stateDb) {
-      for (const th of this.stateDb.listThreads(assetKey)) {
-        if (th.boundDraftId === event.draftId) {
-          impactedThreadIds.add(th.id);
-        }
-      }
-    }
-    if (this.pendingDraftByAsset.get(assetKey) === event.draftId) {
-      this.pendingDraftByAsset.set(assetKey, null);
-    }
-
-    for (const threadId of impactedThreadIds) {
-      await this.switchThreadDraft({
-        projectId: assetKey,
-        threadId,
-        draftId: null,
-        reason: event.action,
-        title: event.title,
-        versionTag: event.versionTag,
-      }).catch(() => undefined);
-    }
+      : await this.loadPersistedSession(input.workspaceId);
+    if (snapshot) this.emit({ type: "session_state", snapshot });
+    return { snapshot, threads: await this.listThreads(input.workspaceId) };
   }
 
   async deleteThread(input: {
-    projectId: string;
-    draftId?: string | null;
+    workspaceId: string;
     threadId: string;
-  }): Promise<{ snapshot: AcpDraftSessionSnapshot | null; threads: AcpThreadSummary[] }> {
-    const assetKey = makeAssetKey(input.projectId);
-    if (!this.stateDb) {
-      return { snapshot: null, threads: [] };
-    }
+  }): Promise<{ snapshot: AcpSessionSnapshot | null; threads: AcpThreadSummary[] }> {
+    const workspaceId = input.workspaceId;
+    if (!this.stateDb) return { snapshot: null, threads: [] };
     const live = this.sessionsByThread.get(input.threadId);
     if (live) {
       if (live.isRunning) {
-        await this.cancelTurn(input.projectId, null, input.threadId).catch(() => undefined);
+        await this.cancelTurn(input.workspaceId, input.threadId).catch(() => undefined);
       }
-      await this.disposeSession(input.projectId, null, input.threadId);
+      await this.disposeSession(input.workspaceId, input.threadId);
     }
-    const nextActive = this.stateDb.deleteThread(assetKey, input.threadId);
-    this.activeThreadByAsset.set(assetKey, nextActive?.id ?? null);
-    const threads = await this.listThreads(input.projectId);
-    const snapshot = await this.loadPersistedSession(input.projectId);
-    if (snapshot) {
-      this.emit({ type: "session_state", snapshot });
-    }
+    const nextActive = this.stateDb.deleteThread(workspaceId, input.threadId);
+    this.activeThreadByWorkspace.set(workspaceId, nextActive?.id ?? null);
+    const threads = await this.listThreads(input.workspaceId);
+    const snapshot = await this.loadPersistedSession(input.workspaceId);
+    if (snapshot) this.emit({ type: "session_state", snapshot });
     return { snapshot, threads };
   }
 
-  /**
-   * Hydrate persisted Project/DesignSystem conversation history & preferences from SQLite with zero subprocess spawns.
-   */
-  async loadPersistedSession(
-    projectId: string,
-    _draftId?: string | null,
-  ): Promise<AcpDraftSessionSnapshot | null> {
-    const assetKey = makeAssetKey(projectId);
-    const live = this.getActiveSession(assetKey);
-    if (live) {
-      return this.toSnapshot(live);
-    }
-    if (this.activeThreadByAsset.has(assetKey) && this.activeThreadByAsset.get(assetKey) === null) {
+  async loadPersistedSession(workspaceId: string): Promise<AcpSessionSnapshot | null> {
+    const live = this.getActiveSession(workspaceId);
+    if (live) return this.toSnapshot(live);
+    if (
+      this.activeThreadByWorkspace.has(workspaceId) &&
+      this.activeThreadByWorkspace.get(workspaceId) === null
+    ) {
       return null;
     }
-    if (!this.stateDb) {
-      return null;
-    }
+    if (!this.stateDb) return null;
 
-    this.stateDb.pruneEmptyThreads(assetKey, this.getLiveThreadIdsForAsset(assetKey));
-
-    const activeThread = this.stateDb.getActiveThreadStrict(assetKey);
-    if (!activeThread) {
-      return null;
-    }
+    this.stateDb.pruneEmptyThreads(workspaceId, this.getLiveThreadIdsForWorkspace(workspaceId));
+    const activeThread = this.stateDb.getActiveThreadStrict(workspaceId);
+    if (!activeThread) return null;
     const threadKey = activeThread.id;
     const liveById = this.sessionsByThread.get(threadKey);
-    if (liveById) {
-      return this.toSnapshot(liveById);
-    }
-    const meta = this.stateDb.getSessionMeta(threadKey);
-    const messages = this.stateDb.listMessages(threadKey).map(parsePersistedMessage);
-    if (!meta && messages.length === 0) {
-      return null;
-    }
+    if (liveById) return this.toSnapshot(liveById);
 
-    const adapterId = activeThread.activeAdapterId ?? meta?.activeAdapterId ?? "codex";
+    const pref = this.getEffectivePreference({ workspaceId, threadId: threadKey });
+    const messages = this.stateDb.listMessages(threadKey).map(parsePersistedMessage);
+
+    const adapterId = pref?.activeAdapterId ?? "codex";
     const adapters = this.adapterRegistry.discoverAdapters();
     const adapter = adapters.find((a) => a.id === adapterId);
-    const preferredModel = activeThread.activeModel ?? meta?.activeModel;
-    const preferredEffort = activeThread.activeEffort ?? meta?.activeEffort;
+    const preferredModel = pref?.activeModel;
+    const preferredEffort = pref?.activeEffort;
     const configOptions = adapter
       ? buildModelAndEffortConfigOptions(adapter.models, preferredModel, preferredEffort)
       : [];
 
     let cwd = "";
-    let boundDraftId = activeThread.boundDraftId;
-    let permissionMode: AgentPermissionMode =
-      this.permissionModes.get(assetKey) ?? this.defaultPermissionMode;
-    let isBaseline = !boundDraftId;
-    let allowedWriteRoots: string[] = [];
     try {
-      const target = await this.resolveSessionTarget(projectId, boundDraftId, adapterId);
+      const target = await this.resolveSessionTarget(workspaceId, adapterId);
       cwd = target.cwd;
-      boundDraftId = target.boundDraftId;
-      permissionMode = target.sandboxPolicy.permissionMode;
-      isBaseline = Boolean(target.sandboxPolicy.isBaseline);
-      allowedWriteRoots = target.sandboxPolicy.allowedWriteRoots;
     } catch {
-      if (boundDraftId) {
-        boundDraftId = null;
-        this.stateDb.updateThreadBoundDraft(threadKey, null);
-        try {
-          const fallback = await this.resolveSessionTarget(projectId, null, adapterId);
-          cwd = fallback.cwd;
-          permissionMode = fallback.sandboxPolicy.permissionMode;
-          isBaseline = true;
-          allowedWriteRoots = [];
-        } catch {
-          cwd = "";
-        }
-      } else {
-        cwd = "";
-      }
+      cwd = "";
     }
 
     return {
-      draftKey: assetKey,
+      workspaceId,
       threadId: threadKey,
-      projectId,
-      draftId: boundDraftId,
-      boundDraftId,
-      permissionMode,
-      isBaseline,
-      allowedWriteRoots,
       sessionId: `persisted-${threadKey}`,
       adapterId,
       cwd,
@@ -1389,21 +966,16 @@ export class AcpSessionManager {
     };
   }
 
-  /**
-   * Persist harness/model/effort preference immediately without spawning a driver process.
-   */
   async selectAdapterPreference(input: {
-    projectId: string;
-    draftId?: string | null;
+    workspaceId: string;
     adapterId: string;
     model?: string;
     effort?: string;
-  }): Promise<AcpDraftSessionSnapshot | null> {
-    const assetKey = makeAssetKey(input.projectId);
-    const existing = this.getActiveSession(assetKey);
-    const threadId = existing?.threadId ?? this.getExistingActiveThreadId(input.projectId);
-    const metaKey = threadId ?? assetKey;
-    const prevMeta = this.stateDb?.getSessionMeta(metaKey);
+  }): Promise<AcpSessionSnapshot | null> {
+    const workspaceId = input.workspaceId;
+    const existing = this.getActiveSession(workspaceId);
+    const threadId = existing?.threadId ?? this.getExistingActiveThreadId(input.workspaceId);
+    const prevMeta = this.getEffectivePreference({ workspaceId, threadId });
     const adapterChanged = (prevMeta?.activeAdapterId ?? existing?.adapterId) !== input.adapterId;
 
     const adapters = this.adapterRegistry.discoverAdapters();
@@ -1413,41 +985,25 @@ export class AcpSessionManager {
     const nextEffort =
       input.effort ?? (adapterChanged ? targetAdapter?.defaultEffort : prevMeta?.activeEffort);
 
-    this.stateDb?.upsertSessionMeta({
-      draftKey: metaKey,
-      projectId: input.projectId,
-      draftId: input.draftId,
+    this.persistPreferences({
+      workspaceId,
+      threadId,
       activeAdapterId: input.adapterId,
       activeModel: nextModel,
       activeEffort: nextEffort,
     });
-    if (threadId && threadId !== assetKey) {
-      this.stateDb?.touchThread(threadId, {
-        activeAdapterId: input.adapterId,
-        activeModel: nextModel,
-        activeEffort: nextEffort,
-      });
-    } else if (threadId === assetKey && this.stateDb?.getActiveThreadStrict(assetKey)) {
-      this.stateDb.touchThread(threadId, {
-        activeAdapterId: input.adapterId,
-        activeModel: nextModel,
-        activeEffort: nextEffort,
-      });
-    }
 
     if (existing && existing.adapterId === input.adapterId && existing.driver.isAlive()) {
       if (input.model && input.model !== existing.activeModel) {
         await this.setConfigOption({
-          projectId: input.projectId,
-          draftId: existing.boundDraftId,
+          workspaceId: input.workspaceId,
           configId: "model",
           value: input.model,
         }).catch(() => undefined);
       }
       if (input.effort && input.effort !== existing.activeEffort) {
         await this.setConfigOption({
-          projectId: input.projectId,
-          draftId: existing.boundDraftId,
+          workspaceId: input.workspaceId,
           configId: "reasoning_effort",
           value: input.effort,
         }).catch(() => undefined);
@@ -1455,17 +1011,16 @@ export class AcpSessionManager {
       return this.toSnapshot(existing);
     }
 
-    return threadId ? this.loadPersistedSession(input.projectId) : null;
+    return threadId ? this.loadPersistedSession(input.workspaceId) : null;
   }
 
   async syncSkills(input: {
-    projectId: string;
-    draftId?: string | null;
+    workspaceId: string;
     adapterId: string;
     skillIds?: string[];
   }): Promise<{ skillsDir: string; count: number }> {
-    const target = await this.resolveSessionTarget(input.projectId, input.draftId, input.adapterId);
-    if (!target.injectSkills || !this.resolveSkills) {
+    const target = await this.resolveSessionTarget(input.workspaceId, input.adapterId);
+    if (!this.resolveSkills) {
       return { skillsDir: resolveProviderSkillsDir(target.cwd, input.adapterId), count: 0 };
     }
     const skills = await this.resolveSkills(input.skillIds);
@@ -1488,7 +1043,6 @@ export class AcpSessionManager {
   private async openDriver(
     context: AgentDriverContext,
     threadKey: string,
-    adapterName: string,
   ): Promise<AgentDriverSession> {
     switch (context.adapter.protocol) {
       case "codex-app-server":
@@ -1522,47 +1076,29 @@ export class AcpSessionManager {
             this.emitState(live);
           }
         });
-        void adapterName;
         return acpSession;
       }
     }
   }
 
-  /**
-   * Ensure an Agent session exists for the requested thread (or active thread on a Draft).
-   */
   async ensureSession(input: {
-    projectId: string;
-    draftId?: string | null;
+    workspaceId: string;
     adapterId: string;
     threadId?: string;
     model?: string;
     effort?: string;
     skillIds?: string[];
     mcpServer?: McpLaunchSpec;
-  }): Promise<AcpDraftSessionSnapshot> {
-    const assetKey = makeAssetKey(input.projectId);
+  }): Promise<AcpSessionSnapshot> {
+    const workspaceId = input.workspaceId;
     const resolvedThreadId =
-      input.threadId ?? this.getExistingActiveThreadId(input.projectId) ?? assetKey;
+      input.threadId ?? this.getExistingActiveThreadId(input.workspaceId) ?? workspaceId;
     const existing = this.sessionsByThread.get(resolvedThreadId);
-    const persistedThread =
-      resolvedThreadId !== assetKey ? this.stateDb?.getThread(resolvedThreadId) : null;
-    const pendingDraft = this.pendingDraftByAsset.get(assetKey);
-    const desiredDraftId =
-      persistedThread?.boundDraftId !== undefined
-        ? persistedThread.boundDraftId
-        : pendingDraft !== undefined
-          ? pendingDraft
-          : normalizeDraftId(input.draftId);
 
-    const target = await this.resolveSessionTarget(
-      input.projectId,
-      desiredDraftId,
-      input.adapterId,
-    ).catch(async () => this.resolveSessionTarget(input.projectId, null, input.adapterId));
+    const target = await this.resolveSessionTarget(input.workspaceId, input.adapterId);
 
     let skillEnv: Record<string, string> = {};
-    if (target.injectSkills && this.resolveSkills) {
+    if (this.resolveSkills) {
       const skills = await this.resolveSkills(input.skillIds);
       const resolvedHome = resolveMurasakiHome(this.homeDir);
       const codexHomeDir =
@@ -1583,16 +1119,14 @@ export class AcpSessionManager {
     if (existing && existing.adapterId === input.adapterId && existing.driver.isAlive()) {
       if (input.model && input.model !== existing.activeModel) {
         await this.setConfigOption({
-          projectId: input.projectId,
-          draftId: existing.boundDraftId,
+          workspaceId: input.workspaceId,
           configId: "model",
           value: input.model,
         }).catch(() => undefined);
       }
       if (input.effort && input.effort !== existing.activeEffort) {
         await this.setConfigOption({
-          projectId: input.projectId,
-          draftId: existing.boundDraftId,
+          workspaceId: input.workspaceId,
           configId: "reasoning_effort",
           value: input.effort,
         }).catch(() => undefined);
@@ -1603,8 +1137,8 @@ export class AcpSessionManager {
     const threadId = resolvedThreadId;
     const hasPersistedThread = Boolean(
       this.stateDb &&
-        threadId !== assetKey &&
-        this.stateDb.listThreads(assetKey).some((t) => t.id === threadId),
+        threadId !== workspaceId &&
+        this.stateDb.listThreads(workspaceId).some((t) => t.id === threadId),
     );
     const persistedMessages =
       existing?.messages.map((m) => ({
@@ -1617,9 +1151,7 @@ export class AcpSessionManager {
           : undefined,
       })) ?? (this.stateDb ? this.stateDb.listMessages(threadId).map(parsePersistedMessage) : []);
 
-    if (existing) {
-      await this.disposeSession(input.projectId, null, existing.threadId);
-    }
+    if (existing) await this.disposeSession(input.workspaceId, existing.threadId);
 
     const adapter = this.adapterRegistry.resolveAdapter(input.adapterId);
     if (!adapter.available) {
@@ -1631,18 +1163,8 @@ export class AcpSessionManager {
     }
 
     const executable = adapter.resolvedCommand ?? adapter.command;
-    const dshEnv: Record<string, string> =
-      adapter.id === "deepseek-harness"
-        ? {
-            DSH_PERMISSION_MODE:
-              target.sandboxPolicy.permissionMode === "ask" ? "read-only" : "workspace-write",
-          }
-        : {};
-    const env = buildAugmentedChildEnv({ ...adapter.env, ...skillEnv, ...dshEnv }, [
-      path.dirname(executable),
-    ]);
-    const persistedMeta =
-      this.stateDb?.getSessionMeta(threadId) ?? this.stateDb?.getSessionMeta(assetKey);
+    const env = buildAugmentedChildEnv({ ...adapter.env, ...skillEnv }, [path.dirname(executable)]);
+    const persistedMeta = this.getEffectivePreference({ workspaceId, threadId });
     const priorThread = this.stateDb?.getProviderThread(threadId, adapter.id);
     const preferredModel =
       input.model ??
@@ -1665,7 +1187,6 @@ export class AcpSessionManager {
         sandboxPolicy: target.sandboxPolicy,
       },
       threadId,
-      adapter.name,
     );
 
     const resumedFromPriorThread = Boolean(
@@ -1676,7 +1197,6 @@ export class AcpSessionManager {
 
     const sessionId = driver.nativeThreadId ?? `session-${randomUUID().slice(0, 8)}`;
 
-    // Cache models discovered from ACP session/new back into SQLite for future zero-spinner cold starts
     if (adapter.protocol === "acp" && driver.configOptions.length > 0) {
       const extracted = extractModelsFromConfigOptions(driver.configOptions);
       if (extracted.models.length > 0) {
@@ -1702,22 +1222,13 @@ export class AcpSessionManager {
     const activeEffort =
       typeof thoughtOpt?.currentValue === "string" ? thoughtOpt.currentValue : preferredEffort;
 
-    this.stateDb?.upsertSessionMeta({
-      draftKey: threadId,
-      projectId: input.projectId,
-      draftId: target.boundDraftId,
+    this.persistPreferences({
+      workspaceId,
+      threadId: hasPersistedThread ? threadId : null,
       activeAdapterId: adapter.id,
       activeModel,
       activeEffort,
     });
-    if (hasPersistedThread) {
-      this.stateDb?.touchThread(threadId, {
-        boundDraftId: target.boundDraftId,
-        activeAdapterId: adapter.id,
-        activeModel,
-        activeEffort,
-      });
-    }
 
     if (driver.nativeThreadId) {
       const latestSeq = persistedMessages[persistedMessages.length - 1]?.seq ?? 0;
@@ -1725,7 +1236,7 @@ export class AcpSessionManager {
         ? (priorThread?.lastSyncedSeq ?? latestSeq)
         : latestSeq;
       this.stateDb?.upsertProviderThread({
-        draftKey: threadId,
+        threadId,
         adapterId: adapter.id,
         nativeThreadId: driver.nativeThreadId,
         lastSyncedSeq: persistedMessages.length === 0 ? 0 : syncedSeq,
@@ -1734,11 +1245,8 @@ export class AcpSessionManager {
     }
 
     const managed: ManagedSessionState = {
-      draftKey: assetKey,
+      workspaceId,
       threadId,
-      projectId: input.projectId,
-      draftId: target.boundDraftId,
-      boundDraftId: target.boundDraftId,
       sandboxPolicy: target.sandboxPolicy,
       sessionId,
       adapterId: adapter.id,
@@ -1760,28 +1268,24 @@ export class AcpSessionManager {
     };
 
     this.sessionsByThread.set(threadId, managed);
-    if (!this.activeThreadByAsset.has(assetKey) && threadId !== assetKey) {
-      this.activeThreadByAsset.set(assetKey, threadId);
+    if (!this.activeThreadByWorkspace.has(workspaceId) && threadId !== workspaceId) {
+      this.activeThreadByWorkspace.set(workspaceId, threadId);
     }
     this.emitState(managed);
     return this.toSnapshot(managed);
   }
 
-  /**
-   * Update a session configuration option live (model, reasoning effort, mode) and persist.
-   */
   async setConfigOption(input: {
-    projectId: string;
-    draftId?: string | null;
+    workspaceId: string;
     configId: string;
     value: string | boolean;
-  }): Promise<AcpDraftSessionSnapshot> {
-    const assetKey = makeAssetKey(input.projectId);
-    const state = this.getActiveSession(assetKey);
+  }): Promise<AcpSessionSnapshot> {
+    const workspaceId = input.workspaceId;
+    const state = this.getActiveSession(workspaceId);
     if (!state) {
       throw new GovernanceError(
         "ACP_SESSION_NOT_FOUND",
-        `No active session for "${input.projectId}".`,
+        `No active session for "${input.workspaceId}".`,
       );
     }
 
@@ -1793,15 +1297,9 @@ export class AcpSessionManager {
       state.activeEffort = String(input.value);
     }
 
-    this.stateDb?.upsertSessionMeta({
-      draftKey: state.threadId,
-      projectId: state.projectId,
-      draftId: state.boundDraftId,
-      activeAdapterId: state.adapterId,
-      activeModel: state.activeModel,
-      activeEffort: state.activeEffort,
-    });
-    this.stateDb?.touchThread(state.threadId, {
+    this.persistPreferences({
+      workspaceId,
+      threadId: state.threadId,
       activeAdapterId: state.adapterId,
       activeModel: state.activeModel,
       activeEffort: state.activeEffort,
@@ -1812,12 +1310,10 @@ export class AcpSessionManager {
   }
 
   async resolvePermission(
-    projectId: string,
-    _draftId: string | null | undefined,
+    workspaceId: string,
     requestId: string,
     decision: { optionId?: string; cancelled?: boolean },
   ): Promise<void> {
-    const assetKey = makeAssetKey(projectId);
     let state: ManagedSessionState | undefined;
     for (const candidate of this.sessionsByThread.values()) {
       if (candidate.pendingPermissions.has(requestId)) {
@@ -1825,11 +1321,10 @@ export class AcpSessionManager {
         break;
       }
     }
-    state ??= this.getActiveSession(assetKey);
+    state ??= this.getActiveSession(workspaceId);
     if (!state) {
-      throw new GovernanceError("ACP_SESSION_NOT_FOUND", `No active session for "${assetKey}".`);
+      throw new GovernanceError("ACP_SESSION_NOT_FOUND", `No active session for "${workspaceId}".`);
     }
-
     const pending = state.pendingPermissions.get(requestId);
     if (!pending) {
       throw new GovernanceError(
@@ -1837,7 +1332,6 @@ export class AcpSessionManager {
         `Permission request "${requestId}" not found or already resolved.`,
       );
     }
-
     state.pendingPermissions.delete(requestId);
     pending.cleanup?.();
     if (decision.cancelled || !decision.optionId) {
@@ -1845,7 +1339,7 @@ export class AcpSessionManager {
       pending.resolve({ outcome: { outcome: "cancelled" } });
       this.emit({
         type: "permission_resolved",
-        draftKey: state.draftKey,
+        workspaceId: state.workspaceId,
         threadId: state.threadId,
         requestId,
         outcome: "cancelled",
@@ -1853,15 +1347,10 @@ export class AcpSessionManager {
     } else {
       pending.view.status = "resolved";
       pending.view.chosenOptionId = decision.optionId;
-      pending.resolve({
-        outcome: {
-          outcome: "selected",
-          optionId: decision.optionId,
-        },
-      });
+      pending.resolve({ outcome: { outcome: "selected", optionId: decision.optionId } });
       this.emit({
         type: "permission_resolved",
-        draftKey: state.draftKey,
+        workspaceId: state.workspaceId,
         threadId: state.threadId,
         requestId,
         outcome: decision.optionId,
@@ -1870,32 +1359,28 @@ export class AcpSessionManager {
     this.emitState(state);
   }
 
-  /**
-   * Send a user message with attached Workbench context; lazily connects the requested harness
-   * on first send and injects cross-harness handoff context when switching harnesses mid-thread.
-   */
   async sendPrompt(
     userText: string,
     context: AcpContextPayload,
   ): Promise<{ queued: boolean; queueId?: string; stopReason?: string; message?: AcpChatMessage }> {
-    const assetKey = makeAssetKey(context.projectId);
+    const workspaceId = context.workspaceId;
     let state = context.threadId
       ? this.sessionsByThread.get(context.threadId)
-      : this.getActiveSession(assetKey);
-    const activeThreadId = context.threadId ?? this.getActiveThreadIdForAsset(assetKey);
+      : this.getActiveSession(workspaceId);
+    const activeThreadId = context.threadId ?? this.getActiveThreadIdForWorkspace(workspaceId);
     const desiredAdapterId =
       context.adapterId ??
       state?.adapterId ??
-      this.stateDb?.getSessionMeta(state?.threadId ?? activeThreadId ?? assetKey)
-        ?.activeAdapterId ??
-      this.stateDb?.getSessionMeta(assetKey)?.activeAdapterId;
+      this.getEffectivePreference({
+        workspaceId,
+        threadId: state?.threadId ?? activeThreadId,
+      })?.activeAdapterId;
 
     const existingThreadId =
-      state?.threadId && state.threadId !== assetKey
+      state?.threadId && state.threadId !== workspaceId
         ? state.threadId
         : this.ensureThreadForFirstMessage({
-            projectId: context.projectId,
-            draftId: context.draftId,
+            workspaceId: context.workspaceId,
             firstUserText: userText,
             adapterId: desiredAdapterId,
             model: context.model,
@@ -1906,18 +1391,17 @@ export class AcpSessionManager {
       this.sessionsByThread.delete(oldThreadId);
       state.threadId = existingThreadId;
       this.sessionsByThread.set(existingThreadId, state);
-      this.activeThreadByAsset.set(assetKey, existingThreadId);
-      this.stateDb?.upsertSessionMeta({
-        draftKey: existingThreadId,
-        projectId: context.projectId,
-        draftId: state.boundDraftId,
+      this.activeThreadByWorkspace.set(workspaceId, existingThreadId);
+      this.persistPreferences({
+        workspaceId,
+        threadId: existingThreadId,
         activeAdapterId: state.adapterId,
         activeModel: state.activeModel,
         activeEffort: state.activeEffort,
       });
       if (state.driver.nativeThreadId) {
         this.stateDb?.upsertProviderThread({
-          draftKey: existingThreadId,
+          threadId: existingThreadId,
           adapterId: state.adapterId,
           nativeThreadId: state.driver.nativeThreadId,
           lastSyncedSeq: 0,
@@ -1926,24 +1410,15 @@ export class AcpSessionManager {
       }
     }
 
-    if (context.permissionMode) {
-      this.permissionModes.set(assetKey, context.permissionMode);
-      if (state) {
-        state.sandboxPolicy.permissionMode = context.permissionMode;
-        state.driver.setPermissionMode?.(context.permissionMode);
-      }
-    }
-
     if (!state?.driver.isAlive() || (desiredAdapterId && state.adapterId !== desiredAdapterId)) {
       if (!desiredAdapterId) {
         throw new GovernanceError(
           "ACP_SESSION_NOT_FOUND",
-          `Start/connect an Agent session for "${context.projectId}" before sending prompts.`,
+          `Start/connect an Agent session for "${context.workspaceId}" before sending prompts.`,
         );
       }
       await this.ensureSession({
-        projectId: context.projectId,
-        draftId: context.draftId,
+        workspaceId: context.workspaceId,
         adapterId: desiredAdapterId,
         threadId: existingThreadId,
         model: context.model,
@@ -1956,15 +1431,11 @@ export class AcpSessionManager {
     if (!state) {
       throw new GovernanceError(
         "ACP_SESSION_NOT_FOUND",
-        `No active session for "${context.projectId}".`,
+        `No active session for "${context.workspaceId}".`,
       );
     }
 
-    const effectiveContext: AcpContextPayload = {
-      ...context,
-      draftId: state.boundDraftId,
-      readOnlyBaseline: !state.boundDraftId,
-    };
+    const effectiveContext: AcpContextPayload = { ...context };
 
     if (state.isRunning) {
       const queueId = `q-${randomUUID().slice(0, 8)}`;
@@ -1981,12 +1452,8 @@ export class AcpSessionManager {
     return this.executePromptTurn(state, userText, effectiveContext);
   }
 
-  removeQueuedPrompt(
-    projectId: string,
-    _draftId: string | null | undefined,
-    queueId: string,
-  ): AcpDraftSessionSnapshot | null {
-    const state = this.getActiveSession(makeAssetKey(projectId));
+  removeQueuedPrompt(workspaceId: string, queueId: string): AcpSessionSnapshot | null {
+    const state = this.getActiveSession(workspaceId);
     if (!state) return null;
     state.queue = state.queue.filter((q) => q.id !== queueId);
     this.emitState(state);
@@ -1994,11 +1461,10 @@ export class AcpSessionManager {
   }
 
   async promoteQueuedPrompt(
-    projectId: string,
-    draftId: string | null | undefined,
+    workspaceId: string,
     queueId: string,
-  ): Promise<AcpDraftSessionSnapshot | null> {
-    const state = this.getActiveSession(makeAssetKey(projectId));
+  ): Promise<AcpSessionSnapshot | null> {
+    const state = this.getActiveSession(workspaceId);
     if (!state) return null;
     const idx = state.queue.findIndex((q) => q.id === queueId);
     if (idx > 0) {
@@ -2009,15 +1475,13 @@ export class AcpSessionManager {
       }
     }
     if (state.isRunning) {
-      await this.cancelTurn(projectId, draftId, state.threadId).catch(() => undefined);
+      await this.cancelTurn(workspaceId, state.threadId).catch(() => undefined);
     }
     return this.toSnapshot(state);
   }
 
   private allocateSeq(state: ManagedSessionState): number {
-    if (this.stateDb) {
-      return this.stateDb.getNextMessageSeq(state.threadId);
-    }
+    if (this.stateDb) return this.stateDb.getNextMessageSeq(state.threadId);
     const maxExisting = state.messages.reduce((max, m) => Math.max(max, m.seq ?? 0), 0);
     return maxExisting + 1;
   }
@@ -2049,7 +1513,6 @@ export class AcpSessionManager {
         .catch(() => undefined);
     }
 
-    // Check if cross-harness handoff or same-harness context replay is needed before appending the new user turn
     let handoffPrefix = "";
     const conversablePrior = state.messages.filter(
       (m) => m.role === "user" || m.role === "assistant",
@@ -2074,7 +1537,7 @@ export class AcpSessionManager {
         );
         const handoffFilePath = this.stateDb
           ? await this.stateDb.writeHandoffFile(
-              state.draftKey,
+              state.workspaceId,
               formatTranscriptMessages(conversablePrior),
             )
           : undefined;
@@ -2105,7 +1568,7 @@ export class AcpSessionManager {
           state.messages.push(noticeMsg);
           this.stateDb?.insertMessage({
             id: noticeMsg.id,
-            draftKey: state.threadId,
+            threadId: state.threadId,
             seq: noticeMsg.seq ?? 0,
             role: "system",
             adapterId: state.adapterId,
@@ -2158,7 +1621,7 @@ export class AcpSessionManager {
     state.messages.push(userMessage);
     this.stateDb?.insertMessage({
       id: userMessage.id,
-      draftKey: state.threadId,
+      threadId: state.threadId,
       seq: userSeq,
       role: "user",
       adapterId: state.adapterId,
@@ -2168,7 +1631,9 @@ export class AcpSessionManager {
       timestamp: userMessage.timestamp,
     });
     this.stateDb?.updateThreadTitleIfDefault(state.threadId, userMessage.text);
-    this.stateDb?.touchThread(state.threadId, {
+    this.persistPreferences({
+      workspaceId: state.workspaceId,
+      threadId: state.threadId,
       activeAdapterId: state.adapterId,
       activeModel: state.activeModel,
       activeEffort: state.activeEffort,
@@ -2196,7 +1661,7 @@ export class AcpSessionManager {
         state.activeAssistantMessageId = assistantMsg.id;
         this.stateDb?.insertMessage({
           id: assistantMsg.id,
-          draftKey: state.threadId,
+          threadId: state.threadId,
           seq: assistantSeq,
           role: "assistant",
           adapterId: state.adapterId,
@@ -2211,27 +1676,27 @@ export class AcpSessionManager {
       return assistantMsg;
     };
 
-    const initialBoundDraftId = state.boundDraftId;
-
     try {
       let enrichedContext = context;
-      if (
-        !state.projectId.startsWith("ds:") &&
-        context.assetKind !== "design-system" &&
-        context.hasDesignSystem === undefined
-      ) {
+      if (context.hasDesignSystem === undefined) {
         const activeBranchDir = state.cwd;
-        let hasDs =
-          existsSync(path.join(activeBranchDir, "design-system", "tokens.dtcg.json")) ||
-          existsSync(path.join(activeBranchDir, "design-system", "foundation", "foundation.json"));
-        if (!hasDs) {
-          try {
-            const manifest = await this.projectService.readManifest(activeBranchDir);
-            hasDs = (manifest.designSystems?.length ?? 0) > 0;
-          } catch {
-            // ignore missing manifest
+        const manifest = await this.workspaceService.readManifest(activeBranchDir);
+        let hasLocalDesignSystem = false;
+        const localDsRoot = path.join(activeBranchDir, "design-systems");
+        try {
+          const entries = await readdir(localDsRoot, { withFileTypes: true });
+          hasLocalDesignSystem = entries.some(
+            (entry) =>
+              entry.isDirectory() &&
+              !entry.name.startsWith(".") &&
+              existsSync(path.join(localDsRoot, entry.name, "ds.json")),
+          );
+        } catch (error) {
+          if (!isEnoentError(error)) {
+            throw error;
           }
         }
+        const hasDs = (manifest.designSystems?.length ?? 0) > 0 || hasLocalDesignSystem;
         enrichedContext = { ...context, hasDesignSystem: hasDs };
       }
 
@@ -2240,9 +1705,7 @@ export class AcpSessionManager {
 
       const candidateImages: string[] = [];
       for (const att of context.attachments ?? []) {
-        if (att.kind === "image" && att.path) {
-          candidateImages.push(att.path);
-        }
+        if (att.kind === "image" && att.path) candidateImages.push(att.path);
       }
       for (const shot of context.screenshots ?? []) {
         if (shot.filePath) candidateImages.push(shot.filePath);
@@ -2253,8 +1716,7 @@ export class AcpSessionManager {
           : context.selectedElement
             ? [context.selectedElement]
             : [];
-      const includeElementCrop = context.elementContextOptions?.includeScreenshot !== false;
-      if (includeElementCrop) {
+      if (context.elementContextOptions?.includeScreenshot !== false) {
         for (const el of multiElements) {
           if (el.cropImagePath) candidateImages.push(el.cropImagePath);
         }
@@ -2276,9 +1738,7 @@ export class AcpSessionManager {
         if (seenImages.has(candidate)) continue;
         seenImages.add(candidate);
         const check = await isSafeImageFile(candidate);
-        if (check.ok) {
-          imagePaths.push(candidate);
-        }
+        if (check.ok) imagePaths.push(candidate);
       }
 
       const turnCallbacks = {
@@ -2288,7 +1748,7 @@ export class AcpSessionManager {
           if (this.stateDb) {
             const latestSeq = state.messages[state.messages.length - 1]?.seq ?? userSeq;
             this.stateDb.upsertProviderThread({
-              draftKey: state.threadId,
+              threadId: state.threadId,
               adapterId: state.adapterId,
               nativeThreadId,
               lastSyncedSeq: latestSeq,
@@ -2303,13 +1763,10 @@ export class AcpSessionManager {
         onThoughtDelta: (delta: string) => {
           const assistantMsg = ensureAssistantMessage();
           assistantMsg.thoughtText = (assistantMsg.thoughtText ?? "") + delta;
-          assistantMsg.parts = appendMessagePart(assistantMsg.parts, {
-            type: "thinking",
-            delta,
-          });
+          assistantMsg.parts = appendMessagePart(assistantMsg.parts, { type: "thinking", delta });
           this.emit({
             type: "thought_chunk",
-            draftKey: state.draftKey,
+            workspaceId: state.workspaceId,
             threadId: state.threadId,
             messageId: assistantMsg.id,
             delta,
@@ -2318,13 +1775,10 @@ export class AcpSessionManager {
         onDelta: (delta: string) => {
           const assistantMsg = ensureAssistantMessage();
           assistantMsg.text += delta;
-          assistantMsg.parts = appendMessagePart(assistantMsg.parts, {
-            type: "text",
-            delta,
-          });
+          assistantMsg.parts = appendMessagePart(assistantMsg.parts, { type: "text", delta });
           this.emit({
             type: "chunk",
-            draftKey: state.draftKey,
+            workspaceId: state.workspaceId,
             threadId: state.threadId,
             messageId: assistantMsg.id,
             delta,
@@ -2360,7 +1814,7 @@ export class AcpSessionManager {
           });
           this.emit({
             type: "tool_call",
-            draftKey: state.draftKey,
+            workspaceId: state.workspaceId,
             threadId: state.threadId,
             messageId: assistantMsg.id,
             toolCall: merged,
@@ -2397,7 +1851,7 @@ export class AcpSessionManager {
           const view: AcpPermissionRequestView = {
             requestId,
             sessionId: state.sessionId,
-            draftKey: state.draftKey,
+            workspaceId: state.workspaceId,
             toolCallId: req.toolCallId,
             title: req.title,
             description: guard.action === "prompt" ? guard.reason : undefined,
@@ -2411,7 +1865,7 @@ export class AcpSessionManager {
             state.pendingPermissions.set(requestId, { view, resolve });
             this.emit({
               type: "permission_requested",
-              draftKey: state.draftKey,
+              workspaceId: state.workspaceId,
               threadId: state.threadId,
               permission: { ...view },
             });
@@ -2433,7 +1887,7 @@ export class AcpSessionManager {
       state.sandboxPolicy.allowedReadRoots = nextReadRoots;
       state.driver.setSandboxPolicy?.(state.sandboxPolicy);
 
-      let result = await state.driver.sendTurn(
+      const result = await state.driver.sendTurn(
         {
           userText: userText.trim(),
           renderedText: built.text,
@@ -2444,32 +1898,6 @@ export class AcpSessionManager {
         },
         turnCallbacks,
       );
-
-      // If Codex opened a Draft during a read-only `main` turn, its turn-level OS sandbox was still
-      // read-only for that turn; seamlessly run the follow-up turn now that `writableRoots` is updated.
-      if (
-        state.driver.protocol === "codex-app-server" &&
-        initialBoundDraftId === null &&
-        state.boundDraftId !== null &&
-        result.stopReason === "end_turn"
-      ) {
-        const draftRoot = state.sandboxPolicy.allowedWriteRoots[0];
-        const hasEdits = draftRoot ? await hasWorkingChanges(draftRoot).catch(() => false) : false;
-        if (!hasEdits) {
-          const contText = `The Draft worktree is now active and writable at \`drafts/${state.boundDraftId}/\`. Proceed directly with carrying out the user's request inside \`drafts/${state.boundDraftId}/\`.`;
-          result = await state.driver.sendTurn(
-            {
-              userText: contText,
-              renderedText: contText,
-              blocks: [{ type: "text", text: contText }],
-              imagePaths: [],
-              model: state.activeModel,
-              effort: state.activeEffort,
-            },
-            turnCallbacks,
-          );
-        }
-      }
 
       const assistantMsg = state.activeAssistantMessageId
         ? state.messages.find((m) => m.id === state.activeAssistantMessageId)
@@ -2493,13 +1921,15 @@ export class AcpSessionManager {
       const latestSeq = state.messages[state.messages.length - 1]?.seq ?? userSeq;
       state.priorSyncedSeq = latestSeq;
       this.stateDb?.upsertProviderThread({
-        draftKey: state.threadId,
+        threadId: state.threadId,
         adapterId: state.adapterId,
         nativeThreadId: finalThreadId,
         lastSyncedSeq: latestSeq,
         cwd: state.cwd,
       });
-      this.stateDb?.touchThread(state.threadId, {
+      this.persistPreferences({
+        workspaceId: state.workspaceId,
+        threadId: state.threadId,
         activeAdapterId: state.adapterId,
         activeModel: state.activeModel,
         activeEffort: state.activeEffort,
@@ -2511,12 +1941,11 @@ export class AcpSessionManager {
       state.activeAssistantMessageId = null;
       this.emit({
         type: "turn_finished",
-        draftKey: state.draftKey,
+        workspaceId: state.workspaceId,
         threadId: state.threadId,
         stopReason: result.stopReason,
       });
       this.emitState(state);
-
       this.drainNextQueuedPrompt(state);
 
       return {
@@ -2546,7 +1975,7 @@ export class AcpSessionManager {
       state.activeAssistantMessageId = null;
       this.emit({
         type: "turn_finished",
-        draftKey: state.draftKey,
+        workspaceId: state.workspaceId,
         threadId: state.threadId,
         stopReason: "error",
       });
@@ -2558,23 +1987,16 @@ export class AcpSessionManager {
 
   private drainNextQueuedPrompt(state: ManagedSessionState): void {
     const next = state.queue.shift();
-    if (!next) {
-      return;
-    }
+    if (!next) return;
     this.emitState(state);
     void this.executePromptTurn(state, next.userText, next.context).catch(() => undefined);
   }
 
-  async cancelTurn(
-    projectId: string,
-    _draftId?: string | null,
-    threadId?: string,
-  ): Promise<{ cancelled: boolean }> {
-    const assetKey = makeAssetKey(projectId);
-    const state = threadId ? this.sessionsByThread.get(threadId) : this.getActiveSession(assetKey);
-    if (!state) {
-      return { cancelled: false };
-    }
+  async cancelTurn(workspaceId: string, threadId?: string): Promise<{ cancelled: boolean }> {
+    const state = threadId
+      ? this.sessionsByThread.get(threadId)
+      : this.getActiveSession(workspaceId);
+    if (!state) return { cancelled: false };
 
     this.cancelPendingPermissions(state);
     this.cancelPendingQuestions(state);
@@ -2585,12 +2007,11 @@ export class AcpSessionManager {
   }
 
   async rollbackToMessage(input: {
-    projectId: string;
-    draftId?: string | null;
+    workspaceId: string;
     messageId: string;
-  }): Promise<{ snapshot: AcpDraftSessionSnapshot | null; restoredText: string }> {
-    const assetKey = makeAssetKey(input.projectId);
-    const live = this.getActiveSession(assetKey);
+  }): Promise<{ snapshot: AcpSessionSnapshot | null; restoredText: string }> {
+    const workspaceId = input.workspaceId;
+    const live = this.getActiveSession(workspaceId);
     if (live?.isRunning) {
       throw new GovernanceError(
         "ACP_SESSION_BUSY",
@@ -2598,7 +2019,8 @@ export class AcpSessionManager {
       );
     }
 
-    const threadId = live?.threadId ?? this.getExistingActiveThreadId(input.projectId) ?? assetKey;
+    const threadId =
+      live?.threadId ?? this.getExistingActiveThreadId(input.workspaceId) ?? workspaceId;
     const currentMessages =
       live?.messages ??
       (this.stateDb ? this.stateDb.listMessages(threadId).map(parsePersistedMessage) : []);
@@ -2606,29 +2028,22 @@ export class AcpSessionManager {
     if (!target) {
       throw new GovernanceError(
         "ACP_MESSAGE_NOT_FOUND",
-        `Message "${input.messageId}" not found in session "${assetKey}".`,
+        `Message "${input.messageId}" not found in session "${workspaceId}".`,
       );
     }
 
     const targetSeq = target.seq ?? 0;
     const restoredText = target.role === "user" ? target.text : "";
 
-    await this.disposeSession(input.projectId, null, threadId);
-    this.stateDb?.deleteProviderThreadsForDraft(threadId);
+    await this.disposeSession(input.workspaceId, threadId);
+    this.stateDb?.deleteProviderThreadsForThread(threadId);
     this.stateDb?.deleteMessagesFromSeq(threadId, targetSeq);
 
-    const persisted = await this.loadPersistedSession(input.projectId);
-    const meta = this.stateDb?.getSessionMeta(threadId);
-    const threadRow = this.stateDb?.getThread(threadId);
-    const boundDraftId = threadRow?.boundDraftId ?? null;
-    const snapshot: AcpDraftSessionSnapshot = persisted ?? {
-      draftKey: assetKey,
+    const persisted = await this.loadPersistedSession(input.workspaceId);
+    const meta = this.getEffectivePreference({ workspaceId, threadId });
+    const snapshot: AcpSessionSnapshot = persisted ?? {
+      workspaceId,
       threadId,
-      projectId: input.projectId,
-      draftId: boundDraftId,
-      boundDraftId,
-      permissionMode: this.permissionModes.get(assetKey) ?? this.defaultPermissionMode,
-      isBaseline: !boundDraftId,
       sessionId: `persisted-${threadId}`,
       adapterId: meta?.activeAdapterId ?? target.adapterId ?? "codex",
       cwd: "",
@@ -2647,15 +2062,10 @@ export class AcpSessionManager {
     return { snapshot, restoredText };
   }
 
-  async disposeSession(
-    projectId: string,
-    _draftId?: string | null,
-    threadId?: string,
-  ): Promise<void> {
-    const assetKey = makeAssetKey(projectId);
+  async disposeSession(workspaceId: string, threadId?: string): Promise<void> {
     const targets = threadId
       ? [this.sessionsByThread.get(threadId)].filter((s): s is ManagedSessionState => Boolean(s))
-      : this.getLiveSessionsForAsset(assetKey);
+      : this.getLiveSessionsForWorkspace(workspaceId);
 
     for (const state of targets) {
       this.sessionsByThread.delete(state.threadId);
@@ -2673,21 +2083,19 @@ export class AcpSessionManager {
     }
   }
 
-  async disposeProjectSessions(projectId: string): Promise<void> {
+  async disposeWorkspaceSessions(workspaceId: string): Promise<void> {
     const entries = Array.from(this.sessionsByThread.values()).filter(
-      (state) => state.projectId === projectId,
+      (state) => state.workspaceId === workspaceId,
     );
     for (const state of entries) {
-      await this.disposeSession(state.projectId, null, state.threadId).catch(() => undefined);
+      await this.disposeSession(state.workspaceId, state.threadId).catch(() => undefined);
     }
   }
 
   async disposeAll(): Promise<void> {
     const entries = Array.from(this.sessionsByThread.values());
     for (const state of entries) {
-      await this.disposeSession(state.projectId, state.draftId, state.threadId).catch(
-        () => undefined,
-      );
+      await this.disposeSession(state.workspaceId, state.threadId).catch(() => undefined);
     }
     await this.codexPool.disposeAll().catch(() => undefined);
     this.stateDb?.close();

@@ -7,11 +7,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import {
-  capturePreviewRoute,
-  makeDesignSystemBaselineProjectId,
-  resolveChromiumExecutablePath,
-} from "@murasaki/core";
+import { capturePreviewRoute, resolveChromiumExecutablePath } from "@murasaki/core";
 import { dialog, ipcMain, shell } from "electron";
 import type { WorkbenchSettings } from "../../shared/ipc-types.js";
 import type { IpcHandlerContext } from "./context.js";
@@ -46,45 +42,29 @@ export function registerSystemIpcHandlers(ctx: IpcHandlerContext): void {
   const {
     homeDir,
     mcpBin,
-    projectService,
-    designSystemService,
+    workspaceService,
     previewManager,
-    acpSessionManager,
     getLoopbackMcp,
     ensureLoopbackMcp,
     loadSettings,
     saveSettings,
-    cleanupProjectRuntime,
+    cleanupWorkspaceRuntime,
   } = ctx;
 
   // Runtime Preview Server channels
-  ipcMain.handle("murasaki:runtime:start", (_e, projectId, draftId) =>
-    previewManager.start({ projectId, draftId }),
+  ipcMain.handle("murasaki:runtime:start", (_e, workspaceId: string) =>
+    previewManager.start({ workspaceId }),
   );
-  ipcMain.handle("murasaki:runtime:startDesignSystem", (_e, designSystemId, draftId) =>
-    previewManager.startDesignSystem({ designSystemId, draftId }),
-  );
-  ipcMain.handle("murasaki:runtime:stop", (_e, projectId, draftId) =>
-    previewManager.stop({ projectId, draftId }),
-  );
-  ipcMain.handle("murasaki:runtime:stopDesignSystem", (_e, designSystemId, draftId) =>
-    previewManager.stopDesignSystem(designSystemId, draftId),
+  ipcMain.handle("murasaki:runtime:stop", (_e, workspaceId: string) =>
+    previewManager.stop({ workspaceId }),
   );
   ipcMain.handle("murasaki:runtime:status", () => previewManager.status());
   ipcMain.handle("murasaki:runtime:captureRoute", async (_e, input) => {
     const running = (await previewManager.status()).find(
-      (s) => s.projectId === input.projectId && s.draftId === (input.draftId ?? null) && s.alive,
+      (s) => s.workspaceId === input.workspaceId && s.alive,
     );
-    const server =
-      running ??
-      (await previewManager.start({ projectId: input.projectId, draftId: input.draftId }));
-    const outDir = path.join(
-      homeDir,
-      "runtime",
-      "captures",
-      input.projectId,
-      input.draftId ?? "main",
-    );
+    const server = running ?? (await previewManager.start({ workspaceId: input.workspaceId }));
+    const outDir = path.join(homeDir, "runtime", "captures", input.workspaceId);
     return capturePreviewRoute({
       baseUrl: server.url,
       route: input.route ?? "/",
@@ -92,27 +72,14 @@ export function registerSystemIpcHandlers(ctx: IpcHandlerContext): void {
     });
   });
 
-  // Trash channels
+  // Trash channel
   ipcMain.handle("murasaki:trash:empty", async () => {
-    const [trashedProjects, trashedDesignSystems] = await Promise.all([
-      projectService.list({ trashed: "trashed" }),
-      designSystemService.list({ trashed: "trashed" }),
-    ]);
-    for (const project of trashedProjects) {
-      await cleanupProjectRuntime(project.id);
-      await projectService.deletePermanently(project.id);
+    const trashedWorkspaces = await workspaceService.list({ trashed: "trashed" });
+    for (const workspace of trashedWorkspaces) {
+      await cleanupWorkspaceRuntime(workspace.id);
+      await workspaceService.deletePermanently(workspace.id);
     }
-    for (const ds of trashedDesignSystems) {
-      await previewManager.stopDesignSystem(ds.id).catch(() => undefined);
-      const dsAssetKey = makeDesignSystemBaselineProjectId(ds.id);
-      await acpSessionManager.disposeProjectSessions(dsAssetKey).catch(() => undefined);
-      acpSessionManager.stateDb?.deleteProjectData(dsAssetKey);
-      await designSystemService.deletePermanently(ds.id);
-    }
-    return {
-      deletedProjects: trashedProjects.length,
-      deletedDesignSystems: trashedDesignSystems.length,
-    };
+    return { deletedWorkspaces: trashedWorkspaces.length };
   });
 
   // System & Settings channels

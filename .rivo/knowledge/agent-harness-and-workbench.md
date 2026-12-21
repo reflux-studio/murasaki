@@ -30,9 +30,10 @@
 
 - 构建与全量校验命令：`pnpm check`（串联 `build`、`typecheck`、`biome check`、`vitest run`）。
 - 关键测试：`packages/core/tests/agent-drivers.test.ts`、`packages/core/tests/acp-e2e-integration.test.ts`、`packages/core/tests/skill-injector.test.ts`、`packages/mcp/tests/mcp-server.test.ts`。
-- **已知缺口**：当前驱动层与 `ChatTimeline` 尚未对 Harness 原生 Subagent 调用做专门的折叠卡片可视化；画布尚未支持 Ryugi 式的画布内选择组与浮动提交栏。
+- **已知缺口**：会话管理、SQLite 表与 IPC 仍残留大量历史 `draftId` / `draftKey` / `permissionMode` 字段与分支，已在 `.rivo/issues/unified-workspace-convergence/` 立项彻底清零。
 
 ## 演进来源
 
 - `2026-12-canvas-ui-sdk-runtime` 桌面工作台交互预研（2026-12）：[归档](../archived/2026-12-canvas-ui-sdk-runtime/)
 - `2026-12-draft-isolation-and-prompt-first` 多 Harness 接入、去 OS 沙箱与三档权限守卫（2026-12）：[归档](../archived/2026-12-draft-isolation-and-prompt-first/)
+- `2026-12-linear-studio-reset` 原生 Subagent 折叠卡片、画布选择组与 10 技能设计工程化套件（2026-12）：[归档](../archived/2026-12-linear-studio-reset/)

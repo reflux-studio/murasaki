@@ -1,6 +1,5 @@
 import { existsSync, type FSWatcher, watch } from "node:fs";
 import path from "node:path";
-import type { AssetKind } from "@murasaki/core";
 import type { WorkspaceDeltaBucket, WorkspaceDeltaEvent } from "../shared/ipc-types.js";
 
 const IGNORED_SEGMENTS = new Set([".git", "node_modules", ".DS_Store", ".murasaki-tmp", "dist"]);
@@ -11,7 +10,14 @@ const SETTLE_MS_BY_BUCKET: Record<WorkspaceDeltaBucket, number> = {
   code: 260,
 };
 
-function classifyPath(relPath: string): WorkspaceDeltaBucket | null {
+/**
+ * Classify a workspace-relative file path into the renderer delta bucket.
+ * - `tokens.dtcg.json`, `tokens.json`, `*.css`, `*.scss` all invalidate preview CSS (`css`).
+ * - Workspace/canvas/flow/manifest JSON files are `meta`.
+ * - JS/TS/JSX/TSX/HTML source files are `code`.
+ * - Legacy prefixed `murasaki.*` manifests are ignored.
+ */
+export function classifyWorkspacePath(relPath: string): WorkspaceDeltaBucket | null {
   const normalized = relPath.replace(/\\/g, "/");
   const segments = normalized.split("/").filter(Boolean);
   if (segments.length === 0) return null;
@@ -19,14 +25,20 @@ function classifyPath(relPath: string): WorkspaceDeltaBucket | null {
     return null;
   }
   const base = segments[segments.length - 1]?.toLowerCase() ?? "";
-  if (base.endsWith(".css") || base.endsWith(".scss") || base === "tokens.json") {
+  if (!base) return null;
+  // Deprecated pre-convergence manifest names are no longer watched.
+  if (base.startsWith("murasaki.")) return null;
+  if (
+    base === "tokens.dtcg.json" ||
+    base === "tokens.json" ||
+    base.endsWith(".css") ||
+    base.endsWith(".scss")
+  ) {
     return "css";
   }
   if (
     base === "canvas.json" ||
-    base === "murasaki.canvas.json" ||
     base === "flows.json" ||
-    base === "murasaki.flows.json" ||
     base === "workspace.json" ||
     base === "ds.json" ||
     base === "spec.json" ||
@@ -46,10 +58,12 @@ function classifyPath(relPath: string): WorkspaceDeltaBucket | null {
   return null;
 }
 
+export interface WorkspacePathInvalidator {
+  invalidateWorkspacePaths(workspaceId: string, relPaths: string[]): void;
+}
+
 interface WatchEntry {
-  key: string;
-  assetKind: AssetKind;
-  assetId: string;
+  workspaceId: string;
   rootDir: string;
   watcher: FSWatcher;
   pending: Record<WorkspaceDeltaBucket, Set<string>>;
@@ -59,43 +73,45 @@ interface WatchEntry {
 /**
  * Single Electron main-process WorkspaceWatcher.
  * Buckets filesystem changes into `css` / `meta` / `code` with per-bucket settle
- * debounce and serialized emission so the renderer never needs layered polling/debounce.
+ * debounce, synchronously invalidates preview runtime caches on every observed path,
+ * and serializes `murasaki:workspace:delta` emission.
  */
 export class WorkspaceWatcher {
   private readonly entries = new Map<string, WatchEntry>();
   private readonly emitDelta: (event: WorkspaceDeltaEvent) => void;
+  private readonly invalidator?: WorkspacePathInvalidator;
   private emitChain: Promise<void> = Promise.resolve();
 
-  constructor(emitDelta: (event: WorkspaceDeltaEvent) => void) {
+  constructor(
+    emitDelta: (event: WorkspaceDeltaEvent) => void,
+    invalidator?: WorkspacePathInvalidator,
+  ) {
     this.emitDelta = emitDelta;
+    this.invalidator = invalidator;
   }
 
-  private keyFor(assetKind: AssetKind, assetId: string): string {
-    return `${assetKind}:${assetId}`;
-  }
-
-  start(assetKind: AssetKind, assetId: string, rootDir: string): boolean {
-    const key = this.keyFor(assetKind, assetId);
-    const existing = this.entries.get(key);
+  start(workspaceId: string, rootDir: string): boolean {
+    const existing = this.entries.get(workspaceId);
     if (existing) {
       if (existing.rootDir === rootDir) return true;
-      this.stop(assetKind, assetId);
+      this.stop(workspaceId);
     }
     if (!existsSync(rootDir)) {
       return false;
     }
 
     const entry: WatchEntry = {
-      key,
-      assetKind,
-      assetId,
+      workspaceId,
       rootDir,
       watcher: watch(rootDir, { recursive: true }, (_eventType, filename) => {
         if (!filename) return;
         const rel = typeof filename === "string" ? filename : String(filename);
-        const bucket = classifyPath(rel);
+        const bucket = classifyWorkspacePath(rel);
         if (!bucket) return;
-        this.enqueue(entry, bucket, rel.replace(/\\/g, "/"));
+        const normalized = path.posix.normalize(rel.replace(/\\/g, "/"));
+        // Invalidate preview runtime caches synchronously BEFORE any settle timer fires.
+        this.invalidator?.invalidateWorkspacePaths(workspaceId, [normalized]);
+        this.enqueue(entry, bucket, normalized);
       }),
       pending: {
         meta: new Set<string>(),
@@ -109,15 +125,14 @@ export class WorkspaceWatcher {
       // Ignore transient watcher errors on deleted/moved temp directories.
     });
 
-    this.entries.set(key, entry);
+    this.entries.set(workspaceId, entry);
     return true;
   }
 
-  stop(assetKind: AssetKind, assetId: string): boolean {
-    const key = this.keyFor(assetKind, assetId);
-    const entry = this.entries.get(key);
+  stop(workspaceId: string): boolean {
+    const entry = this.entries.get(workspaceId);
     if (!entry) return false;
-    this.entries.delete(key);
+    this.entries.delete(workspaceId);
     for (const timer of Object.values(entry.timers)) {
       if (timer) clearTimeout(timer);
     }
@@ -130,14 +145,13 @@ export class WorkspaceWatcher {
   }
 
   stopAll(): void {
-    for (const entry of Array.from(this.entries.values())) {
-      this.stop(entry.assetKind, entry.assetId);
+    for (const workspaceId of Array.from(this.entries.keys())) {
+      this.stop(workspaceId);
     }
   }
 
   private enqueue(entry: WatchEntry, bucket: WorkspaceDeltaBucket, relPath: string): void {
-    const normalized = path.posix.normalize(relPath);
-    entry.pending[bucket].add(normalized);
+    entry.pending[bucket].add(relPath);
     const prevTimer = entry.timers[bucket];
     if (prevTimer) {
       clearTimeout(prevTimer);
@@ -148,14 +162,13 @@ export class WorkspaceWatcher {
       entry.pending[bucket].clear();
       if (paths.length === 0) return;
       const payload: WorkspaceDeltaEvent = {
-        assetKind: entry.assetKind,
-        assetId: entry.assetId,
+        workspaceId: entry.workspaceId,
         bucket,
         paths,
         timestamp: Date.now(),
       };
       this.emitChain = this.emitChain.then(() => {
-        if (!this.entries.has(entry.key)) return;
+        if (!this.entries.has(entry.workspaceId)) return;
         this.emitDelta(payload);
       });
     }, SETTLE_MS_BY_BUCKET[bucket]);

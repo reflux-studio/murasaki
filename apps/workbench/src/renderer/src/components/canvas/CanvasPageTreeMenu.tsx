@@ -6,33 +6,20 @@ import {
   LayersIcon,
   SearchIcon,
 } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { Fragment, useCallback, useMemo, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import type { AppConfig, CanvasPageKind } from "../../../../shared/ipc-types";
+import {
+  buildCanvasTreeDsSections,
+  type CanvasTreeDsGroup,
+  type CanvasTreePageItem,
+  dsGroupBodyWrapperClass,
+  groupCanvasTreePages,
+} from "./canvas-page-tree-model";
 
-export interface CanvasTreeChildItem {
-  id: string;
-  name: string;
-  subtitle?: string;
-}
-
-export interface CanvasTreePageItem {
-  id: string;
-  name: string;
-  kind: CanvasPageKind;
-  /** Optional App id this page belongs to; omitted for cross-app flow pages */
-  appId?: string;
-  subtitle?: string;
-  sourceLabel?: string;
-  frameCount?: number;
-  /** Optional nested items (e.g. frames under a page in Focused Preview mode) */
-  children?: CanvasTreeChildItem[];
-  /** Extensible collection id & display name (D-MA-5) */
-  collectionId?: string;
-  collectionName?: string;
-}
+export type { CanvasTreeChildItem, CanvasTreePageItem } from "./canvas-page-tree-model";
 
 interface CanvasPageTreeMenuProps {
   pages: CanvasTreePageItem[];
@@ -47,26 +34,6 @@ function isDesignSystemKind(kind: CanvasPageKind | undefined): boolean {
   return kind === "ds-language" || kind === "ds-collection";
 }
 
-function resolveCollectionMeta(page: CanvasTreePageItem): {
-  id: string;
-  name: string;
-  order: number;
-} {
-  const id = page.collectionId || "other";
-  const defaultLabels: Record<string, { name: string; order: number }> = {
-    components: { name: "组件", order: 1 },
-    patterns: { name: "页面模式", order: 2 },
-    exemplars: { name: "参考页", order: 3 },
-    motions: { name: "动效", order: 4 },
-  };
-  const builtin = defaultLabels[id];
-  return {
-    id,
-    name: page.collectionName || builtin?.name || id,
-    order: builtin?.order ?? 10,
-  };
-}
-
 export function CanvasPageTreeMenu({
   pages,
   apps = [],
@@ -79,52 +46,11 @@ export function CanvasPageTreeMenu({
   const [query, setQuery] = useState("");
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
     language: true,
-    components: true,
   });
 
   const regularPages = useMemo(() => pages.filter((p) => !p.kind || p.kind === "page"), [pages]);
-  const dsLanguagePages = useMemo(() => pages.filter((p) => p.kind === "ds-language"), [pages]);
-  const dsAssetPages = useMemo(() => pages.filter((p) => p.kind === "ds-collection"), [pages]);
+  const dsSections = useMemo(() => buildCanvasTreeDsSections(pages), [pages]);
 
-  // Hide sourceLabel badge when all DS assets come from <= 1 source
-  const showSourceBadges = useMemo(() => {
-    const distinct = new Set(
-      dsAssetPages.map((p) => p.sourceLabel).filter((s): s is string => Boolean(s)),
-    );
-    return distinct.size > 1;
-  }, [dsAssetPages]);
-
-  // Dynamic extensible collections (D-MA-5)
-  const assetCollections = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        id: string;
-        name: string;
-        order: number;
-        items: CanvasTreePageItem[];
-      }
-    >();
-    if (dsLanguagePages.length > 0 || dsAssetPages.length > 0) {
-      map.set("components", { id: "components", name: "组件", order: 1, items: [] });
-      map.set("patterns", { id: "patterns", name: "页面模式", order: 2, items: [] });
-      map.set("exemplars", { id: "exemplars", name: "参考页", order: 3, items: [] });
-    }
-    for (const page of dsAssetPages) {
-      const meta = resolveCollectionMeta(page);
-      const existing = map.get(meta.id);
-      if (existing) {
-        existing.items.push(page);
-      } else {
-        map.set(meta.id, { ...meta, items: [page] });
-      }
-    }
-    return Array.from(map.values()).sort(
-      (a, b) => a.order - b.order || a.name.localeCompare(b.name),
-    );
-  }, [dsLanguagePages.length, dsAssetPages]);
-
-  const hasDesignSystemSection = dsLanguagePages.length > 0 || dsAssetPages.length > 0;
   const hasAnyChildren = useMemo(() => pages.some((p) => (p.children?.length ?? 0) > 0), [pages]);
 
   const q = query.trim().toLowerCase();
@@ -133,7 +59,9 @@ export function CanvasPageTreeMenu({
       !q ||
       p.name.toLowerCase().includes(q) ||
       Boolean(p.subtitle?.toLowerCase().includes(q)) ||
-      Boolean(p.sourceLabel?.toLowerCase().includes(q)),
+      Boolean(p.sourceLabel?.toLowerCase().includes(q)) ||
+      Boolean(p.dsName?.toLowerCase().includes(q)) ||
+      Boolean(p.group?.toLowerCase().includes(q)),
     [q],
   );
 
@@ -192,26 +120,39 @@ export function CanvasPageTreeMenu({
     };
   }, [useMultiAppGrouping, apps, filteredRegular, q]);
 
-  const filteredLang = useMemo(
-    () => dsLanguagePages.filter(matchesQuery),
-    [dsLanguagePages, matchesQuery],
-  );
-  const filteredCollections = useMemo(
+  const filteredDsGroups = useMemo(
     () =>
-      assetCollections.map((col) => ({
-        ...col,
-        filteredItems: col.items.filter(matchesQuery),
-      })),
-    [assetCollections, matchesQuery],
+      dsSections.groups
+        .map((group) => {
+          const languagePages = group.languagePages.filter(matchesQuery);
+          const collectionGroups = group.collectionGroups
+            .map((collection) => ({
+              ...collection,
+              items: collection.items.filter(matchesQuery),
+            }))
+            .filter((collection) => collection.items.length > 0);
+          return {
+            ...group,
+            languagePages,
+            collectionGroups,
+            totalCount:
+              languagePages.length + collectionGroups.reduce((n, c) => n + c.items.length, 0),
+          };
+        })
+        .filter((group) => !q || group.totalCount > 0),
+    [dsSections.groups, matchesQuery, q],
   );
 
   const activeSelection = useMemo(() => {
     if (currentPageId) {
       const direct = pages.find((p) => p.id === currentPageId);
       if (direct) {
+        const dsPrefix = direct.dsName ? `${direct.dsName} / ` : "";
         return {
           id: direct.id,
-          label: isDesignSystemKind(direct.kind) ? `设计体系 / ${direct.name}` : direct.name,
+          label: isDesignSystemKind(direct.kind)
+            ? `设计体系 / ${dsPrefix}${direct.name}`
+            : direct.name,
           isDs: isDesignSystemKind(direct.kind),
         };
       }
@@ -325,22 +266,60 @@ export function CanvasPageTreeMenu({
     );
   };
 
+  const renderRegularPageNodes = (nodesSource: CanvasTreePageItem[]) =>
+    groupCanvasTreePages(nodesSource).map((node) => {
+      if (node.type === "page") return renderPageNode(node.page);
+      const groupId = `page-group:${node.name}`;
+      const expanded = expandedGroups[groupId] ?? false;
+      const isOpen = (expanded || Boolean(q)) && node.pages.length > 0;
+      return (
+        <div
+          key={`page-group:${node.name}`}
+          data-page-group={node.name}
+          className="flex flex-col gap-0.5"
+        >
+          <button
+            type="button"
+            onClick={() => toggleGroup(groupId)}
+            className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-[12px] font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
+          >
+            <ChevronRightIcon
+              className={cn("size-3 shrink-0 transition-transform", isOpen && "rotate-90")}
+            />
+            <span className="min-w-0 flex-1 truncate">{node.name}</span>
+            <span className="font-mono text-[10.5px] opacity-75 tabular-nums">
+              {node.pages.length}
+            </span>
+          </button>
+          {isOpen && (
+            <div className="ml-3.5 flex flex-col gap-0.5 border-l border-border/60 pl-2">
+              {node.pages.map((page) => renderPageNode(page))}
+            </div>
+          )}
+        </div>
+      );
+    });
+
   const renderCollapsibleGroup = ({
     groupId,
     label,
     items,
     totalCount,
     showWhenEmpty = false,
+    compact = false,
+    defaultExpanded = false,
   }: {
     groupId: string;
     label: string;
     items: CanvasTreePageItem[];
     totalCount: number;
     showWhenEmpty?: boolean;
+    compact?: boolean;
+    defaultExpanded?: boolean;
   }) => {
     if (q && items.length === 0) return null;
     if (!q && totalCount === 0 && !showWhenEmpty) return null;
-    const expanded = Boolean(expandedGroups[groupId]);
+    const expanded = expandedGroups[groupId] ?? defaultExpanded;
     const isOpen = (expanded || Boolean(q)) && items.length > 0;
     const hasItems = items.length > 0;
     return (
@@ -350,7 +329,8 @@ export function CanvasPageTreeMenu({
           disabled={!hasItems}
           onClick={() => toggleGroup(groupId)}
           className={cn(
-            "flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-[12px] font-medium transition-colors",
+            "flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left font-medium transition-colors",
+            compact ? "text-[11.5px]" : "text-[12px]",
             hasItems
               ? "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
               : "cursor-default text-muted-foreground/50",
@@ -384,11 +364,6 @@ export function CanvasPageTreeMenu({
                   )}
                 >
                   <span className="min-w-0 flex-1 truncate">{page.name}</span>
-                  {showSourceBadges && page.sourceLabel && (
-                    <span className="max-w-20 truncate rounded bg-muted px-1 py-0.5 font-mono text-[9.5px] text-muted-foreground">
-                      {page.sourceLabel}
-                    </span>
-                  )}
                   {active && <CheckIcon className="size-3 shrink-0 text-foreground" />}
                 </button>
               );
@@ -399,8 +374,41 @@ export function CanvasPageTreeMenu({
     );
   };
 
-  const hasAnyDsMatch =
-    filteredLang.length > 0 || filteredCollections.some((c) => c.filteredItems.length > 0);
+  const renderDsGroupBody = (group: CanvasTreeDsGroup, groupKeyPrefix: string, flat: boolean) => {
+    const body = (
+      <>
+        {renderCollapsibleGroup({
+          groupId: flat ? "language" : `${groupKeyPrefix}:language`,
+          label: "设计语言",
+          items: group.languagePages,
+          totalCount: group.languagePages.length,
+          compact: true,
+          defaultExpanded: !flat,
+        })}
+        {group.collectionGroups.map((collection) =>
+          renderCollapsibleGroup({
+            groupId: flat ? `col:${collection.id}` : `${groupKeyPrefix}:col:${collection.id}`,
+            label: collection.name,
+            items: collection.items,
+            totalCount: collection.items.length,
+            compact: true,
+            defaultExpanded: !flat,
+          }),
+        )}
+      </>
+    );
+    const wrapperClass = dsGroupBodyWrapperClass(flat);
+    if (!wrapperClass) {
+      return <Fragment key={`ds-body:${groupKeyPrefix}`}>{body}</Fragment>;
+    }
+    return (
+      <div key={`ds-body:${groupKeyPrefix}`} className={wrapperClass}>
+        {body}
+      </div>
+    );
+  };
+
+  const hasAnyDsMatch = filteredDsGroups.length > 0;
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
@@ -421,7 +429,8 @@ export function CanvasPageTreeMenu({
       </PopoverTrigger>
       <PopoverContent
         align="start"
-        sideOffset={8}
+        alignOffset={-8}
+        sideOffset={12}
         data-canvas-chrome
         onPointerDown={(e) => e.stopPropagation()}
         onMouseDown={(e) => e.stopPropagation()}
@@ -445,7 +454,7 @@ export function CanvasPageTreeMenu({
 
         <div className="max-h-[480px] overflow-y-auto overscroll-contain">
           <div className="flex flex-col gap-1 p-1.5">
-            {/* Level 1 Group: Business Pages (flat when <=1 App; cross-app + collapsible per-App groups when >1 App) */}
+            {/* Level 1 Group: Business Pages */}
             {filteredRegular.length > 0 && (
               <div className="flex flex-col gap-0.5">
                 <div className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium text-muted-foreground">
@@ -454,10 +463,10 @@ export function CanvasPageTreeMenu({
                 </div>
 
                 {!useMultiAppGrouping ? (
-                  filteredRegular.map((page) => renderPageNode(page))
+                  renderRegularPageNodes(filteredRegular)
                 ) : (
                   <>
-                    {crossAppPages.map((page) => renderPageNode(page))}
+                    {renderRegularPageNodes(crossAppPages)}
                     {appPageGroups.map(({ app, pages: appPages }) => {
                       const groupId = `app:${app.id}`;
                       const expanded = expandedGroups[groupId] ?? true;
@@ -489,7 +498,7 @@ export function CanvasPageTreeMenu({
                           </button>
                           {isOpen && (
                             <div className="ml-3.5 flex flex-col gap-0.5 border-l border-border/60 pl-2">
-                              {appPages.map((page) => renderPageNode(page))}
+                              {renderRegularPageNodes(appPages)}
                             </div>
                           )}
                         </div>
@@ -500,9 +509,11 @@ export function CanvasPageTreeMenu({
               </div>
             )}
 
-            {/* Level 1 Group: Design System (Unified BookOpenIcon, dynamic collections) */}
-            {hasDesignSystemSection && (!q || hasAnyDsMatch) && (
+            {/* Level 1 Group: Design Systems (single DS flat, >=2 grouped by manifest.name) */}
+            {hasAnyDsMatch && (
               <div
+                data-ds-page-tree
+                data-ds-tree-mode={dsSections.mode}
                 className={cn(
                   "flex flex-col gap-0.5",
                   filteredRegular.length > 0 && "mt-1 border-t border-border/60 pt-1.5",
@@ -513,23 +524,41 @@ export function CanvasPageTreeMenu({
                   <span>设计体系</span>
                 </div>
 
-                {renderCollapsibleGroup({
-                  groupId: "language",
-                  label: "设计语言",
-                  items: filteredLang,
-                  totalCount: dsLanguagePages.length,
-                })}
-
-                {filteredCollections.map((col) =>
-                  renderCollapsibleGroup({
-                    groupId: col.id,
-                    label: col.name,
-                    items: col.filteredItems,
-                    totalCount: col.items.length,
-                    showWhenEmpty:
-                      col.id === "components" || col.id === "patterns" || col.id === "exemplars",
-                  }),
-                )}
+                {dsSections.mode === "single"
+                  ? filteredDsGroups.map((group) =>
+                      renderDsGroupBody(group, `ds:${group.dsId}`, true),
+                    )
+                  : filteredDsGroups.map((group) => {
+                      const groupId = `ds-group:${group.dsId}`;
+                      const expanded = Boolean(expandedGroups[groupId]);
+                      const isOpen = (expanded || Boolean(q)) && group.totalCount > 0;
+                      return (
+                        <div
+                          key={group.dsId}
+                          data-ds-group={group.dsId}
+                          data-ds-group-name={group.dsName}
+                          className="flex flex-col gap-0.5"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => toggleGroup(groupId)}
+                            className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-[12px] font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
+                          >
+                            <ChevronRightIcon
+                              className={cn(
+                                "size-3 shrink-0 transition-transform",
+                                isOpen && "rotate-90",
+                              )}
+                            />
+                            <span className="min-w-0 flex-1 truncate">{group.dsName}</span>
+                            <span className="font-mono text-[10.5px] opacity-75 tabular-nums">
+                              {group.totalCount}
+                            </span>
+                          </button>
+                          {isOpen && renderDsGroupBody(group, `ds-group:${group.dsId}`, false)}
+                        </div>
+                      );
+                    })}
               </div>
             )}
 

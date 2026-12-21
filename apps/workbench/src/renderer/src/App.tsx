@@ -1,21 +1,16 @@
 import {
   AlertCircleIcon,
   ArrowLeftIcon,
-  BookOpenIcon,
   BoxIcon,
-  HistoryIcon,
   PanelLeftIcon,
   SettingsIcon,
   SlidersHorizontalIcon,
-  XIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { AcpSidebar } from "@/components/AcpSidebar";
 import { MurasakiLogo } from "@/components/BrandIcons";
-import { DesignSystemSettingsDialog } from "@/components/DesignSystemSettingsDialog";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
-import { TimelineDrawer } from "@/components/TimelineDrawer";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -41,57 +36,39 @@ import { applyThemePreference, useWorkbenchStore } from "@/store/workbench-store
 import { CanvasPreviewView } from "@/views/CanvasPreviewView";
 import { SettingsView } from "@/views/SettingsView";
 import { StudioHomeView } from "@/views/StudioHomeView";
+import { WorkspaceSettingsView } from "@/views/WorkspaceSettingsView";
 
 export function App() {
   const { t } = useI18n();
   const {
-    busy,
     errorMessage,
     statusBanner,
     activeTab,
-    workspaceMode,
+    presentationMode,
     sidebarOpen,
     settingsOpen,
-    designSystems,
-    selectedDsId,
-    selectedDsVersion,
-    dsVersions,
-    projects,
-    selectedProjectId,
-    projectResolvedDs,
-    assetVersions,
+    workspaceSettingsOpen,
+    workspaceResolvedDs,
+    registryDesignSystems,
+    activeWorkspaceId,
+    workspaces,
+    workspaceInspection,
     timeline,
-    timelineOpen,
-    timelineBusy,
-    acpSessions,
     settings,
     systemInfo,
     clearMessages,
     setActiveTab,
     setSidebarOpen,
     setSettingsOpen,
-    setTimelineOpen,
+    setWorkspaceSettingsOpen,
     refreshTimeline,
-    commitTimelineMilestone,
-    restoreTimelineSnapshot,
-    forkTimelineSnapshot,
     bootstrapAll,
-    trashDesignSystem,
-    restoreDesignSystem,
-    trashProject,
-    unbindProjectDesignSystem,
-    rebindProjectDesignSystem,
+    unbindDesignSystem,
+    rebindDesignSystem,
     handleTimelineChangedEvent,
     handleAcpEvent,
   } = useWorkbenchStore();
 
-  const [dismissedDetachedKey, setDismissedDetachedKey] = useState<string | null>(null);
-  const [dsSettingsOpen, setDsSettingsOpen] = useState(false);
-  const [confirmTrashAsset, setConfirmTrashAsset] = useState<{
-    kind: "project" | "design-system";
-    id: string;
-    name: string;
-  } | null>(null);
   const [confirmUnbindRefs, setConfirmUnbindRefs] = useState<string[] | null>(null);
 
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
@@ -150,7 +127,10 @@ export function App() {
     const unsubComments =
       typeof window.murasaki.comments.onChanged === "function"
         ? window.murasaki.comments.onChanged((ev) => {
-            void useWorkbenchStore.getState().refreshComments(ev.projectId, ev.draftId);
+            const st = useWorkbenchStore.getState();
+            if (st.activeWorkspaceId === ev.workspaceId) {
+              void st.refreshComments(ev.workspaceId);
+            }
           })
         : () => undefined;
     const unsubTimelineChanged =
@@ -163,15 +143,10 @@ export function App() {
       typeof window.murasaki.workspace?.onDelta === "function"
         ? window.murasaki.workspace.onDelta((ev) => {
             const st = useWorkbenchStore.getState();
-            if (ev.assetKind === "project" && st.selectedProjectId === ev.assetId) {
-              if (ev.bucket === "meta") {
-                void st.loadCanvas();
-              }
-              if (ev.bucket === "css" || ev.bucket === "meta") {
-                void st.refreshProjectResolvedDs();
-              }
-            } else if (ev.assetKind === "design-system" && st.selectedDsId === ev.assetId) {
-              void st.refreshDesignSystem(ev.assetId, undefined);
+            if (st.activeWorkspaceId !== ev.workspaceId) return;
+            if (ev.bucket === "meta") {
+              // Keep Home cards and topbar metadata fresh after workspace.json writes.
+              void st.refreshTrash();
             }
           })
         : () => undefined;
@@ -183,23 +158,16 @@ export function App() {
     };
   }, [bootstrapAll, handleAcpEvent, handleTimelineChangedEvent]);
 
-  // Single main-process WorkspaceWatcher subscription for active workspace (D13)
+  // Single main-process WorkspaceWatcher subscription for active workspace
   useEffect(() => {
     if (typeof window.murasaki.workspace?.watchStart !== "function") return;
-    if (workspaceMode === "project" && selectedProjectId) {
-      void window.murasaki.workspace.watchStart("project", selectedProjectId);
-      return () => {
-        void window.murasaki.workspace.watchStop("project", selectedProjectId);
-      };
-    }
-    if (workspaceMode === "design-system" && selectedDsId) {
-      void window.murasaki.workspace.watchStart("design-system", selectedDsId);
-      return () => {
-        void window.murasaki.workspace.watchStop("design-system", selectedDsId);
-      };
-    }
-    return undefined;
-  }, [workspaceMode, selectedProjectId, selectedDsId]);
+    if (activeTab !== "canvas" || !activeWorkspaceId) return;
+    const workspaceId = activeWorkspaceId;
+    void window.murasaki.workspace.watchStart(workspaceId);
+    return () => {
+      void window.murasaki.workspace.watchStop(workspaceId);
+    };
+  }, [activeTab, activeWorkspaceId]);
 
   useEffect(() => {
     applyThemePreference(settings.theme);
@@ -214,14 +182,23 @@ export function App() {
     };
   }, [settings.theme]);
 
-  // Global Studio Keyboard Shortcuts (⌘,, ⌘\, ⌘J, 1/2/3)
+  // Global Studio Keyboard Shortcuts (⌘,, ⌘\, etc.)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && useWorkbenchStore.getState().settingsOpen) {
-        if (!document.querySelector("[role='dialog']")) {
-          e.preventDefault();
-          setSettingsOpen(false);
-          return;
+      if (e.key === "Escape") {
+        const state = useWorkbenchStore.getState();
+        if (state.settingsOpen) {
+          if (!document.querySelector("[role='dialog']")) {
+            e.preventDefault();
+            setSettingsOpen(false);
+            return;
+          }
+        } else if (state.workspaceSettingsOpen) {
+          if (!document.querySelector("[role='dialog']")) {
+            e.preventDefault();
+            setWorkspaceSettingsOpen(false);
+            return;
+          }
         }
       }
       if ((e.metaKey || e.ctrlKey) && e.key === ",") {
@@ -237,7 +214,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [setSettingsOpen, setSidebarOpen]);
+  }, [setSettingsOpen, setSidebarOpen, setWorkspaceSettingsOpen]);
 
   useEffect(() => {
     if (errorMessage) {
@@ -251,8 +228,8 @@ export function App() {
     }
   }, [errorMessage, statusBanner, clearMessages]);
 
-  const activeProject = projects.find((p) => p.id === selectedProjectId);
-  const activeDs = designSystems.find((d) => d.id === selectedDsId);
+  const activeWorkspace =
+    workspaces.find((workspace) => workspace.id === activeWorkspaceId) ?? null;
   const resolvedTheme: "light" | "dark" =
     settings.theme === "dark"
       ? "dark"
@@ -265,27 +242,26 @@ export function App() {
           : "light";
   const isMac =
     systemInfo?.platform === "darwin" || navigator.platform.toLowerCase().includes("mac");
-  const isHome = activeTab === "home" || workspaceMode === "home";
-  const isStandaloneDs = workspaceMode === "design-system";
+  const isHome = activeTab === "home" || !activeWorkspaceId;
+  const workspaceTitle =
+    workspaceInspection?.manifest.name ?? activeWorkspace?.name ?? t("nav.noProject");
 
-  const viewTitleLabel =
-    activeTab === "canvas"
-      ? t("nav.canvas")
-      : activeTab === "design-system"
-        ? t("nav.designSystem")
-        : t("nav.review");
+  const viewTitleLabel = activeTab === "canvas" ? t("nav.canvas") : t("nav.review");
+  const missingUpstreams = workspaceResolvedDs?.missingUpstreams ?? [];
+  const releasedSystems = registryDesignSystems.filter((ds) => Boolean(ds.latestVersion));
 
   return (
     <TooltipProvider>
-      <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
-        {/* Integrated 44px Studio Top Bar (macOS hiddenInset drag region) */}
+      <div
+        data-presentation-mode={presentationMode}
+        className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground"
+      >
         <header
           className={cn(
             "app-drag-region relative flex h-11 shrink-0 items-center justify-between gap-3 bg-background pr-3",
             isMac ? "pl-[92px]" : "pl-3",
           )}
         >
-          {/* Left: Home / Workspace / Settings Breadcrumb */}
           <div className="app-no-drag flex min-w-0 items-center gap-1.5">
             {settingsOpen ? (
               <div className="flex items-center gap-2 text-[13px]">
@@ -300,6 +276,20 @@ export function App() {
                 </button>
                 <span className="text-muted-foreground/45">/</span>
                 <span className="font-medium text-foreground">{t("settings.title")}</span>
+              </div>
+            ) : workspaceSettingsOpen ? (
+              <div className="flex items-center gap-2 text-[13px]">
+                <button
+                  type="button"
+                  onClick={() => setWorkspaceSettingsOpen(false)}
+                  title={t("settings.backToWorkbench")}
+                  className="flex h-7 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                >
+                  <ArrowLeftIcon className="size-3.5" />
+                  <span>{t("settings.backToWorkbench")}</span>
+                </button>
+                <span className="text-muted-foreground/45">/</span>
+                <span className="font-medium text-foreground">{t("workspaceSettings.title")}</span>
               </div>
             ) : isHome ? (
               <div className="flex items-center gap-2 text-[13px]">
@@ -334,84 +324,39 @@ export function App() {
                   <ArrowLeftIcon className="size-3.5" />
                 </button>
 
-                {/* Clean Workspace Title (Project Switcher Dropdown Removed per D9) */}
-                {isStandaloneDs ? (
-                  <div className="flex h-7 max-w-80 items-center gap-1.5 rounded-md px-2 text-[13px]">
-                    <BookOpenIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                    <span className="truncate font-medium text-foreground">
-                      {activeDs?.name ?? t("nav.designSystemFallback")}
-                    </span>
-                    {selectedDsVersion && (
-                      <>
-                        <span className="text-muted-foreground/45">/</span>
-                        <span className="truncate text-[13px] text-muted-foreground">
-                          v{selectedDsVersion}
-                        </span>
-                      </>
-                    )}
-                  </div>
-                ) : (
-                  <div className="flex h-7 max-w-80 items-center gap-1.5 rounded-md px-2 text-[13px]">
-                    <BoxIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                    <span className="truncate font-medium text-foreground">
-                      {activeProject?.name ?? t("nav.noProject")}
-                    </span>
-                  </div>
-                )}
+                <div className="flex h-7 max-w-80 items-center gap-1.5 rounded-md px-2 text-[13px]">
+                  <BoxIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="truncate font-medium text-foreground">{workspaceTitle}</span>
+                </div>
               </>
             )}
           </div>
 
-          {/* Right: Quiet Utilities (Design System + Timeline + Settings) */}
           <div className="app-no-drag flex shrink-0 items-center gap-1.5">
             {!isHome && !settingsOpen && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setDsSettingsOpen(true)}
-                  aria-label={isStandaloneDs ? t("nav.designSystem") : "项目设置"}
-                  title={
-                    isStandaloneDs
-                      ? "设计体系发版与 Token 导出"
-                      : "项目设置：目标端、设计体系依赖、发版与 Token 导出"
-                  }
-                  className={cn(
-                    "relative flex h-7 items-center gap-1.5 rounded-md px-2 text-xs transition-colors",
-                    dsSettingsOpen
-                      ? "bg-accent text-foreground"
-                      : "text-muted-foreground hover:bg-accent hover:text-foreground",
-                  )}
-                >
-                  {isStandaloneDs ? (
-                    <BookOpenIcon className="size-3.5" />
-                  ) : (
-                    <SlidersHorizontalIcon className="size-3.5" />
-                  )}
-                  <span>{isStandaloneDs ? t("nav.designSystem") : "项目设置"}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = !timelineOpen;
-                    setTimelineOpen(next);
-                    if (next) void refreshTimeline();
-                  }}
-                  aria-label="时间轴"
-                  title="线性时间轴与历史快照"
-                  className={cn(
-                    "relative flex h-7 items-center gap-1.5 rounded-md px-2 text-xs transition-colors",
-                    timelineOpen
-                      ? "bg-accent text-foreground"
-                      : "text-muted-foreground hover:bg-accent hover:text-foreground",
-                  )}
-                >
-                  <HistoryIcon className="size-3.5" />
-                  <span>时间轴</span>
-                  {timeline?.hasUncommittedChanges && (
-                    <span className="size-1.5 rounded-full bg-amber-500" />
-                  )}
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !workspaceSettingsOpen;
+                  setWorkspaceSettingsOpen(next);
+                  if (next) void refreshTimeline();
+                }}
+                aria-label={t("workspaceSettings.title")}
+                aria-pressed={workspaceSettingsOpen}
+                title={t("workspaceSettings.desc")}
+                className={cn(
+                  "relative flex h-7 items-center gap-1.5 rounded-md px-2 text-xs transition-colors",
+                  workspaceSettingsOpen
+                    ? "bg-accent text-foreground"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                )}
+              >
+                <SlidersHorizontalIcon className="size-3.5" />
+                <span>{t("workspaceSettings.title")}</span>
+                {timeline?.hasUncommittedChanges && (
+                  <span className="size-1.5 rounded-full bg-amber-500" />
+                )}
+              </button>
             )}
             <button
               type="button"
@@ -431,11 +376,14 @@ export function App() {
           </div>
         </header>
 
-        {/* Main Body: Dedicated Settings Page OR Studio Home OR Two-Pane Workspace */}
         <div className="flex min-h-0 flex-1 overflow-hidden">
           {settingsOpen ? (
             <ErrorBoundary title={t("settings.title")}>
               <SettingsView />
+            </ErrorBoundary>
+          ) : workspaceSettingsOpen ? (
+            <ErrorBoundary title={t("workspaceSettings.title")}>
+              <WorkspaceSettingsView />
             </ErrorBoundary>
           ) : isHome ? (
             <ErrorBoundary title={t("nav.studioHome")}>
@@ -486,238 +434,67 @@ export function App() {
                   !sidebarOpen && "ml-2",
                 )}
               >
-                {workspaceMode === "project" &&
-                  projectResolvedDs &&
-                  (() => {
-                    const missing = projectResolvedDs.missingUpstreams ?? [];
-                    const trashed = projectResolvedDs.trashedUpstreams ?? [];
-                    const detached = projectResolvedDs.detachedUpstreams ?? [];
-                    const releasedSystems = designSystems.filter((d) => d.currentVersion !== null);
-
-                    if (missing.length > 0) {
-                      const refsText = missing.map((r) => `${r.id}@${r.version}`).join(", ");
-                      const primaryRef = missing[0];
-                      return (
-                        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-destructive/25 bg-destructive/10 px-4 py-1.5 text-xs text-foreground">
-                          <div className="flex items-center gap-2">
-                            <AlertCircleIcon className="size-3.5 shrink-0 text-destructive" />
-                            <span>{t("project.dsMissingBanner", { refs: refsText })}</span>
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            {primaryRef && releasedSystems.length > 0 && (
-                              <DropdownMenu>
-                                <DropdownMenuTrigger asChild>
-                                  <Button size="xs" variant="outline" disabled={busy}>
-                                    {t("project.rebindDsAction")}
-                                  </Button>
-                                </DropdownMenuTrigger>
-                                <DropdownMenuContent align="end" className="w-56">
-                                  {releasedSystems.map((ds) => (
-                                    <DropdownMenuItem
-                                      key={ds.id}
-                                      onClick={() =>
-                                        void rebindProjectDesignSystem(primaryRef.id, ds.id)
-                                      }
-                                      className="justify-between"
-                                    >
-                                      <span className="truncate">{ds.name}</span>
-                                      <span className="font-mono text-[11px] text-muted-foreground">
-                                        v{ds.currentVersion}
-                                      </span>
-                                    </DropdownMenuItem>
-                                  ))}
-                                </DropdownMenuContent>
-                              </DropdownMenu>
-                            )}
-                            <Button
-                              size="xs"
-                              variant="outline"
-                              disabled={busy}
-                              onClick={() => setConfirmUnbindRefs(missing.map((r) => r.id))}
-                            >
-                              {t("project.unbindDsAction")}
+                {missingUpstreams.length > 0 && (
+                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-destructive/25 bg-destructive/10 px-4 py-1.5 text-xs text-foreground">
+                    <div className="flex items-center gap-2">
+                      <AlertCircleIcon className="size-3.5 shrink-0 text-destructive" />
+                      <span>
+                        {t("project.dsMissingBanner", {
+                          refs: missingUpstreams.map((r) => `${r.id}@${r.version}`).join(", "),
+                        })}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {releasedSystems.length > 0 && (
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button size="xs" variant="outline">
+                              {t("project.rebindDsAction")}
                             </Button>
-                          </div>
-                        </div>
-                      );
-                    }
-
-                    if (trashed.length > 0) {
-                      const refsText = trashed.map((r) => `${r.id}@${r.version}`).join(", ");
-                      const primaryRef = trashed[0];
-                      return (
-                        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/25 bg-amber-500/10 px-4 py-1.5 text-xs text-foreground">
-                          <div className="flex items-center gap-2">
-                            <AlertCircleIcon className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                            <span>{t("project.dsTrashedBanner", { refs: refsText })}</span>
-                          </div>
-                          {primaryRef && (
-                            <Button
-                              size="xs"
-                              variant="outline"
-                              disabled={busy}
-                              onClick={() => void restoreDesignSystem(primaryRef.id)}
-                            >
-                              {t("project.restoreDsAction")}
-                            </Button>
-                          )}
-                        </div>
-                      );
-                    }
-
-                    const detachedKey = `${selectedProjectId ?? ""}:${detached
-                      .map((r) => `${r.id}@${r.version}`)
-                      .join(",")}`;
-                    if (detached.length > 0 && dismissedDetachedKey !== detachedKey) {
-                      const refsText = detached.map((r) => `${r.id}@${r.version}`).join(", ");
-                      const primaryRef = detached[0];
-                      return (
-                        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-muted/60 px-4 py-1.5 text-xs text-muted-foreground">
-                          <div className="flex items-center gap-2">
-                            <AlertCircleIcon className="size-3.5 shrink-0" />
-                            <span>{t("project.dsDetachedBanner", { refs: refsText })}</span>
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            {primaryRef && releasedSystems.length > 0 && (
-                              <DropdownMenu>
-                                <DropdownMenuTrigger asChild>
-                                  <Button size="xs" variant="outline" disabled={busy}>
-                                    {t("project.rebindDsAction")}
-                                  </Button>
-                                </DropdownMenuTrigger>
-                                <DropdownMenuContent align="end" className="w-56">
-                                  {releasedSystems.map((ds) => (
-                                    <DropdownMenuItem
-                                      key={ds.id}
-                                      onClick={() =>
-                                        void rebindProjectDesignSystem(primaryRef.id, ds.id)
-                                      }
-                                      className="justify-between"
-                                    >
-                                      <span className="truncate">{ds.name}</span>
-                                      <span className="font-mono text-[11px] text-muted-foreground">
-                                        v{ds.currentVersion}
-                                      </span>
-                                    </DropdownMenuItem>
-                                  ))}
-                                </DropdownMenuContent>
-                              </DropdownMenu>
-                            )}
-                            {primaryRef && (
-                              <Button
-                                size="xs"
-                                variant="ghost"
-                                disabled={busy}
-                                onClick={() => setConfirmUnbindRefs([primaryRef.id])}
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end" className="w-56">
+                            {releasedSystems.map((ds) => (
+                              <DropdownMenuItem
+                                key={ds.dsId}
+                                onClick={() =>
+                                  void rebindDesignSystem(
+                                    missingUpstreams[0]?.id ?? "",
+                                    ds.dsId,
+                                    ds.latestVersion ?? undefined,
+                                  )
+                                }
+                                className="justify-between"
                               >
-                                {t("project.unbindDsAction")}
-                              </Button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => setDismissedDetachedKey(detachedKey)}
-                              className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-                            >
-                              <XIcon className="size-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    }
-
-                    return null;
-                  })()}
+                                <span className="truncate">{ds.name}</span>
+                                <span className="font-mono text-[11px] text-muted-foreground">
+                                  v{ds.latestVersion}
+                                </span>
+                              </DropdownMenuItem>
+                            ))}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      )}
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={() => setConfirmUnbindRefs(missingUpstreams.map((r) => r.id))}
+                      >
+                        {t("project.unbindDsAction")}
+                      </Button>
+                    </div>
+                  </div>
+                )}
                 <ErrorBoundary
-                  key={workspaceMode}
-                  resetKey={`${workspaceMode}:${selectedProjectId ?? selectedDsId ?? ""}`}
+                  resetKey={`${activeWorkspaceId ?? ""}:${activeTab}`}
                   title={t("errorBoundary.viewTitle", { view: viewTitleLabel })}
                 >
                   <CanvasPreviewView />
                 </ErrorBoundary>
-                <DesignSystemSettingsDialog
-                  open={dsSettingsOpen}
-                  onOpenChange={setDsSettingsOpen}
-                />
-                <TimelineDrawer
-                  open={timelineOpen}
-                  onOpenChange={setTimelineOpen}
-                  timeline={timeline}
-                  loading={timelineBusy}
-                  isTurnBusy={Object.values(acpSessions).some((s) => s.isRunning)}
-                  onGenerateSummary={async () => {
-                    const assetKind = isStandaloneDs ? "design-system" : "project";
-                    const assetId = isStandaloneDs ? selectedDsId : selectedProjectId;
-                    if (
-                      !assetId ||
-                      typeof window.murasaki.timeline?.generateSummary !== "function"
-                    ) {
-                      return null;
-                    }
-                    return await window.murasaki.timeline.generateSummary(
-                      assetKind,
-                      assetId,
-                      "milestone",
-                    );
-                  }}
-                  onCommit={async (input) => {
-                    await commitTimelineMilestone({
-                      title: input.title,
-                      summary: input.summary ?? "",
-                      type: input.type ?? "milestone",
-                    });
-                  }}
-                  onRestore={async (entry) => {
-                    await restoreTimelineSnapshot(entry.ref);
-                  }}
-                  onFork={async (entry) => {
-                    await forkTimelineSnapshot(entry.ref);
-                  }}
-                />
               </main>
             </>
           )}
         </div>
 
-        {/* Confirm Trash Project / DesignSystem */}
-        <AlertDialog
-          open={Boolean(confirmTrashAsset)}
-          onOpenChange={(open) => {
-            if (!open) setConfirmTrashAsset(null);
-          }}
-        >
-          <AlertDialogContent size="sm">
-            <AlertDialogHeader>
-              <AlertDialogTitle>
-                {t("home.confirmTrashTitle", { name: confirmTrashAsset?.name ?? "" })}
-              </AlertDialogTitle>
-              <AlertDialogDescription>
-                {confirmTrashAsset?.kind === "project"
-                  ? t("home.confirmTrashProjectDesc")
-                  : t("home.confirmTrashDsDesc")}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
-              <AlertDialogAction
-                variant="destructive"
-                onClick={() => {
-                  if (!confirmTrashAsset) return;
-                  const target = confirmTrashAsset;
-                  setConfirmTrashAsset(null);
-                  if (target.kind === "project") {
-                    void trashProject(target.id);
-                  } else {
-                    void trashDesignSystem(target.id);
-                  }
-                }}
-              >
-                {t("home.confirmTrashAction")}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-
-        {/* Confirm Unbind DesignSystem from Banner */}
         <AlertDialog
           open={Boolean(confirmUnbindRefs && confirmUnbindRefs.length > 0)}
           onOpenChange={(open) => {
@@ -740,7 +517,7 @@ export function App() {
                   setConfirmUnbindRefs(null);
                   void (async () => {
                     for (const refId of refs) {
-                      await unbindProjectDesignSystem(refId);
+                      await unbindDesignSystem(refId);
                     }
                   })();
                 }}

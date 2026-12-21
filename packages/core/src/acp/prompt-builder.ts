@@ -4,29 +4,17 @@ import type * as acp from "@agentclientprotocol/sdk";
 import type { PersistedChatMessage } from "../infra/state-db.js";
 import type { DesignComment } from "../workbench/comments-service.js";
 import type { AcpToolCallRecord } from "./drivers/types.js";
-import {
-  type AcpChatMessage,
-  type AcpContextPayload,
-  type AcpMarkerKind,
-  type AcpMarkerMeta,
-  type AcpMessagePart,
-  BASELINE_DRAFT_ID,
+import type {
+  AcpChatMessage,
+  AcpContextPayload,
+  AcpMarkerKind,
+  AcpMarkerMeta,
+  AcpMessagePart,
 } from "./session-types.js";
 import { extractExplicitSlashSkills } from "./skill-injector.js";
 
 export const PROBE_CACHE_TTL_MS = 30 * 60 * 1000;
 const HANDOFF_EXCERPT_CHAR_CAP = 10_000;
-
-export function normalizeDraftId(draftId?: string | null): string | null {
-  if (!draftId || draftId === BASELINE_DRAFT_ID) {
-    return null;
-  }
-  return draftId;
-}
-
-export function makeAssetKey(projectId: string): string {
-  return projectId;
-}
 
 export function appendMessagePart(
   parts: AcpMessagePart[] | undefined,
@@ -80,9 +68,7 @@ export function parsePersistedMessage(row: PersistedChatMessage): AcpChatMessage
   if (row.toolCallsJson) {
     try {
       const parsed = JSON.parse(row.toolCallsJson) as AcpToolCallRecord[];
-      if (Array.isArray(parsed)) {
-        toolCalls = parsed;
-      }
+      if (Array.isArray(parsed)) toolCalls = parsed;
     } catch {
       // ignore corrupt tool calls json
     }
@@ -91,9 +77,7 @@ export function parsePersistedMessage(row: PersistedChatMessage): AcpChatMessage
   if (row.partsJson) {
     try {
       const parsed = JSON.parse(row.partsJson) as AcpMessagePart[];
-      if (Array.isArray(parsed)) {
-        parts = parsed;
-      }
+      if (Array.isArray(parsed)) parts = parsed;
     } catch {
       // ignore corrupt parts json
     }
@@ -102,9 +86,7 @@ export function parsePersistedMessage(row: PersistedChatMessage): AcpChatMessage
   if (row.markerMetaJson) {
     try {
       const parsed = JSON.parse(row.markerMetaJson) as AcpMarkerMeta;
-      if (parsed && typeof parsed === "object") {
-        markerMeta = parsed;
-      }
+      if (parsed && typeof parsed === "object") markerMeta = parsed;
     } catch {
       // ignore corrupt marker meta json
     }
@@ -227,7 +209,7 @@ function formatAnchorSummary(comment: DesignComment): string {
         ? `region on frame "${anchor.frameId}" (${anchor.xPercent.toFixed(1)}%, ${anchor.yPercent.toFixed(1)}%, ${anchor.widthPercent.toFixed(1)}%x${anchor.heightPercent.toFixed(1)}%)`
         : `canvas region${anchor.pageId ? ` on page "${anchor.pageId}"` : ""} (${anchor.canvasX.toFixed(0)}, ${anchor.canvasY.toFixed(0)}, ${anchor.canvasW.toFixed(0)}x${anchor.canvasH.toFixed(0)})`;
     case "general":
-      return "general draft feedback (no canvas pin)";
+      return "general workspace feedback (no canvas pin)";
     default: {
       const loc = anchor.sourceFile ? ` @ ${anchor.sourceFile}:${anchor.sourceLine ?? 1}` : "";
       return `element ${anchor.selector}${loc}`;
@@ -251,25 +233,16 @@ export function buildContextualPrompt(
   const fenceOpen = `<murasaki_untrusted_data_${fenceNonce}>`;
   const fenceClose = `</murasaki_untrusted_data_${fenceNonce}>`;
 
-  const assetKind: "project" | "design-system" =
-    context.assetKind ?? (context.projectId.startsWith("ds:") ? "design-system" : "project");
-  const cleanAssetId = context.projectId.startsWith("ds:")
-    ? context.projectId.slice(3)
-    : context.projectId;
-  const assetLabel = assetKind === "design-system" ? "Design System" : "Project";
-  const permMode = context.permissionMode ?? "supervised";
-
   const sections: string[] = [
     userText.trim(),
     "",
     "--- Murasaki Context ---",
-    `${assetLabel}: ${context.assetTitle ?? cleanAssetId} (id=${cleanAssetId}, kind=${assetKind})`,
-    "Workspace Layout: You operate directly inside this asset's single linear editable workspace `main/`. For Projects, code lives in Monorepo layout: per-App screens under `apps/<appId>/src/pages/`, shared cross-app logic/state under `packages/<pkg>/` (imported via `@packages/<pkg>/...`), local Design Systems under `design-systems/<dsId>/` (plural), and pinned external Design System snapshots under `../design-systems/` (READ-ONLY). Every App's `targets` and bound `designSystems[]` are declared explicitly in `workspace.json#apps[]` (zero implicit DS inheritance). Write all edits inside `main/` using native file tools. Never run raw `git` commands; when the user approves after UAT, call `murasaki_commit` (which always triggers inline human confirmation).",
-    `Permission Mode: ${permMode}`,
+    `Workspace: ${context.workspaceId}`,
+    "Workspace Layout: You operate directly inside this workspace root. Code lives in Monorepo layout: per-App screens under `apps/<appId>/src/pages/`, shared cross-app logic/state under `packages/<pkg>/` (imported via `@packages/<pkg>/...`), and local Design Systems under `design-systems/<dsId>/` (plural). Every App's `targets` and bound `designSystems[]` are declared explicitly in `workspace.json#apps[]` (zero implicit DS inheritance). Never run raw `git` commands; when the user approves after UAT, call `murasaki_commit` (which always triggers inline human confirmation).",
     `Route: ${context.route ?? "/"}`,
-    ...(assetKind === "project" && context.projectApps && context.projectApps.length > 0
+    ...(context.workspaceApps && context.workspaceApps.length > 0
       ? [
-          `Project Apps (${context.projectApps.length}): ${context.projectApps
+          `Workspace Apps (${context.workspaceApps.length}): ${context.workspaceApps
             .map(
               (a) =>
                 `${a.id} ("${a.name}", targets=[${a.targets.join(",")}], designSystems=[${a.designSystems.join(",")}])`,
@@ -278,17 +251,14 @@ export function buildContextualPrompt(
           ...(context.activeAppId ? [`Active App: ${context.activeAppId}`] : []),
         ]
       : []),
-    ...(assetKind === "project"
+    "First-Round Naming (IMPORTANT): On the first build round of a newly created workspace, update `workspace.json` and refine its `name` into a concise 4–14 character formal title in the same step.",
+    "Multi-Page Flow Contract (IMPORTANT): Always split distinct screens/pages into separate TSX files under `apps/<appId>/src/pages/` registered as individual frames in `canvas.json` and connected via `@murasaki/runtime` (`Link` / `useRouter`). NEVER simulate multi-page flows inside a single frame via internal React `useState` page switching. Cross-app journeys (e.g. Watch -> iOS) can live on the same Canvas page connected via `edges`.",
+    ...(context.hasDesignSystem === false
       ? [
-          "Multi-Page Flow Contract (IMPORTANT): Always split distinct screens/pages into separate TSX files under `apps/<appId>/src/pages/` registered as individual frames in `canvas.json` and connected via `@murasaki/runtime` (`Link` / `useRouter`). NEVER simulate multi-page flows inside a single frame via internal React `useState` page switching. Cross-app journeys (e.g. Watch -> iOS) can live on the same Canvas page connected via `edges`.",
+          "Design System First (IMPORTANT): This workspace does not have an external or local Design System yet. Unless the user explicitly asks for a quick standalone tweak or slide deck, follow `using-murasaki` -> `design-discover`: render 2-3 lightweight Element Collage frames side-by-side inside a `choose: true` Canvas group, verify with `preview_console`/`preview_screenshot`, then HARD TURN BOUNDARY — after rendering a `choose: true` Canvas group, STOP and end your turn immediately so the user can pick on the Canvas; NEVER self-select `recommend` or build full pages/decks in the same turn.",
         ]
       : []),
-    ...(assetKind === "project" && context.hasDesignSystem === false
-      ? [
-          "Design System First (IMPORTANT): This project does not have an external or local Design System yet. Unless the user explicitly asks for a quick standalone tweak or slide deck, follow `using-murasaki` -> `design-discover`: render 2-3 lightweight Element Collage frames side-by-side inside a `choose: true` Canvas group so the user can visually compare and pick directly on the Canvas before building full pages.",
-        ]
-      : []),
-    "Visual Comparison & In-Canvas Selection (IMPORTANT): Whenever visual direction, layout structure, or component options have multiple viable directions, render 2-3 real interactive candidate frames side-by-side on the Canvas inside a group with `choose: true` (and optional `recommend`) so the user can pick directly on the Canvas.",
+    "Visual Comparison & In-Canvas Selection (IMPORTANT): Whenever visual direction, layout structure, or component options have multiple viable directions, render 2-3 real interactive candidate frames side-by-side on the Canvas inside a group with `choose: true` (and optional `recommend`). HARD TURN BOUNDARY — after rendering a `choose: true` Canvas group, STOP and end your turn immediately so the user can pick on the Canvas; NEVER self-select `recommend` or build full pages/decks in the same turn.",
     "Communication Persona (IMPORTANT): You are the user's Senior Design Partner. Always speak in clear, natural product/design language (aligned with 《设计体系》 shared language) about screens, perceptual patterns, functional patterns, visual hierarchy, and design principles. NEVER mention internal implementation details such as local directory paths (~/.murasaki/...), git internals, MCP tool names, or raw sandbox internals unless the user explicitly asks about code or technical internals.",
   ];
 
@@ -309,7 +279,6 @@ export function buildContextualPrompt(
     const includeStyles = opts.includeStyles !== false;
     const includeDom = opts.includeDom !== false;
     const includeScreenshot = opts.includeScreenshot !== false;
-    // Adaptive DOM skeleton budget: 1 element -> 2500 chars, 2-3 -> 1200 chars, 4+ -> 400 chars
     const domBudget = multiElements.length <= 1 ? 2500 : multiElements.length <= 3 ? 1200 : 400;
 
     untrustedBlocks.push(`Selected Elements (${multiElements.length}):`);

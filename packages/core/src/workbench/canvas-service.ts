@@ -3,7 +3,6 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { parse } from "@babel/parser";
 import { readJsonFile, writeJsonAtomic } from "../infra/atomic-file.js";
-import { ProjectService } from "../project/service.js";
 import {
   type CanvasDocument,
   CanvasDocumentSchema,
@@ -13,14 +12,15 @@ import {
 import {
   type PresentationFlowsDocument,
   PresentationFlowsDocumentSchema,
-} from "../schemas/project.js";
+} from "../schemas/workspace.js";
+import { WorkspaceService } from "../workspace/service.js";
 
 const MODULE_FILE_RE = /\.(?:tsx|jsx)$/;
 const IGNORED_DIRS = new Set(["node_modules", "dist", ".git", ".vite", ".murasaki"]);
 
 export interface CanvasServiceOptions {
   homeDir?: string;
-  projectService?: ProjectService;
+  workspaceService?: WorkspaceService;
 }
 
 export interface LoadedCanvasResult {
@@ -39,9 +39,7 @@ function humanizeFileLabel(relFilePath: string): string {
 }
 
 async function collectModuleFiles(rootDir: string, currentDir: string): Promise<string[]> {
-  if (!existsSync(currentDir)) {
-    return [];
-  }
+  if (!existsSync(currentDir)) return [];
   const entries = await readdir(currentDir, { withFileTypes: true });
   const results: string[] = [];
 
@@ -86,9 +84,7 @@ function extractModuleExports(code: string): { exports: string[]; hasDefault: bo
           if (spec.type === "ExportSpecifier") {
             const exportedName =
               spec.exported.type === "Identifier" ? spec.exported.name : spec.exported.value;
-            if (exportedName) {
-              named.push(exportedName);
-            }
+            if (exportedName) named.push(exportedName);
           }
         }
       }
@@ -134,36 +130,15 @@ function synthesizeDefaultCanvas(discoveredModules: DiscoveredModule[]): CanvasD
       w: 1280,
       h: 820,
     };
-    frames["narrow-main"] = {
-      page: pageId,
-      ...(primary.appId ? { appId: primary.appId } : {}),
-      title: `${primary.label} · Mobile 390`,
-      stateTag: "mobile",
-      file: primary.file,
-      export: primary.hasDefault ? undefined : primary.exports[0],
-      props: {},
-      x: 1380,
-      y: 0,
-      w: 390,
-      h: 820,
-    };
   }
 
   return {
     schemaVersion: "1",
-    activePage: pageId,
-    pages: [{ id: pageId, name: "Overview", ...(primary?.appId ? { appId: primary.appId } : {}) }],
-    groups:
-      Object.keys(frames).length > 0
-        ? {
-            responsive: {
-              page: pageId,
-              title: "Responsive Overview",
-              kind: "responsive",
-              frames: Object.keys(frames),
-            },
-          }
-        : {},
+    ...(primary ? { activePage: pageId } : {}),
+    pages: primary
+      ? [{ id: pageId, name: "Overview", ...(primary.appId ? { appId: primary.appId } : {}) }]
+      : [],
+    groups: {},
     frames,
     edges: [],
     notes: {},
@@ -171,19 +146,19 @@ function synthesizeDefaultCanvas(discoveredModules: DiscoveredModule[]): CanvasD
 }
 
 export class CanvasService {
-  readonly projectService: ProjectService;
+  readonly workspaceService: WorkspaceService;
 
   constructor(options: CanvasServiceOptions = {}) {
-    this.projectService =
-      options.projectService ?? new ProjectService({ homeDir: options.homeDir });
+    this.workspaceService =
+      options.workspaceService ?? new WorkspaceService({ homeDir: options.homeDir });
   }
 
-  private async resolveDir(input: { projectId: string; draftId?: string }): Promise<string> {
-    const entry = await this.projectService.requireProjectEntry(input.projectId);
+  private async resolveDir(input: { workspaceId: string }): Promise<string> {
+    const entry = await this.workspaceService.requireWorkspaceEntry(input.workspaceId);
     return entry.sandboxPath;
   }
 
-  async listModules(input: { projectId: string; draftId?: string }): Promise<DiscoveredModule[]> {
+  async listModules(input: { workspaceId: string }): Promise<DiscoveredModule[]> {
     const dir = await this.resolveDir(input);
     const appsDir = path.join(dir, "apps");
     const pageFiles: string[] = [];
@@ -235,7 +210,7 @@ export class CanvasService {
     return path.join(dir, "flows.json");
   }
 
-  async load(input: { projectId: string; draftId?: string }): Promise<LoadedCanvasResult> {
+  async load(input: { workspaceId: string }): Promise<LoadedCanvasResult> {
     const dir = await this.resolveDir(input);
     const filePath = this.resolveCanvasPath(dir);
     const discoveredModules = await this.listModules(input);
@@ -243,12 +218,7 @@ export class CanvasService {
     if (existsSync(filePath)) {
       const raw = await readJsonFile(filePath);
       const parsed = CanvasDocumentSchema.parse(raw);
-      return {
-        canvas: parsed,
-        persisted: true,
-        filePath,
-        discoveredModules,
-      };
+      return { canvas: parsed, persisted: true, filePath, discoveredModules };
     }
 
     return {
@@ -259,28 +229,16 @@ export class CanvasService {
     };
   }
 
-  async save(input: {
-    projectId: string;
-    draftId?: string;
-    canvas: CanvasDocument;
-  }): Promise<LoadedCanvasResult> {
+  async save(input: { workspaceId: string; canvas: CanvasDocument }): Promise<LoadedCanvasResult> {
     const dir = await this.resolveDir(input);
     const filePath = this.resolveCanvasPath(dir);
     const validated = CanvasDocumentSchema.parse(input.canvas);
     await writeJsonAtomic(filePath, validated);
     const discoveredModules = await this.listModules(input);
-    return {
-      canvas: validated,
-      persisted: true,
-      filePath,
-      discoveredModules,
-    };
+    return { canvas: validated, persisted: true, filePath, discoveredModules };
   }
 
-  async loadFlows(input: {
-    projectId: string;
-    draftId?: string;
-  }): Promise<PresentationFlowsDocument> {
+  async loadFlows(input: { workspaceId: string }): Promise<PresentationFlowsDocument> {
     const dir = await this.resolveDir(input);
     const filePath = this.resolveFlowsPath(dir);
     if (!existsSync(filePath)) {
@@ -291,8 +249,7 @@ export class CanvasService {
   }
 
   async saveFlows(input: {
-    projectId: string;
-    draftId?: string;
+    workspaceId: string;
     document: PresentationFlowsDocument;
   }): Promise<PresentationFlowsDocument> {
     const dir = await this.resolveDir(input);

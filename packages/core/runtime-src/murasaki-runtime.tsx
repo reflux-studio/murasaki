@@ -1,3 +1,4 @@
+import { elementOf as resolveAgentElement } from "@ui-sdk/core/observe";
 import { createAgent } from "@ui-sdk/react/agent";
 import {
   type AnchorHTMLAttributes,
@@ -12,6 +13,14 @@ import {
   useState,
 } from "react";
 import { createRoot } from "react-dom/client";
+
+export type {
+  DsFlatTokenItem,
+  DsLanguageBoardProps,
+  DsLanguageLocale,
+  DsLanguageSection,
+} from "./ds-language-board";
+export { DsLanguageBoard } from "./ds-language-board";
 
 export type MurasakiRenderMode = "canvas" | "component" | "present" | "standalone";
 
@@ -36,22 +45,31 @@ export interface MurasakiMountOptions {
   mode?: MurasakiRenderMode;
   props?: Record<string, unknown>;
   label?: string;
-  liveReload?: boolean;
-  serverVersion?: number;
   basePrefix?: string;
   moduleUrl?: string;
 }
 
 declare global {
   interface Window {
-    __MURASAKI_AGENT__?: ReturnType<typeof createAgent>;
+    __MURASAKI_AGENT__?: ReturnType<typeof createAgent> & {
+      elementOf?: (ref: string) => Element | null | undefined;
+      resolveRef?: (ref: string) => Element | null | undefined;
+    };
+    __MURASAKI_AGENT_ELEMENT_OF__?: (ref: string) => Element | null | undefined;
     __MURASAKI_ROUTES__?: Record<string, string>;
   }
 }
 
 function ensureAgentInitialized() {
   if (typeof window !== "undefined" && !window.__MURASAKI_AGENT__) {
-    window.__MURASAKI_AGENT__ = createAgent();
+    const agent = createAgent() as ReturnType<typeof createAgent> & {
+      elementOf?: (ref: string) => Element | null | undefined;
+      resolveRef?: (ref: string) => Element | null | undefined;
+    };
+    agent.elementOf = resolveAgentElement;
+    agent.resolveRef = resolveAgentElement;
+    window.__MURASAKI_AGENT__ = agent;
+    window.__MURASAKI_AGENT_ELEMENT_OF__ = resolveAgentElement;
   }
 }
 
@@ -326,6 +344,7 @@ interface StageHostProps {
   initialMode: MurasakiRenderMode;
   initialProps: Record<string, unknown>;
   label?: string;
+  directMount?: boolean;
 }
 
 function StageHost({
@@ -335,6 +354,7 @@ function StageHost({
   initialMode,
   initialProps,
   label,
+  directMount = false,
 }: StageHostProps) {
   const [liveProps, setLiveProps] = useState<Record<string, unknown>>(initialProps);
   const [mode, setMode] = useState<MurasakiRenderMode>(initialMode);
@@ -346,7 +366,16 @@ function StageHost({
       const msg = event.data as Record<string, unknown> | null;
       if (!msg || typeof msg !== "object" || msg.source !== "murasaki-host") return;
       if (msg.type === "set-props" && msg.props && typeof msg.props === "object") {
-        setLiveProps({ ...(msg.props as Record<string, unknown>) });
+        const incoming = msg.props as Record<string, unknown>;
+        if (directMount) {
+          // Direct mount shells (built-in DsLanguageBoard) inject required props at render time;
+          // ignore empty overrides and shallow-merge explicit updates instead of clobbering them.
+          if (Object.keys(incoming).length > 0) {
+            setLiveProps((prev) => ({ ...prev, ...incoming }));
+          }
+        } else {
+          setLiveProps({ ...incoming });
+        }
       } else if (
         msg.type === "set-mode" &&
         (msg.mode === "canvas" ||
@@ -360,15 +389,16 @@ function StageHost({
           'link[rel="stylesheet"][href*="/__murasaki/styles.css"]',
         );
         if (link) {
-          const cleanUrl = link.href.split("?")[0] ?? link.href;
-          link.href = `${cleanUrl}?t=${Date.now()}`;
+          const url = new URL(link.href, window.location.href);
+          url.searchParams.set("t", String(Date.now()));
+          link.href = url.toString();
         }
       }
     };
     window.addEventListener("message", onMessage);
     postToHost({ type: "stage-ready", file, mode });
     return () => window.removeEventListener("message", onMessage);
-  }, [file, mode]);
+  }, [file, mode, directMount]);
 
   const performNavigate = useCallback(
     (to: string, props: Record<string, unknown> | undefined, replace: boolean) => {
@@ -480,61 +510,6 @@ function StageHost({
   return content;
 }
 
-function installLiveReload(serverVersion = 0, basePrefix = "") {
-  if (typeof window === "undefined") return;
-  if (window.location.protocol !== "http:" && window.location.protocol !== "https:") return;
-
-  const prefix = basePrefix.replace(/\/+$/, "");
-  let es: EventSource | null = null;
-  const connect = () => {
-    try {
-      es = new EventSource(
-        `${prefix}/__murasaki/events?since=${encodeURIComponent(String(serverVersion))}`,
-      );
-      es.addEventListener("change", (event) => {
-        try {
-          const data = JSON.parse((event as MessageEvent).data) as {
-            kind?: string;
-            file?: string;
-          };
-          if (data.kind === "css") {
-            const link = document.querySelector<HTMLLinkElement>(
-              'link[rel="stylesheet"][href*="/__murasaki/styles.css"]',
-            );
-            if (link) {
-              link.href = `${prefix}/__murasaki/styles.css?t=${Date.now()}`;
-              return;
-            }
-          }
-          window.location.reload();
-        } catch {
-          window.location.reload();
-        }
-      });
-    } catch {
-      // Ignore SSE errors in restricted contexts
-    }
-  };
-
-  if (typeof window !== "undefined") {
-    const closeActiveEventSource = () => {
-      try {
-        es?.close();
-      } catch {
-        // Ignore close errors during unload
-      }
-    };
-    window.addEventListener("pagehide", closeActiveEventSource, { once: true });
-    window.addEventListener("beforeunload", closeActiveEventSource, { once: true });
-  }
-
-  if (document.readyState === "complete") {
-    window.setTimeout(connect, 450);
-  } else {
-    window.addEventListener("load", () => window.setTimeout(connect, 450), { once: true });
-  }
-}
-
 function toModuleSpecifier(file: string, basePrefix = "", moduleUrl?: string): string {
   if (moduleUrl) return moduleUrl;
   const prefix = basePrefix.replace(/\/+$/, "");
@@ -555,13 +530,6 @@ export async function mount(options: MurasakiMountOptions): Promise<void> {
     options.mode ??
     (window.parent === window && window.__MURASAKI_ROUTES__ ? "standalone" : "canvas");
   const initialProps = readUrlProps(options.props);
-
-  // Inside embedded Workbench iframes (Unified Canvas, Focused Preview / Present Modal), the host
-  // manages ONE shared SSE EventSource and coordinates reloads, avoiding Chromium's 6-socket cap.
-  const isEmbeddedIframe = typeof window !== "undefined" && window.parent !== window;
-  if (options.liveReload !== false && !isEmbeddedIframe) {
-    installLiveReload(options.serverVersion ?? 0, options.basePrefix ?? "");
-  }
 
   try {
     const mod = (await import(
@@ -608,6 +576,7 @@ export function mountDirect(
       initialMode={mode}
       initialProps={initialProps}
       label={options.label}
+      directMount
     />,
   );
 }

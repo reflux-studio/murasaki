@@ -5,7 +5,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
-import type { DesignSystemSummary } from "../../../shared/ipc-types";
+import type { RegistryDesignSystemSummary } from "../../../shared/ipc-types";
 
 export interface DesignSystemSelectionItem {
   id: string;
@@ -13,7 +13,7 @@ export interface DesignSystemSelectionItem {
 }
 
 interface DesignSystemPickerBaseProps {
-  designSystems: DesignSystemSummary[];
+  designSystems: RegistryDesignSystemSummary[];
   allowStandalone?: boolean;
   excludeIds?: string[];
   placeholder?: string;
@@ -37,9 +37,9 @@ export type DesignSystemPickerProps =
 
 const FALLBACK_SWATCHES = ["#0f172a", "#334155", "#94a3b8", "#f8fafc"];
 
-function getDsVersions(ds: DesignSystemSummary): string[] {
+function getDsVersions(ds: RegistryDesignSystemSummary): string[] {
   if (ds.versions && ds.versions.length > 0) return ds.versions;
-  return ds.currentVersion ? [ds.currentVersion] : [];
+  return ds.latestVersion ? [ds.latestVersion] : [];
 }
 
 function ColorSwatchStrip({ colors, max = 3 }: { colors?: string[]; max?: number }) {
@@ -76,7 +76,7 @@ export function DesignSystemPicker(props: DesignSystemPickerProps) {
 
   const visibleSystems = useMemo(() => {
     const excluded = new Set(excludeIds ?? []);
-    return designSystems.filter((ds) => !excluded.has(ds.id));
+    return designSystems.filter((ds) => !excluded.has(ds.dsId));
   }, [designSystems, excludeIds]);
 
   const selectedItems = useMemo<DesignSystemSelectionItem[]>(() => {
@@ -87,14 +87,14 @@ export function DesignSystemPicker(props: DesignSystemPickerProps) {
   }, [props.multiple, props.value]);
 
   const firstReleasedId = useMemo(
-    () => visibleSystems.find((ds) => getDsVersions(ds).length > 0)?.id ?? null,
+    () => visibleSystems.find((ds) => getDsVersions(ds).length > 0)?.dsId ?? null,
     [visibleSystems],
   );
 
   const activeDs = useMemo(() => {
     const candidateId = focusedDsId ?? selectedItems[0]?.id ?? firstReleasedId;
     if (!candidateId) return null;
-    return visibleSystems.find((ds) => ds.id === candidateId) ?? null;
+    return visibleSystems.find((ds) => ds.dsId === candidateId) ?? null;
   }, [focusedDsId, selectedItems, firstReleasedId, visibleSystems]);
 
   const activeVersions = activeDs ? getDsVersions(activeDs) : [];
@@ -103,8 +103,8 @@ export function DesignSystemPicker(props: DesignSystemPickerProps) {
     () =>
       selectedItems.map((item) => {
         const ds =
-          visibleSystems.find((d) => d.id === item.id) ??
-          designSystems.find((d) => d.id === item.id);
+          visibleSystems.find((d) => d.dsId === item.id) ??
+          designSystems.find((d) => d.dsId === item.id);
         const versions = ds ? getDsVersions(ds) : [];
         return {
           id: item.id,
@@ -128,32 +128,32 @@ export function DesignSystemPicker(props: DesignSystemPickerProps) {
     return colors.length > 0 ? colors : resolvedSelections[0]?.previewColors;
   }, [resolvedSelections]);
 
-  const toggleMultiDs = (ds: DesignSystemSummary) => {
+  const toggleMultiDs = (ds: RegistryDesignSystemSummary) => {
     if (!props.multiple) return;
     const versions = getDsVersions(ds);
     if (versions.length === 0) return;
-    setFocusedDsId(ds.id);
-    const exists = props.value.some((item) => item.id === ds.id);
+    setFocusedDsId(ds.dsId);
+    const exists = props.value.some((item) => item.id === ds.dsId);
     if (exists) {
-      props.onChange(props.value.filter((item) => item.id !== ds.id));
+      props.onChange(props.value.filter((item) => item.id !== ds.dsId));
     } else {
-      props.onChange([...props.value, { id: ds.id, version: versions[0] }]);
+      props.onChange([...props.value, { id: ds.dsId, version: versions[0] }]);
     }
   };
 
-  const handleSelectVersion = (ds: DesignSystemSummary, version: string) => {
+  const handleSelectVersion = (ds: RegistryDesignSystemSummary, version: string) => {
     if (props.multiple) {
-      const exists = props.value.some((item) => item.id === ds.id);
+      const exists = props.value.some((item) => item.id === ds.dsId);
       if (exists) {
         props.onChange(
-          props.value.map((item) => (item.id === ds.id ? { ...item, version } : item)),
+          props.value.map((item) => (item.id === ds.dsId ? { ...item, version } : item)),
         );
       } else {
-        props.onChange([...props.value, { id: ds.id, version }]);
+        props.onChange([...props.value, { id: ds.dsId, version }]);
       }
       return;
     }
-    props.onChange({ id: ds.id, version });
+    props.onChange({ id: ds.dsId, version });
     setOpen(false);
   };
 
@@ -261,15 +261,15 @@ export function DesignSystemPicker(props: DesignSystemPickerProps) {
                   {visibleSystems.map((ds) => {
                     const versions = getDsVersions(ds);
                     const hasReleases = versions.length > 0;
-                    const selectedItem = selectedItems.find((item) => item.id === ds.id);
+                    const selectedItem = selectedItems.find((item) => item.id === ds.dsId);
                     const isSelected = Boolean(selectedItem);
-                    const isFocused = activeDs?.id === ds.id;
+                    const isFocused = activeDs?.dsId === ds.dsId;
                     const pinnedVer = selectedItem?.version ?? versions[0];
 
                     if (props.multiple) {
                       return (
                         <div
-                          key={ds.id}
+                          key={ds.dsId}
                           className={cn(
                             "relative flex h-9 w-full items-center gap-2 rounded-md px-2 transition-colors",
                             isFocused
@@ -291,9 +291,9 @@ export function DesignSystemPicker(props: DesignSystemPickerProps) {
                             type="button"
                             disabled={!hasReleases}
                             title={!hasReleases ? t("dsPicker.unreleasedHint") : undefined}
-                            onMouseEnter={() => setFocusedDsId(ds.id)}
-                            onFocus={() => setFocusedDsId(ds.id)}
-                            onClick={() => setFocusedDsId(ds.id)}
+                            onMouseEnter={() => setFocusedDsId(ds.dsId)}
+                            onFocus={() => setFocusedDsId(ds.dsId)}
+                            onClick={() => setFocusedDsId(ds.dsId)}
                             className="flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left text-xs disabled:cursor-not-allowed"
                           >
                             <ColorSwatchStrip colors={ds.previewColors} max={3} />
@@ -319,13 +319,13 @@ export function DesignSystemPicker(props: DesignSystemPickerProps) {
 
                     return (
                       <button
-                        key={ds.id}
+                        key={ds.dsId}
                         type="button"
                         disabled={!hasReleases}
                         title={!hasReleases ? t("dsPicker.unreleasedHint") : undefined}
-                        onMouseEnter={() => setFocusedDsId(ds.id)}
-                        onFocus={() => setFocusedDsId(ds.id)}
-                        onClick={() => setFocusedDsId(ds.id)}
+                        onMouseEnter={() => setFocusedDsId(ds.dsId)}
+                        onFocus={() => setFocusedDsId(ds.dsId)}
+                        onClick={() => setFocusedDsId(ds.dsId)}
                         className={cn(
                           "relative flex h-9 w-full items-center gap-2 rounded-md px-2 text-left text-xs transition-colors",
                           isFocused
@@ -367,7 +367,7 @@ export function DesignSystemPicker(props: DesignSystemPickerProps) {
               {activeDs && activeVersions.length > 0 ? (
                 <div className="flex flex-col gap-0.5 p-1.5">
                   {activeVersions.map((ver, index) => {
-                    const selectedEntry = selectedItems.find((item) => item.id === activeDs.id);
+                    const selectedEntry = selectedItems.find((item) => item.id === activeDs.dsId);
                     const isVerSelected = Boolean(
                       selectedEntry && (selectedEntry.version ?? activeVersions[0]) === ver,
                     );

@@ -199,9 +199,6 @@ importers:
       semver:
         specifier: ^7.8.6
         version: 7.8.6
-      source-map-js:
-        specifier: ^1.2.4
-        version: 1.2.4
       tailwindcss:
         specifier: ^4.3.5
         version: 4.3.5

@@ -8,15 +8,6 @@ export const DesignSystemIdSchema = z
     "DesignSystem id must be 2-63 lowercase alphanumeric characters or hyphens, starting with [a-z0-9].",
   );
 
-export const ReleaseRecordSchema = z.object({
-  version: z.string().min(1),
-  tag: z.string().min(1),
-  releasedAt: z.string().min(1),
-  notes: z.string(),
-});
-
-export type ReleaseRecord = z.infer<typeof ReleaseRecordSchema>;
-
 export const DesignCollectionSchema = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "Collection id must be kebab-case."),
   name: z.string().min(1),
@@ -33,14 +24,16 @@ export const DEFAULT_DESIGN_COLLECTIONS: DesignCollection[] = [
   { id: "motions", name: "动效", icon: "sparkles", order: 4 },
 ];
 
+/**
+ * `ds.json` is the only required file in a DesignSystem directory. It never stores version
+ * information — published SemVer versions live exclusively in the global registry.
+ */
 export const DesignSystemManifestSchema = z.object({
   schemaVersion: z.literal("1"),
   id: DesignSystemIdSchema,
   name: z.string().min(1),
   description: z.string(),
   createdAt: z.string().min(1),
-  currentVersion: z.string().min(1).nullable(),
-  releases: z.array(ReleaseRecordSchema),
   collections: z.array(DesignCollectionSchema).optional(),
 });
 
@@ -85,6 +78,25 @@ export const FoundationSchema = z.object({
 });
 
 export type Foundation = z.infer<typeof FoundationSchema>;
+
+/**
+ * Single canonical fallback foundation used when a DesignSystem does not ship
+ * `foundation/foundation.json`. Shared by validator and resolver to prevent drift.
+ */
+export const DEFAULT_DESIGN_SYSTEM_FOUNDATION: Foundation & {
+  principlesMarkdown: string;
+} = {
+  principles: ["Keep interfaces clear, consistent, and token-driven."],
+  productGoals: ["Deliver reliable workflows using registered design tokens and components."],
+  toneOfVoice: "Direct, concise, and professional.",
+  layoutFramework: {
+    shell: "sidebar-plus-topbar",
+    gridColumns: 12,
+    density: "comfortable",
+    headerPattern: "sticky-page-header",
+  },
+  principlesMarkdown: "",
+};
 
 export const ColorRatioItemSchema = z.object({
   role: z.string().min(1),
@@ -473,21 +485,6 @@ function normalizeUsageInput(raw: unknown): unknown {
   return { ...rest, whenNotToUse: avoid };
 }
 
-function normalizeLegacyEntryInput(raw: unknown): unknown {
-  if (!isPlainObject(raw)) return raw;
-  const out: Record<string, unknown> = { ...raw };
-  if (!("specimen" in out) && "entry" in out) {
-    out.specimen = out.entry;
-  }
-  delete out.entry;
-  delete out.variants;
-  delete out.demos;
-  if ("usage" in out) {
-    out.usage = normalizeUsageInput(out.usage);
-  }
-  return out;
-}
-
 const AssetUsageObjectSchema = z.object({
   whenToUse: z.array(z.string().min(1)).default([]),
   whenNotToUse: z.array(z.string().min(1)).default([]),
@@ -497,111 +494,65 @@ const AssetUsageObjectSchema = z.object({
 export const AssetUsageSchema = z.preprocess(normalizeUsageInput, AssetUsageObjectSchema);
 export type AssetUsage = z.infer<typeof AssetUsageObjectSchema>;
 
-const ProductComponentUsageSchema = z.preprocess(
-  normalizeUsageInput,
-  AssetUsageObjectSchema.extend({
-    whenToUse: z.array(z.string().min(1)).min(1),
-  }),
-);
-
-const ProductComponentBaseSchema = z.object({
-  id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "Component id must be kebab-case."),
-  name: z.string().min(1),
-  category: z.string().min(1).optional(),
-  description: z.string().min(1),
-  sourceFile: z.string().min(1).optional(),
-  specimen: RenderTargetSchema.optional(),
-  props: z.array(AssetPropSchema).default([]),
-  usage: ProductComponentUsageSchema,
-  motion: z.array(z.string().min(1)).default([]),
-  responsive: z.array(z.string().min(1)).default([]),
-  keyboard: z.array(z.string().min(1)).default([]),
-  a11y: z.array(z.string().min(1)).default([]),
-  related: z.array(z.string().min(1)).default([]),
-});
-
-export const ProductComponentSchema = z.preprocess(
-  normalizeLegacyEntryInput,
-  ProductComponentBaseSchema,
-);
-
-export type ProductComponent = z.infer<typeof ProductComponentBaseSchema>;
-
 export const PatternSlotSchema = z.object({
   name: z.string().min(1),
   required: z.boolean(),
   description: z.string().min(1),
 });
+export type PatternSlot = z.infer<typeof PatternSlotSchema>;
 
-const PatternBaseSchema = z.object({
-  id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "Pattern id must be kebab-case."),
-  name: z.string().min(1),
-  category: z.string().min(1).optional(),
-  description: z.string().min(1),
-  specimen: RenderTargetSchema.optional(),
-  slots: z.array(PatternSlotSchema).min(1),
-  triggers: z.array(z.string().min(1)).min(1),
-  components: z.array(z.string().min(1)),
-  usage: AssetUsageSchema.optional(),
-  motion: z.array(z.string().min(1)).default([]),
-  responsive: z.array(z.string().min(1)).default([]),
-  keyboard: z.array(z.string().min(1)).default([]),
-  a11y: z.array(z.string().min(1)).default([]),
-  related: z.array(z.string().min(1)).default([]),
-});
+function normalizeDesignAssetInput(raw: unknown): unknown {
+  if (!isPlainObject(raw)) return raw;
+  const out: Record<string, unknown> = { ...raw };
+  if (!("specimen" in out) && "entry" in out && isPlainObject(out.entry)) {
+    out.specimen = out.entry;
+  }
+  delete out.entry;
+  delete out.variants;
+  delete out.demos;
+  if (!("specimen" in out) && typeof out.file === "string" && out.file.endsWith(".tsx")) {
+    out.specimen = { file: out.file };
+  }
+  delete out.file;
+  if ("usage" in out) {
+    out.usage = normalizeUsageInput(out.usage);
+  }
+  return out;
+}
 
-export const PatternSchema = z.preprocess(normalizeLegacyEntryInput, PatternBaseSchema);
-
-export type Pattern = z.infer<typeof PatternBaseSchema>;
-
-export const PatternsIndexSchema = z.object({
-  patterns: z.array(PatternSchema),
-});
-
-const ExemplarBaseSchema = z.object({
-  id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "Exemplar id must be kebab-case."),
-  name: z.string().min(1),
-  category: z.string().min(1).optional(),
-  route: z.string().min(1).optional(),
-  specimen: RenderTargetSchema.optional(),
-  description: z.string().min(1),
-  patterns: z.array(z.string().min(1)),
-  components: z.array(z.string().min(1)),
-  usage: AssetUsageSchema.optional(),
-  motion: z.array(z.string().min(1)).default([]),
-  responsive: z.array(z.string().min(1)).default([]),
-  keyboard: z.array(z.string().min(1)).default([]),
-  a11y: z.array(z.string().min(1)).default([]),
-  related: z.array(z.string().min(1)).default([]),
-});
-
-export const ExemplarSchema = z.preprocess(normalizeLegacyEntryInput, ExemplarBaseSchema);
-
-export type Exemplar = z.infer<typeof ExemplarBaseSchema>;
-
-export const ExemplarsIndexSchema = z.object({
-  exemplars: z.array(ExemplarSchema),
-});
-
-export const MotionAssetSchema = z.object({
-  id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "Motion id must be kebab-case."),
-  name: z.string().min(1),
-  category: z.string().min(1).optional(),
-  description: z.string().min(1),
-  specimen: RenderTargetSchema.optional(),
-  duration: z.string().min(1).optional(),
-  easing: z.string().min(1).optional(),
-  reducedMotion: z.string().min(1).optional(),
-  props: z.array(AssetPropSchema).default([]),
-  usage: AssetUsageSchema.optional(),
-  related: z.array(z.string().min(1)).default([]),
-});
-
-export type MotionAsset = z.infer<typeof MotionAssetSchema>;
-
-export const MotionsIndexSchema = z.object({
-  motions: z.array(MotionAssetSchema),
-});
+/**
+ * The single homogeneous Design Asset model (D4). It replaces the four parallel
+ * `ProductComponentSchema` / `PatternSchema` / `ExemplarSchema` / `MotionAssetSchema`
+ * entities while preserving the full optional metadata surface across all 14 extension fields.
+ */
+export const DesignAssetSchema = z.preprocess(
+  normalizeDesignAssetInput,
+  z.object({
+    id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "Asset id must be kebab-case."),
+    collectionId: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "Collection id must be kebab-case."),
+    name: z.string().min(1),
+    category: z.string().min(1).optional(),
+    description: z.string().min(1),
+    sourceFile: z.string().min(1).optional(),
+    specimen: RenderTargetSchema.optional(),
+    props: z.array(AssetPropSchema).default([]),
+    slots: z.array(PatternSlotSchema).default([]),
+    triggers: z.array(z.string().min(1)).default([]),
+    components: z.array(z.string().min(1)).default([]),
+    patterns: z.array(z.string().min(1)).default([]),
+    route: z.string().min(1).optional(),
+    duration: z.string().min(1).optional(),
+    easing: z.string().min(1).optional(),
+    reducedMotion: z.string().min(1).optional(),
+    usage: AssetUsageSchema.optional(),
+    motion: z.array(z.string().min(1)).default([]),
+    responsive: z.array(z.string().min(1)).default([]),
+    keyboard: z.array(z.string().min(1)).default([]),
+    a11y: z.array(z.string().min(1)).default([]),
+    related: z.array(z.string().min(1)).default([]),
+  }),
+);
+export type DesignAsset = z.infer<typeof DesignAssetSchema>;
 
 export const DdrStatusSchema = z.enum(["Proposed", "Accepted", "Superseded"]);
 
@@ -621,30 +572,13 @@ export const DdrIndexSchema = z.object({
   ddrs: z.array(DdrSchema),
 });
 
-export const DesignAssetSchema = z.object({
-  id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "Asset id must be kebab-case."),
-  collectionId: z.string().regex(/^[a-z0-9][a-z0-9-]*$/),
-  name: z.string().min(1),
-  category: z.string().min(1).optional(),
-  description: z.string().min(1),
-  specimen: RenderTargetSchema.optional(),
-  sourceFile: z.string().min(1).optional(),
-  usage: AssetUsageSchema.optional(),
-  related: z.array(z.string().min(1)).default([]),
-});
-export type DesignAsset = z.infer<typeof DesignAssetSchema>;
-
 export interface DesignSystemSnapshot {
   manifest: DesignSystemManifest;
   collections?: DesignCollection[];
   foundation: Foundation & { principlesMarkdown: string };
   perceptual?: PerceptualPatterns;
   tokens: DtcgTokenGroup;
-  components: ProductComponent[];
-  patterns: Pattern[];
-  exemplars: Exemplar[];
-  motions: MotionAsset[];
-  assets?: DesignAsset[];
+  assets: DesignAsset[];
   ddrs: Ddr[];
   glossary?: GlossaryTerm[];
   experiments?: ExperimentNote[];

@@ -11,7 +11,8 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit && tsc -p tsconfig.runtime.json --noEmit",
+    "test": "vitest run --root ../.. packages/core/tests"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^1.9.0",
@@ -29,7 +30,6 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "semver": "^7.8.6",
-    "source-map-js": "^1.2.4",
     "tailwindcss": "^4.3.5",
     "zod": "^4.6.7"
   },

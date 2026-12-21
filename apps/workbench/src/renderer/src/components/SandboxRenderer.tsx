@@ -9,6 +9,7 @@ import {
 } from "react";
 import { tCurrent } from "@/i18n/core";
 import type { DomNodeSnapshot, RenderMode, RenderTarget } from "../../../shared/ipc-types";
+import { shouldPostSetProps } from "./sandbox-props-sync";
 
 export interface SandboxSelectedElement {
   selector: string;
@@ -65,6 +66,8 @@ export interface SandboxRendererHandle {
   reload: () => void;
   reloadCss: () => void;
   setProps: (props: Record<string, unknown>) => void;
+  tourHighlight: (ref: string, narrate?: string) => void;
+  tourClear: () => void;
   collectDomSnapshot: () => Promise<DomNodeSnapshot[]>;
   agentSnapshot: () => Promise<{ available: boolean; items: AgentSnapshotItem[]; error?: string }>;
   agentAct: (steps: AgentActStep[]) => Promise<{ ok: boolean; result?: unknown; error?: string }>;
@@ -122,6 +125,7 @@ export interface SandboxRendererProps {
   onConsoleError?: (message: string) => void;
   onRenderError?: (payload: { file: string; error: string }) => void;
   onRequestAgentFix?: (payload: { file: string; error: string }) => void;
+  onTourStepError?: (payload: { ref: string; message: string }) => void;
   onNavigate?: (payload: {
     to: string;
     props?: Record<string, unknown>;
@@ -193,6 +197,7 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
       onConsoleError,
       onRenderError,
       onRequestAgentFix,
+      onTourStepError,
       onNavigate,
       onNavigateBack,
       onNavigateIntent,
@@ -215,7 +220,11 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
     >(new Map());
 
     const livePropsRef = useRef<Record<string, unknown>>(target?.props ?? {});
-    livePropsRef.current = target?.props ?? {};
+    if (target !== undefined) {
+      livePropsRef.current = target.props ?? {};
+    }
+    const hasManagedTargetRef = useRef(target !== undefined);
+    hasManagedTargetRef.current = target !== undefined;
 
     const modeRef = useRef<RenderMode>(mode);
     modeRef.current = mode;
@@ -247,6 +256,7 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
       onConsoleError,
       onRenderError,
       onRequestAgentFix,
+      onTourStepError,
       onNavigate,
       onNavigateBack,
       onNavigateIntent,
@@ -263,6 +273,7 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
       onConsoleError,
       onRenderError,
       onRequestAgentFix,
+      onTourStepError,
       onNavigate,
       onNavigateBack,
       onNavigateIntent,
@@ -311,7 +322,11 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
     );
 
     const syncRuntimeState = useCallback(() => {
-      postToFrame({ type: "set-props", props: livePropsRef.current });
+      // Direct `src` mounts (e.g. built-in DsLanguageBoard) receive their initial props from the
+      // generated HTML shell; never overwrite them with an empty set-props payload.
+      if (shouldPostSetProps(hasManagedTargetRef.current, livePropsRef.current)) {
+        postToFrame({ type: "set-props", props: livePropsRef.current });
+      }
       postToFrame({ type: "set-mode", mode: modeRef.current });
       postToFrame({ type: "set-interaction-mode", mode: interactionModeRef.current });
       postToFrame({
@@ -335,7 +350,19 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
         },
         setProps: (props) => {
           livePropsRef.current = props;
-          postToFrame({ type: "set-props", props });
+          if (shouldPostSetProps(hasManagedTargetRef.current, props)) {
+            postToFrame({ type: "set-props", props });
+          }
+        },
+        tourHighlight: (ref, narrate) => {
+          postToFrame({
+            type: "tour-highlight",
+            ref,
+            ...(narrate ? { narrate } : {}),
+          });
+        },
+        tourClear: () => {
+          postToFrame({ type: "tour-clear" });
         },
         collectDomSnapshot: () => {
           const targetWindow = iframeRef.current?.contentWindow;
@@ -432,11 +459,14 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
     }, [resolvedBaseSrc, reloadNonce]);
 
     // Stream live props updates via postMessage without reloading the iframe
+    const hasManagedTarget = target !== undefined;
     const propsKey = JSON.stringify(target?.props ?? {});
     useEffect(() => {
       void propsKey;
-      postToFrame({ type: "set-props", props: livePropsRef.current });
-    }, [propsKey, postToFrame]);
+      if (hasManagedTarget) {
+        postToFrame({ type: "set-props", props: livePropsRef.current });
+      }
+    }, [propsKey, postToFrame, hasManagedTarget]);
 
     useEffect(() => {
       postToFrame({ type: "set-mode", mode });
@@ -604,6 +634,18 @@ export const SandboxRenderer = forwardRef<SandboxRendererHandle, SandboxRenderer
           case "request-agent-fix": {
             if (typeof data.file === "string" && typeof data.error === "string") {
               callbacksRef.current.onRequestAgentFix?.({ file: data.file, error: data.error });
+            }
+            break;
+          }
+          case "step-error": {
+            if (typeof data.ref === "string") {
+              callbacksRef.current.onTourStepError?.({
+                ref: data.ref,
+                message:
+                  typeof data.message === "string"
+                    ? data.message
+                    : `Tour target "${data.ref}" was not found.`,
+              });
             }
             break;
           }

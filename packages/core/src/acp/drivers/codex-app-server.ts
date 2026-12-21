@@ -9,7 +9,7 @@ import {
   type ProviderModelChoice,
   type ProviderProbeSnapshot,
 } from "../adapters.js";
-import type { AgentPermissionMode, AgentSandboxPolicy } from "../sandbox-guard.js";
+import type { AgentSandboxPolicy } from "../sandbox-guard.js";
 import { classifySubagentToolCall } from "./subagent-classifier.js";
 import {
   type AcpConfigOptionView,
@@ -648,7 +648,7 @@ export class CodexAppServerDriverSession implements AgentDriverSession {
           "thread/start",
           {
             cwd: this.cwd,
-            sandbox: policies.isReadOnly ? "read-only" : "workspace-write",
+            sandbox: "workspace-write",
             approvalPolicy: policies.approvalPolicy,
             ...(this.selectedModel ? { model: this.selectedModel } : {}),
           },
@@ -690,24 +690,11 @@ export class CodexAppServerDriverSession implements AgentDriverSession {
   }
 
   private buildCodexPolicies() {
-    const isReadOnly = Boolean(
-      this.sandboxPolicy?.isBaseline || this.sandboxPolicy?.permissionMode === "ask",
-    );
-    const approvalPolicy =
-      this.sandboxPolicy?.permissionMode === "auto" && !isReadOnly ? "never" : "untrusted";
     const writableRoots = this.sandboxPolicy?.allowedWriteRoots?.length
       ? this.sandboxPolicy.allowedWriteRoots
       : [this.cwd];
-    const sandboxPolicy = isReadOnly
-      ? { type: "readOnly" as const }
-      : { type: "workspaceWrite" as const, writableRoots, networkAccess: true };
-    return { isReadOnly, approvalPolicy, sandboxPolicy };
-  }
-
-  setPermissionMode(mode: AgentPermissionMode): void {
-    if (this.sandboxPolicy) {
-      this.sandboxPolicy.permissionMode = mode;
-    }
+    const sandboxPolicy = { type: "workspaceWrite" as const, writableRoots, networkAccess: true };
+    return { approvalPolicy: "untrusted", sandboxPolicy };
   }
 
   setSandboxPolicy(policy: AgentSandboxPolicy): void {

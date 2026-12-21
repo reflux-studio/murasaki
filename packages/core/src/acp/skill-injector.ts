@@ -31,16 +31,20 @@ const MURASAKI_AGENTS_MD_MARKER = "<!-- murasaki:managed-agents-md -->";
 const MURASAKI_AGENTS_MD_CONTENT = `${MURASAKI_AGENTS_MD_MARKER}
 # Murasaki Workspace Rules
 
-You operate inside a single linear workspace for this Project or Design System:
-- \`main/\`: Editable workspace root for the active Project or Design System.
-  - Project Monorepo layout: \`workspace.json\` (\`apps[]\` with explicit \`targets\` & \`designSystems[]\`), \`canvas.json\` (unified multi-app canvas), \`apps/<appId>/src/pages/\`, \`packages/<pkg>/\` (\`@packages/*\`), and optional local \`design-systems/<dsId>/\`.
-  - Design System layout: \`ds.json\`, \`tokens.json\`, \`foundation/\`, and extensible \`collections/<colId>/\` (default: \`components\`, \`patterns\`, \`exemplars\`, \`motions\`, plus custom collections).
-- \`design-systems/\` (sibling to \`main/\`): Pinned external Design System snapshots (READ-ONLY).
+You operate directly inside a single Workspace root:
+- \`workspace.json\` (\`apps[]\` with explicit \`targets\` & \`designSystems[]\`), \`canvas.json\` (unified multi-app canvas), \`apps/<appId>/src/pages/\`, \`packages/<pkg>/\` (\`@packages/*\`), and optional local \`design-systems/<dsId>/\`.
+- Design System layout: \`ds.json\`, \`tokens/\`, \`foundation/\`, and extensible \`collections/<colId>/\` (default: \`components\`, \`patterns\`, \`exemplars\`, \`motions\`, plus custom collections).
 
 ## Workflow & Editing
 - Start by following the \`using-murasaki\` skill to route between lightweight tweaks and the full design engineering workflow (\`design-discover\` -> \`design-architect\` -> \`design-craft\` -> \`design-audit\` -> Human UAT -> \`design-distill\`, with \`design-revise\` for rework).
-- Use your native file tools (\`Read\`, \`Edit\`, \`Write\`, \`Glob\`, \`Grep\`) directly inside \`main/\`.
+- Use your native file tools (\`Read\`, \`Edit\`, \`Write\`, \`Glob\`, \`Grep\`) directly inside the workspace root.
+- On the first build round of a newly created workspace, refine \`workspace.json#name\` into a concise 4–14 character formal title in the same step you first edit the workspace.
+- Always split distinct screens/pages into separate TSX files under \`apps/<appId>/src/pages/\` registered as individual frames in \`canvas.json\`; NEVER simulate multi-page flows inside a single frame via internal React \`useState\` page switching.
 - Never run raw \`git\` commands. When ready to record a milestone after human UAT approval, call \`murasaki_commit\` (which always requests inline human confirmation).
+
+## Turn Boundaries (HARD)
+- After rendering 2-3 direction collages or deck cover directions in a \`choose: true\` Canvas group, STOP and end your turn immediately so the user can pick on the Canvas; NEVER self-select \`recommend\` or build full pages/decks in the same turn.
+- STOP for Human UAT and end your turn; NEVER call \`design-distill\`, \`murasaki_commit\`, or \`murasaki_ds_publish\` before explicit user UAT approval.
 
 ## Live Preview & Page Health Check
 - After UI edits, inspect the live rendered page via Murasaki MCP tools: \`preview_console\`, \`preview_screenshot\`, \`preview_inspect\`, \`preview_interact\`, and \`murasaki_check_page\`.

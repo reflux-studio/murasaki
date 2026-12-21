@@ -11,7 +11,7 @@ import {
   RefreshCwIcon,
   RotateCcwIcon,
   SparklesIcon,
-  Trash2Icon,
+  UploadCloudIcon,
   WrenchIcon,
 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
@@ -172,7 +172,7 @@ function describeToolHumanReadable(
   if (lower.includes("murasaki_inspect")) {
     return {
       verb: running ? "正在查看" : "已查看",
-      detail: pickStr("designSystemId", "projectId", "kind") || "工作区信息",
+      detail: pickStr("workspaceId", "designSystemId", "kind") || "工作区信息",
     };
   }
   if (lower.includes("murasaki_commit")) {
@@ -250,6 +250,37 @@ function parseCanvasChoiceCard(text: string): ParsedCanvasChoiceCard | null {
     return null;
   }
   return null;
+}
+
+function getIntentCardMeta(intent: AcpChatMessage["intent"]): {
+  label: string;
+  icon: ReactNode;
+} | null {
+  if (!intent || intent.type === "chat") return null;
+  switch (intent.type) {
+    case "review-comments":
+      return {
+        label: `处理 ${intent.commentIds.length} 条评论`,
+        icon: <MessageSquareIcon className="size-3.5" />,
+      };
+    case "commit-milestone":
+      return {
+        label: "发起定稿",
+        icon: <CheckCircle2Icon className="size-3.5" />,
+      };
+    case "publish-ds":
+      return {
+        label: "发布设计体系",
+        icon: <UploadCloudIcon className="size-3.5" />,
+      };
+    case "fix-issue":
+      return {
+        label: "体检修复",
+        icon: <WrenchIcon className="size-3.5" />,
+      };
+    default:
+      return null;
+  }
 }
 
 function resolveOrderedParts(msg: AcpChatMessage): AcpMessagePart[] {
@@ -542,33 +573,6 @@ export function ChatTimeline({
     let label = msg.text;
 
     switch (msg.markerKind) {
-      case "draft_opened":
-        icon = <GitBranchIcon className="size-3.5 text-primary" />;
-        label = t("acp.markerOpened", {
-          title: msg.markerMeta?.title ?? msg.markerMeta?.draftId ?? msg.text,
-        });
-        break;
-      case "draft_switched":
-        icon = <GitBranchIcon className="size-3.5" />;
-        label = msg.markerMeta?.draftId
-          ? t("acp.markerSwitched", {
-              title: msg.markerMeta?.title ?? msg.markerMeta.draftId,
-            })
-          : t("acp.markerSwitchedMain");
-        break;
-      case "draft_finalized":
-        icon = <CheckCircle2Icon className="size-3.5 text-live" />;
-        label = t("acp.markerFinalized", {
-          title: msg.markerMeta?.title ?? msg.markerMeta?.draftId ?? "",
-          tag: msg.markerMeta?.versionTag ?? "",
-        });
-        break;
-      case "draft_discarded":
-        icon = <Trash2Icon className="size-3.5 text-muted-foreground" />;
-        label = t("acp.markerDiscarded", {
-          title: msg.markerMeta?.title ?? msg.markerMeta?.draftId ?? "",
-        });
-        break;
       case "harness_switched":
         icon = <SparklesIcon className="size-3.5" />;
         label = t("acp.markerHarnessSwitched", { name: msgAdapterName });
@@ -675,31 +679,97 @@ export function ChatTimeline({
               </MessageScrollerItem>
             );
           }
-          const intentBadgeLabel =
-            msg.intent?.type === "review-comments"
-              ? `处理 ${msg.intent.commentIds.length} 条评论`
-              : msg.intent?.type === "commit-milestone"
-                ? "发起定稿"
-                : msg.intent?.type === "publish-ds"
-                  ? "发布设计体系"
-                  : msg.intent?.type === "fix-issue"
-                    ? "体检修复"
-                    : null;
+          const intentCard = getIntentCardMeta(msg.intent);
           const echoedAttachments = msg.attachments ?? [];
           const echoedElements = msg.elements ?? [];
+
+          if (intentCard) {
+            return (
+              <MessageScrollerItem key={msg.id} scrollAnchor={isLastMessage}>
+                <div className="group/message rounded-xl border bg-card p-3 shadow-2xs">
+                  <div className="flex items-start gap-2.5">
+                    <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg border bg-muted/50 text-muted-foreground">
+                      {intentCard.icon}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="inline-flex items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[10.5px] font-medium text-primary">
+                          <span>{intentCard.label}</span>
+                        </span>
+                      </div>
+                      <p
+                        data-selectable="true"
+                        className="mt-1.5 text-[12.5px] leading-relaxed whitespace-pre-wrap text-muted-foreground select-text"
+                      >
+                        {msg.text}
+                      </p>
+                      {echoedElements.length > 0 && (
+                        <div className="mt-2 flex flex-wrap gap-1">
+                          {echoedElements.map((el) => {
+                            const elLabel = el.sourceFile
+                              ? `${el.sourceFile.split("/").pop()}:${el.sourceLine ?? 1}`
+                              : (el.componentName ?? el.selector);
+                            return (
+                              <span
+                                key={`${el.selector}:${el.sourceFile ?? ""}:${el.sourceLine ?? 0}`}
+                                title={el.selector}
+                                className="inline-flex max-w-44 items-center gap-1 rounded-full border border-selection/30 bg-selection/10 px-2 py-0.5 font-mono text-[10.5px] text-selection"
+                              >
+                                <CrosshairIcon className="size-2.5 shrink-0" />
+                                <span className="truncate">{elLabel}</span>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+                      {echoedAttachments.length > 0 && (
+                        <AttachmentMediaGallery
+                          compact
+                          className="mt-2 pb-0.5"
+                          items={echoedAttachments.map((att) => ({
+                            id: att.id,
+                            label: att.name,
+                            path: att.path,
+                            mimeType: att.mimeType,
+                            kind: att.kind === "image" ? "image" : "file",
+                          }))}
+                        />
+                      )}
+                    </div>
+                  </div>
+                  {!isTurnBusy && (
+                    <div className="mt-2 flex items-center gap-1 opacity-0 transition-opacity group-hover/message:opacity-100 focus-within:opacity-100">
+                      <button
+                        type="button"
+                        onClick={() => void onRollback(msg.id)}
+                        title={t("acp.rollbackTooltip")}
+                        className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[10.5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                      >
+                        <RotateCcwIcon className="size-2.5" />
+                        {t("acp.rollbackBtn")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void onRetry(msg.id)}
+                        title={t("acp.retryTooltip")}
+                        className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[10.5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                      >
+                        <RefreshCwIcon className="size-2.5" />
+                        {t("acp.retryBtn")}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </MessageScrollerItem>
+            );
+          }
 
           return (
             <MessageScrollerItem key={msg.id} scrollAnchor={isLastMessage}>
               <Message align="end">
                 <MessageContent className="gap-1">
-                  {(intentBadgeLabel || echoedElements.length > 0) && (
+                  {echoedElements.length > 0 && (
                     <div className="flex flex-wrap justify-end gap-1 pb-0.5">
-                      {intentBadgeLabel && (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[10.5px] font-medium text-primary">
-                          <MessageSquareIcon className="size-2.5" />
-                          <span>{intentBadgeLabel}</span>
-                        </span>
-                      )}
                       {echoedElements.map((el) => {
                         const elLabel = el.sourceFile
                           ? `${el.sourceFile.split("/").pop()}:${el.sourceLine ?? 1}`

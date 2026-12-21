@@ -3,10 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  DesignSystemService,
   PageCheckService,
   PreviewRuntimeManager,
-  ProjectService,
+  WorkspaceService,
+  writeStarterLocalDesignSystem,
 } from "../src/index.js";
 
 const tempHomes: string[] = [];
@@ -36,19 +36,17 @@ afterEach(async () => {
 describe("PageCheckService: Objective Floor / Reflex / Delta Sensor (TC-07..TC-09)", () => {
   it("detects static reflex slop signals (hex hardcodes, raw buttons, banned fonts, placeholder copy) and unregistered components with graceful runtime fallback", async () => {
     const homeDir = await createTempHome();
-    const dsService = new DesignSystemService({ homeDir });
-    await dsService.init({ id: "chk-ds", name: "Check DS" });
-    await dsService.release("chk-ds", { version: "0.1.0" });
-
-    const projectService = new ProjectService({ homeDir, designSystemService: dsService });
-    const proj = await projectService.init({
-      id: "chk-app",
-      name: "Check App",
-      designSystemId: "chk-ds",
+    const workspaceService = new WorkspaceService({ homeDir });
+    const ws = await workspaceService.init({ id: "chk-app", name: "Check App" });
+    await writeStarterLocalDesignSystem(path.join(ws.sandboxPath, "design-systems", "chk-ds"), {
+      id: "chk-ds",
+      name: "Check DS",
+      description: "Local design system for page check",
     });
+    await workspaceService.createApp("chk-app", { id: "main", name: "Check App" });
 
     await writeFile(
-      path.join(proj.sandboxPath, "apps", "main", "src", "pages", "SloppyPage.tsx"),
+      path.join(ws.sandboxPath, "apps", "main", "src", "pages", "SloppyPage.tsx"),
       [
         "function MysteryWidget() { return <div>Unregistered</div>; }",
         "export function SloppyPage() {",
@@ -65,9 +63,9 @@ describe("PageCheckService: Objective Floor / Reflex / Delta Sensor (TC-07..TC-0
       "utf8",
     );
 
-    const checker = new PageCheckService({ homeDir, projectService });
+    const checker = new PageCheckService({ homeDir, workspaceService });
     const report = await checker.checkPage({
-      projectId: "chk-app",
+      workspaceId: "chk-app",
       skipRuntime: true,
       runTypecheck: false,
     });
@@ -82,19 +80,17 @@ describe("PageCheckService: Objective Floor / Reflex / Delta Sensor (TC-07..TC-0
 
   it("detects live horizontal overflow, broken images, and low-contrast text via Playwright", async () => {
     const homeDir = await createTempHome();
-    const dsService = new DesignSystemService({ homeDir });
-    await dsService.init({ id: "live-ds", name: "Live DS" });
-    await dsService.release("live-ds", { version: "0.1.0" });
-
-    const projectService = new ProjectService({ homeDir, designSystemService: dsService });
-    const proj = await projectService.init({
-      id: "live-app",
-      name: "Live App",
-      designSystemId: "live-ds",
+    const workspaceService = new WorkspaceService({ homeDir });
+    const ws = await workspaceService.init({ id: "live-app", name: "Live App" });
+    await writeStarterLocalDesignSystem(path.join(ws.sandboxPath, "design-systems", "live-ds"), {
+      id: "live-ds",
+      name: "Live DS",
+      description: "Local design system for live page check",
     });
+    await workspaceService.createApp("live-app", { id: "main", name: "Live App" });
 
     await writeFile(
-      path.join(proj.sandboxPath, "apps", "main", "src", "pages", "HomePage.tsx"),
+      path.join(ws.sandboxPath, "apps", "main", "src", "pages", "HomePage.tsx"),
       [
         "export function HomePage() {",
         "  return (",
@@ -112,14 +108,13 @@ describe("PageCheckService: Objective Floor / Reflex / Delta Sensor (TC-07..TC-0
 
     const previewManager = new PreviewRuntimeManager({
       homeDir,
-      designSystemService: dsService,
-      projectService,
+      workspaceService,
     });
     managersToCleanup.push(previewManager);
 
-    const checker = new PageCheckService({ homeDir, projectService, previewManager });
+    const checker = new PageCheckService({ homeDir, workspaceService, previewManager });
     const report = await checker.checkPage({
-      projectId: "live-app",
+      workspaceId: "live-app",
       route: "/",
       viewports: [{ name: "narrow", width: 390, height: 844 }],
       runTypecheck: false,

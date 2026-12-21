@@ -218,6 +218,24 @@ const DEFAULT_ADAPTERS: AgentAdapterSpec[] = [
     description: "Connect to Gemini CLI ACP server over stdio.",
     builtin: true,
   },
+  {
+    id: "minimax-code",
+    name: "MiniMax Code",
+    protocol: "acp",
+    command: "mcode",
+    candidateCommands: ["mcode", "minimax-code"],
+    args: ["acp"],
+    distribution: {
+      binary: { commands: ["mcode", "minimax-code"], args: ["acp"] },
+    },
+    localAuthHint: {
+      commands: ["mcode", "minimax-code"],
+      homeDirs: [".minimax", ".minimax-code"],
+      envVars: ["MINIMAX_API_KEY"],
+    },
+    description: "Connect to local MiniMax Code ACP server (`mcode acp`) over stdio.",
+    builtin: true,
+  },
 ];
 
 export const CLAUDE_CURATED_MODELS: ProviderModelChoice[] = [
@@ -324,6 +342,7 @@ export function getDefaultExtraBinDirs(): string[] {
   dirs.push(
     path.join(home, ".local", "bin"),
     path.join(home, ".claude", "local"),
+    path.join(home, ".minimax-code", "bin"),
     path.join(home, ".npm-global", "bin"),
     path.join(home, ".bun", "bin"),
     path.join(home, ".pnpm"),

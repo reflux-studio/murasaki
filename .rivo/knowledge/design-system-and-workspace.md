@@ -19,10 +19,9 @@
   5. `Exemplar`（标杆参考页索引）
   6. 伴生记录：`DDR`（设计决策记录）与项目级 `ExceptionLedger`（特例台账）。
 
-### 3. 当前版本控制、审计与治理现状（待重构）
-- **当前改稿模型**：`DraftService`（`packages/core/src/draft/service.ts`）使用独立 Git worktree（`drafts/<draftId>/`）配合 `semantic-merge.ts` 实现 `1 改稿 = 1 Commit = 1 Tag`，`ReviewDiffService` 提供 V1/V2 并排对比。
-- **当前审计实现**：`AuditService` + `analyzer.ts`（`packages/core/src/audit/`）目前为纯静态 Babel/PostCSS 正则检查（裸色值、裸 px、裸 `<button>` 硬阻断）与简单文件对比 `dsDelta`。
-- **当前治理流**：`GovernanceService`（`packages/core/src/governance/service.ts`）维护 `proposals.json` 的 `Proposed → Accepted/Rejected` 审批流与 `exceptions.json` 复现提醒。
+### 3. 线性时间轴与确定性体检现状
+- **线性时间轴**：已移除早期 `DraftService` worktree、`semantic-merge`、`ReviewDiffService` 与 `GovernanceService`；统一由 `TimelineService`（`packages/core/src/timeline/service.ts`）管理单工作区结构化里程碑定稿（`murasaki_commit`）与轮次前非侵入式自动快照（`refs/murasaki/checkpoints/*`），真实 `.git` 目录外置到 `<homeDir>/git-stores/`。
+- **页面体检传感器**：`PageCheckService`（`packages/core/src/audit/page-check-service.ts`）结合 Playwright 真实渲染诊断与静态反 Slop 规则，输出 `floor`、`reflex`、`delta` 三层客观事实。
 
 ## 约束与设计理由
 
@@ -31,10 +30,12 @@
 
 ## 变更与运维（含已知缺口）
 
-- 关键测试：`packages/core/tests/ds-transaction.test.ts`、`packages/core/tests/trash-lifecycle.test.ts`、`packages/core/tests/draft-lifecycle-v2.test.ts`、`packages/core/tests/audit-and-governance.test.ts`。
-- **已知缺口**：当前 Worktree 改稿、三路合并、Diff 对比与企业级提案审批流为早期团队协作假设引入，在单人设计工作流下复杂度过高；静态 `analyzer.ts` 无法检查真实渲染质量与 AI Slop。以上已在 `.rivo/issues/linear-studio-reset/` 中立项重构。
+- 关键测试：`packages/core/tests/ds-transaction.test.ts`、`packages/core/tests/trash-lifecycle.test.ts`、`packages/core/tests/timeline.test.ts`、`packages/core/tests/page-check.test.ts`。
+- **已知缺口**：顶层仍残留 `Project` 与 `DesignSystem` 双实体目录及双轨发版库（`store/ds` vs `registry/design-systems`），已在 `.rivo/issues/unified-workspace-convergence/` 立项统一为单一 `Workspace` 模型。
 
 ## 演进来源
 
 - `2026-11-core-and-ds-foundation` 独立版本化设计体系与确定性内核原语（2026-11）：[归档](../archived/2026-11-core-and-ds-foundation/)
 - `2026-12-draft-isolation-and-prompt-first` 独立资产改稿、三档权限与 Prompt-First 体验（2026-12）：[归档](../archived/2026-12-draft-isolation-and-prompt-first/)
+- `2026-12-linear-studio-reset` 单一工作区线性时间轴、外置 Git 与设计体系感知性模式（2026-12）：[归档](../archived/2026-12-linear-studio-reset/)
+- `2026-12-unified-canvas-ux-reset` & `2026-12-multi-app-and-ds` 统一画布、多端 App 与扩展集合阶段迭代（2026-12，未完项已并入 `unified-workspace-convergence`）：[归档 A](../archived/2026-12-unified-canvas-ux-reset/)、[归档 B](../archived/2026-12-multi-app-and-ds/)

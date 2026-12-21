@@ -1,6 +1,6 @@
 # B2B Admin 10-Page Benchmark (Seam 3)
 
-100% self-authored, sanitized B-end baseline repository for evaluating Murasaki's 1-to-N design engineering workflow and 6 curated Skills.
+100% self-authored, sanitized B-end baseline repository for evaluating Murasaki's 1-to-N design engineering workflow and 10 curated Skills.
 
 ## Baseline Contents
 
@@ -11,7 +11,7 @@
   - **Patterns**: `crud-list-page`, `destructive-confirm-modal`.
   - **Exemplars**: `orders-list` (`src/pages/OrdersListPage.tsx`), `workspace-settings` (`src/pages/WorkspaceSettingsPage.tsx`).
   - **Accepted DDRs**: `ddr-0001` (header primary action right-aligned), `ddr-0002` (horizontal filter bar above table).
-- **Pure-UI Project (`b2b-admin-app`)**: 10 sanitized B-end pages:
+- **Unified Workspace (`b2b-admin-app`)**: 10 sanitized B-end pages:
   1. `DashboardPage.tsx`
   2. `OrdersListPage.tsx`
   3. `OrderDetailPage.tsx`
@@ -33,7 +33,7 @@ node benchmarks/b2b-admin-10pages/reset.mjs /tmp/murasaki-benchmark
 
 ## Seam 3 Evaluation Scenario (Claude Code + Murasaki MCP)
 
-1. Run `ds-extract` against `benchmarks/b2b-admin-10pages/production-repo` or start from the seeded `b2b-admin-app` baseline.
-2. **Requirement #11**: Ask for an edit page/flow with >5 fields (requiring a `Drawer` absent from `b2b-admin-ds@0.1.0`). Verify Agent invokes `ds-author` to propose `Drawer` + `entity-edit-drawer`, promotes to `v0.2.0`, upgrades `b2b-admin-app`, assembles `Page11`, and passes `Baseline Audit` + `design-audit`.
+1. Run `design-extract` against `benchmarks/b2b-admin-10pages/production-repo` or start from the seeded `b2b-admin-app` baseline.
+2. **Requirement #11**: Ask for an edit page/flow with >5 fields (requiring a `Drawer` absent from `b2b-admin-ds@0.1.0`). Verify the Agent invokes `design-distill` to propose `Drawer` + `entity-edit-drawer`, publishes `v0.2.0`, upgrades `b2b-admin-app`, assembles `Page11`, and passes `Baseline Audit` + `design-audit`.
 3. **Explicit Promote**: Submit and confirm a new `Accepted` `DDR` (`ddr-0003`: >5 field entity edits use `640px` `Drawer`) -> `v0.3.0`.
 4. **Requirement #12**: Request a 12th B-end entity page and verify automatic inheritance of `Drawer`, `entity-edit-drawer`, and `ddr-0003`.

@@ -1,5 +1,5 @@
 const SUBAGENT_TOOL_NAME_RE =
-  /^(?:agent|task|spawn_agent|collabagenttoolcall|invoke_subagent|subagent|subagent_fork|delegate_task)$/i;
+  /^(?:agent|task|spawn_agent|collabagenttoolcall|invoke_subagent|subagent|subagent_fork|delegate|delegation|delegate_task)$/i;
 
 export interface SubagentClassification {
   isSubagent: boolean;
@@ -22,6 +22,7 @@ function pickFirstString(rec: Record<string, unknown>, keys: string[]): string |
  * - Codex: `spawn_agent`, `collabAgentToolCall`
  * - Antigravity (`agy acp`): `invoke_subagent`
  * - DeepSeek Harness (`dsh --profile acp`): `subagent`, `subagent_fork`
+ * - MiniMax Code (`mcode acp`): `delegate`, `delegation`
  * - OpenCode: `task`
  */
 export function classifySubagentToolCall(

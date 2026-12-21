@@ -1,6 +1,9 @@
 import type { CSSProperties, ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import type { FrameShell, TargetPlatform } from "../../../shared/ipc-types";
+import { getShellSafeAreaStyle, WATCHOS_DEFAULT_FRAME_SIZE } from "./device-shell-model";
+
+export * from "./device-shell-model";
 
 export type DeviceCategory = "desktop" | "tablet" | "mobile" | "presentation" | "custom";
 export type DeviceShellKind = "safari" | "iphone" | "tablet" | "none";
@@ -141,143 +144,6 @@ export const DEVICE_PRESETS: DevicePreset[] = [
   },
 ];
 
-export const SHELL_LABELS: Record<FrameShell, string> = {
-  none: "无边框",
-  "macos-inset": "macOS 沉浸式",
-  "macos-window": "macOS 窗口",
-  "web-safari": "Safari 浏览器",
-  win11: "Windows 11",
-  ubuntu: "Ubuntu",
-  "ios-iphone": "iPhone",
-  ipados: "iPad",
-  android: "Android",
-  harmony: "HarmonyOS",
-  watchos: "Apple Watch",
-};
-
-/**
- * Return strictly compatible OS/device shells for a frame's declared dimensions and app targets.
- * Frame width/height are fixed by the frame itself; users only switch between compatible shells.
- */
-export function getCompatibleShellsForFrame(
-  frame?: { w: number; h: number; shell?: FrameShell } | null,
-  targets?: TargetPlatform[],
-): FrameShell[] {
-  const w = frame?.w ?? 1440;
-  const h = frame?.h ?? 900;
-  const declared = frame?.shell;
-
-  // Pure responsive / frameless apps (e.g. PPT decks, posters) only use frameless shell unless declared
-  if (targets && targets.length > 0 && targets.every((t) => t === "responsive")) {
-    return declared && declared !== "none" ? ["none", declared] : ["none"];
-  }
-
-  let shells: FrameShell[];
-
-  if (w <= 260 || declared === "watchos") {
-    shells = ["none", "watchos"];
-  } else if (
-    w <= 480 ||
-    declared === "ios-iphone" ||
-    declared === "android" ||
-    declared === "harmony"
-  ) {
-    const mobileMap: Array<{ target: TargetPlatform; shell: FrameShell }> = [
-      { target: "ios-mobile", shell: "ios-iphone" },
-      { target: "android-mobile", shell: "android" },
-      { target: "harmony-mobile", shell: "harmony" },
-    ];
-    if (targets && targets.length > 0) {
-      const targetSet = new Set(targets);
-      const matched = mobileMap.filter((e) => targetSet.has(e.target)).map((e) => e.shell);
-      shells =
-        matched.length > 0 ? ["none", ...matched] : ["none", "ios-iphone", "android", "harmony"];
-    } else {
-      shells = ["none", "ios-iphone", "android", "harmony"];
-    }
-  } else if ((w <= 1024 && h > w) || declared === "ipados") {
-    shells = ["none", "ipados"];
-  } else {
-    const desktopMap: Array<{ target: TargetPlatform; shells: FrameShell[] }> = [
-      { target: "macos-desktop", shells: ["macos-inset", "macos-window"] },
-      { target: "web-desktop", shells: ["web-safari"] },
-      { target: "win11-desktop", shells: ["win11"] },
-      { target: "ubuntu-desktop", shells: ["ubuntu"] },
-    ];
-    if (targets && targets.length > 0) {
-      const targetSet = new Set(targets);
-      const matched = desktopMap.filter((e) => targetSet.has(e.target)).flatMap((e) => e.shells);
-      shells =
-        matched.length > 0
-          ? ["none", ...matched]
-          : ["none", "macos-inset", "macos-window", "web-safari", "win11", "ubuntu"];
-    } else {
-      shells = ["none", "macos-inset", "macos-window", "web-safari", "win11", "ubuntu"];
-    }
-  }
-
-  if (declared && !shells.includes(declared)) {
-    return [...shells, declared];
-  }
-  return shells;
-}
-
-export function resolveDefaultShellForTarget(target?: TargetPlatform): FrameShell {
-  switch (target) {
-    case "macos-desktop":
-      return "macos-inset";
-    case "win11-desktop":
-      return "win11";
-    case "ubuntu-desktop":
-      return "ubuntu";
-    case "ios-mobile":
-      return "ios-iphone";
-    case "ipados-tablet":
-      return "ipados";
-    case "android-mobile":
-      return "android";
-    case "harmony-mobile":
-      return "harmony";
-    case "watchos":
-      return "watchos";
-    case "web-desktop":
-      return "web-safari";
-    case "responsive":
-      return "none";
-    default:
-      return "none";
-  }
-}
-
-/**
- * Total outer dimensions (in logical CSS px) rendered by DeviceViewportFrame for a given
- * content width/height and shell chrome, used for exact aspect-preserving fit scaling.
- */
-export function getShellOuterDimensions(
-  width: number,
-  height: number,
-  shell: FrameShell,
-): { width: number; height: number } {
-  switch (shell) {
-    case "macos-window":
-    case "ubuntu":
-      return { width, height: height + 34 };
-    case "win11":
-      return { width, height: height + 32 };
-    case "web-safari":
-      return { width, height: height + 38 };
-    case "ipados":
-      return { width: width + 28, height: height + 28 };
-    case "ios-iphone":
-    case "android":
-    case "harmony":
-    case "watchos":
-      return { width: width + 24, height: height + 24 };
-    default:
-      return { width, height };
-  }
-}
-
 export interface DeviceViewportFrameProps {
   preset: DevicePreset;
   shellOverride?: FrameShell;
@@ -332,8 +198,7 @@ export function DeviceViewportFrame({
   if (shell === "macos-inset") {
     const safeAreaStyle: CSSProperties = {
       ...(isResponsive ? {} : { width: effectiveW, height: effectiveH }),
-      ["--murasaki-safe-top" as string]: "38px",
-      ["--murasaki-traffic-light-width" as string]: "78px",
+      ...getShellSafeAreaStyle("macos-inset"),
     };
     return (
       <div
@@ -474,6 +339,7 @@ export function DeviceViewportFrame({
         {/* Digital Crown */}
         <div
           aria-hidden="true"
+          data-watch-crown="true"
           className="pointer-events-none absolute top-[26%] -right-[7px] h-10 w-[7px] rounded-r-md bg-gradient-to-b from-[#52525b] via-[#27272a] to-[#3f3f46] ring-1 ring-black/40"
         />
         {/* Side Button */}
@@ -484,8 +350,8 @@ export function DeviceViewportFrame({
         <div
           className="relative flex flex-col overflow-hidden rounded-[32px] bg-black"
           style={{
-            width: effectiveW ?? 198,
-            height: effectiveH ?? 242,
+            width: effectiveW ?? WATCHOS_DEFAULT_FRAME_SIZE.width,
+            height: effectiveH ?? WATCHOS_DEFAULT_FRAME_SIZE.height,
           }}
         >
           <div className="min-h-0 w-full flex-1">{children}</div>

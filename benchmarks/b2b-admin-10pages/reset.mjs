@@ -1,15 +1,18 @@
 import { execFile } from "node:child_process";
-import { rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import {
-  DesignSystemService,
   PageCheckService,
-  ProjectService,
+  WorkspaceService,
   writeJsonAtomic,
+  writeStarterLocalDesignSystem,
 } from "../../packages/core/dist/index.js";
 
 const execFileAsync = promisify(execFile);
+
+const BENCHMARK_WORKSPACE_ID = "b2b-admin-app";
+const BENCHMARK_DS_ID = "b2b-admin-ds";
 
 const BENCHMARK_PAGES = [
   {
@@ -105,19 +108,54 @@ function renderBenchmarkPage(page) {
   ].join("\n");
 }
 
+function renderBenchmarkButton() {
+  return [
+    'import type { ButtonHTMLAttributes, ReactNode } from "react";',
+    "",
+    "export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {",
+    '  variant?: "primary" | "secondary" | "ghost" | "destructive";',
+    "  children?: ReactNode;",
+    "}",
+    "",
+    'export function Button({ variant = "primary", children = "Button", ...rest }: ButtonProps) {',
+    "  return (",
+    "    <button",
+    '      data-murasaki-component="button"',
+    "      data-variant={variant}",
+    "      style={{",
+    '        padding: "var(--component-button-padding-y) var(--component-button-padding-x)",',
+    '        borderRadius: "var(--component-button-radius)",',
+    "      }}",
+    "      {...rest}",
+    "    >",
+    "      {children}",
+    "    </button>",
+    "  );",
+    "}",
+    "",
+  ].join("\n");
+}
+
 export async function resetBenchmark(homeDir) {
   const resolvedHome = path.resolve(homeDir);
   await rm(resolvedHome, { recursive: true, force: true });
 
-  const dsService = new DesignSystemService({ homeDir: resolvedHome });
-  const dsSummary = await dsService.init({
-    id: "b2b-admin-ds",
+  const workspaceService = new WorkspaceService({ homeDir: resolvedHome });
+  const workspace = await workspaceService.init({
+    id: BENCHMARK_WORKSPACE_ID,
+    name: "B2B Admin Console",
+    description: "10-page sanitized pure-UI benchmark application",
+  });
+
+  const dsDir = path.join(workspace.sandboxPath, "design-systems", BENCHMARK_DS_ID);
+  await writeStarterLocalDesignSystem(dsDir, {
+    id: BENCHMARK_DS_ID,
     name: "B2B Admin Design System",
     description: "10-page B-end baseline design system (deliberately without Drawer at v0.1.0)",
   });
 
-  // Seed Patterns (no Drawer pattern yet), Exemplars, and Accepted DDRs
-  await writeJsonAtomic(path.join(dsSummary.sandboxPath, "patterns", "index.json"), {
+  // Seed Patterns (no Drawer pattern yet), Exemplars, and Accepted DDRs.
+  await writeJsonAtomic(path.join(dsDir, "patterns", "index.json"), {
     patterns: [
       {
         id: "crud-list-page",
@@ -154,7 +192,7 @@ export async function resetBenchmark(homeDir) {
     ],
   });
 
-  await writeJsonAtomic(path.join(dsSummary.sandboxPath, "exemplars", "index.json"), {
+  await writeJsonAtomic(path.join(dsDir, "exemplars", "index.json"), {
     exemplars: [
       {
         id: "orders-list",
@@ -175,7 +213,7 @@ export async function resetBenchmark(homeDir) {
     ],
   });
 
-  await writeJsonAtomic(path.join(dsSummary.sandboxPath, "ddr", "index.json"), {
+  await writeJsonAtomic(path.join(dsDir, "ddr", "index.json"), {
     ddrs: [
       {
         id: "ddr-0001",
@@ -196,38 +234,38 @@ export async function resetBenchmark(homeDir) {
     ],
   });
 
-  const rel1 = await dsService.release("b2b-admin-ds", {
-    version: "0.1.0",
-    notes: "10-page B-end benchmark baseline without Drawer",
-  });
+  const release = await workspaceService.publishLocalDesignSystem(
+    BENCHMARK_WORKSPACE_ID,
+    BENCHMARK_DS_ID,
+    "minor",
+    {
+      title: "10-page B-end benchmark baseline without Drawer",
+      notes: "10-page B-end benchmark baseline without Drawer",
+    },
+  );
 
-  const projectService = new ProjectService({
-    homeDir: resolvedHome,
-    designSystemService: dsService,
-  });
-  const project = await projectService.init({
-    id: "b2b-admin-app",
+  await workspaceService.bindDesignSystem(BENCHMARK_WORKSPACE_ID, BENCHMARK_DS_ID, release.version);
+
+  await workspaceService.createApp(BENCHMARK_WORKSPACE_ID, {
+    id: "main",
     name: "B2B Admin Console",
-    description: "10-page sanitized pure-UI benchmark application",
-    designSystemId: "b2b-admin-ds",
-    designSystemVersion: rel1.version,
-    uiLibrary: "base-ui",
+    targets: ["web-desktop"],
+    designSystems: [BENCHMARK_DS_ID],
   });
 
-  // Replace starter HomePage with the 10 B-end baseline pages
-  await rm(path.join(project.sandboxPath, "apps", "main", "src", "pages", "HomePage.tsx"), { force: true });
-  await rm(path.join(project.sandboxPath, "src", "mocks", "home.mock.json"), { force: true });
+  const appRoot = path.join(workspace.sandboxPath, "apps", "main");
+  const pagesDir = path.join(appRoot, "src", "pages");
+  const componentsDir = path.join(appRoot, "src", "components");
+  await rm(path.join(pagesDir, "HomePage.tsx"), { force: true });
+  await mkdir(componentsDir, { recursive: true });
+  await writeFile(path.join(componentsDir, "Button.tsx"), renderBenchmarkButton(), "utf8");
 
   for (const page of BENCHMARK_PAGES) {
-    await writeFile(
-      path.join(project.sandboxPath, "apps", "main", "src", "pages", page.file),
-      renderBenchmarkPage(page),
-      "utf8",
-    );
+    await writeFile(path.join(pagesDir, page.file), renderBenchmarkPage(page), "utf8");
   }
 
   await writeFile(
-    path.join(project.sandboxPath, "apps", "main", "src", "App.tsx"),
+    path.join(appRoot, "src", "App.tsx"),
     [
       'import { OrdersListPage } from "./pages/OrdersListPage";',
       "",
@@ -239,18 +277,18 @@ export async function resetBenchmark(homeDir) {
     "utf8",
   );
 
-  const gitDir = projectService.homeStore.getGitStoreDir("project", project.id);
-  const gitBaseArgs = ["--git-dir", gitDir, "--work-tree", project.sandboxPath];
-  await execFileAsync("git", [...gitBaseArgs, "add", "-A"], { cwd: project.sandboxPath });
+  const gitDir = workspaceService.homeStore.getGitStoreDir(workspace.id);
+  const gitBaseArgs = ["--git-dir", gitDir, "--work-tree", workspace.sandboxPath];
+  await execFileAsync("git", [...gitBaseArgs, "add", "-A"], { cwd: workspace.sandboxPath });
   await execFileAsync(
     "git",
     [...gitBaseArgs, "commit", "-m", "chore: seed 10 sanitized B-end baseline pages"],
-    { cwd: project.sandboxPath },
+    { cwd: workspace.sandboxPath },
   );
 
-  const pageCheckService = new PageCheckService({ homeDir: resolvedHome, projectService });
+  const pageCheckService = new PageCheckService({ homeDir: resolvedHome, workspaceService });
   const report = await pageCheckService.checkPage({
-    projectId: "b2b-admin-app",
+    workspaceId: BENCHMARK_WORKSPACE_ID,
     skipRuntime: true,
     runTypecheck: false,
   });
@@ -262,9 +300,9 @@ export async function resetBenchmark(homeDir) {
 
   return {
     homeDir: resolvedHome,
-    designSystemVersion: rel1.version,
-    projectId: project.id,
-    projectSandboxPath: project.sandboxPath,
+    designSystemVersion: release.version,
+    workspaceId: workspace.id,
+    workspaceSandboxPath: workspace.sandboxPath,
     pageCount: BENCHMARK_PAGES.length,
     auditPassed: passed,
   };

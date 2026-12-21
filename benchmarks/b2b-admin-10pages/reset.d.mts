@@ -1,8 +1,8 @@
 export interface BenchmarkSeedResult {
   homeDir: string;
   designSystemVersion: string;
-  projectId: string;
-  projectSandboxPath: string;
+  workspaceId: string;
+  workspaceSandboxPath: string;
   pageCount: number;
   auditPassed: boolean;
 }

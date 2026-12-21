@@ -1,35 +1,32 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
-  type AssetKind,
   CommentService,
   DesignCommentStatusSchema,
-  DesignSystemRegistryService,
-  DesignSystemService,
+  DesignSystemNotFoundError,
   LivePreviewDiagnostics,
   MurasakiError,
   PageCheckService,
   PreviewRuntimeManager,
-  ProjectService,
+  readRegistrySnapshot,
   resolveMurasakiHome,
-  SummaryGeneratorService,
   TimelineService,
+  VersionNotFoundError,
+  WorkspaceService,
 } from "@murasaki/core";
 import { z } from "zod";
 
-const AssetKindSchema = z.enum(["project", "design-system"]);
 const MilestoneTypeSchema = z.enum(["milestone", "page", "system", "polish", "refactor"]);
 
 export interface McpCommentsChangedEvent {
-  projectId: string;
-  draftId: string;
+  workspaceId: string;
   commentId?: string;
 }
 
 export interface McpInlineApprovalRequest {
   kind: "commit";
-  assetKind: AssetKind;
-  assetId: string;
+  workspaceId: string;
+  dsId?: string;
   title: string;
   summary: string;
   highImpact: boolean;
@@ -39,11 +36,9 @@ export interface McpInlineApprovalRequest {
 
 export interface McpTimelineChangedEvent {
   action: "committed" | "restored";
-  assetKind: AssetKind;
-  assetId: string;
+  workspaceId: string;
   sha: string;
   title?: string;
-  releasedVersion?: string;
 }
 
 export interface McpAskUserQuestionOption {
@@ -60,8 +55,7 @@ export interface McpAskUserQuestionItem {
 }
 
 export interface McpAskUserQuestionInput {
-  assetKind: AssetKind;
-  assetId: string;
+  workspaceId: string;
   title?: string;
   questions: McpAskUserQuestionItem[];
   sessionKey?: string;
@@ -91,8 +85,7 @@ export interface McpPlanStepInput {
 }
 
 export interface McpUpdatePlanInput {
-  assetKind: AssetKind;
-  assetId: string;
+  workspaceId: string;
   title?: string;
   steps?: McpPlanStepInput[];
   clear?: boolean;
@@ -153,43 +146,38 @@ function errorResult(error: unknown) {
 }
 
 /**
- * Build an MCP server backed by Murasaki Core:
- * - Asset inspection & linear timeline (`murasaki_inspect`, `murasaki_timeline`)
+ * Build an MCP server backed by Murasaki Core's single Workspace service graph:
+ * - Workspace & global Registry inspection (`murasaki_inspect`)
+ * - Linear timeline (`murasaki_timeline`, `murasaki_commit`)
  * - Live preview & deterministic page sensor (`preview_*`, `murasaki_check_page`)
  * - Design comments (`comment_*`) & interactive questions (`murasaki_ask_user`)
- * - Single structured milestone commit tool (`murasaki_commit`, always inline-approved)
+ * - SemVer Design System Registry query & publish (`murasaki_ds_query`, `murasaki_ds_publish`)
  */
 export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions = {}): McpServer {
   const homeDir = resolveMurasakiHome(options.homeDir);
-  const dsService = new DesignSystemService({ homeDir });
-  const projectService = new ProjectService({
-    homeDir,
-    designSystemService: dsService,
-  });
+  const workspaceService = new WorkspaceService({ homeDir });
+  const dsRegistry = workspaceService.registryService;
   const timelineService =
     options.timelineService ??
     new TimelineService({
       homeDir,
-      projectService,
-      designSystemService: dsService,
+      workspaceService,
     });
   const previewManager =
     options.previewManager ??
     new PreviewRuntimeManager({
       homeDir,
-      designSystemService: dsService,
-      projectService,
+      workspaceService,
     });
   const pageCheckService =
     options.pageCheckService ??
     new PageCheckService({
       homeDir,
-      projectService,
+      workspaceService,
       previewManager,
     });
-  const commentService = options.commentService ?? new CommentService({ homeDir, projectService });
-  const dsRegistry = new DesignSystemRegistryService({ homeDir });
-  const summaryGenerator = new SummaryGeneratorService();
+  const commentService =
+    options.commentService ?? new CommentService({ homeDir, workspaceService });
   const ownsDiagnostics = !options.diagnostics;
   const diagnostics =
     options.diagnostics ??
@@ -209,12 +197,12 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
     };
   }
 
-  // 1. Read-only asset inspection
+  // 1. Read-only workspace / global Registry DesignSystem inspection
   server.registerTool(
     "murasaki_inspect",
     {
       description:
-        "Read-only inspection of DesignSystems (Purpose & Principles, Perceptual Patterns, Tokens, Functional Components, Patterns, Exemplars, Shared Language) and Projects. For workspace source files, use native Read/Glob tools directly.",
+        "Read-only inspection of unified Workspaces and immutable SemVer Design Systems in the global Registry. For workspace source files, use native Read/Glob tools directly.",
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -222,32 +210,45 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
         openWorldHint: false,
       },
       inputSchema: {
-        kind: z.enum(["design-systems", "design-system", "projects", "project"]),
-        designSystemId: z.string().optional(),
+        kind: z.enum(["workspaces", "workspace", "registry-ds"]),
+        workspaceId: z.string().min(1).optional(),
+        dsId: z.string().min(1).optional(),
         version: z.string().optional(),
-        projectId: z.string().optional(),
       },
     },
     async (args) => {
       try {
         switch (args.kind) {
-          case "design-systems":
-            return okResult({ designSystems: await dsService.list() });
-          case "design-system": {
-            if (!args.designSystemId) {
-              throw new MurasakiError("INVALID_INPUT", "designSystemId is required.");
+          case "workspaces":
+            return okResult({ workspaces: await workspaceService.list() });
+          case "workspace": {
+            if (!args.workspaceId) {
+              throw new MurasakiError("INVALID_INPUT", "workspaceId is required.");
             }
-            return okResult(
-              await dsService.inspect(args.designSystemId, { version: args.version }),
+            const workspace = await workspaceService.inspect(args.workspaceId);
+            const designSystem = await workspaceService.inspectResolvedDesignSystem(
+              args.workspaceId,
             );
+            return okResult({ ok: true, workspace, designSystem });
           }
-          case "projects":
-            return okResult({ projects: await projectService.list() });
-          case "project": {
-            if (!args.projectId) {
-              throw new MurasakiError("INVALID_INPUT", "projectId is required.");
+          case "registry-ds": {
+            if (!args.dsId) {
+              throw new MurasakiError("INVALID_INPUT", "dsId is required.");
             }
-            return okResult(await projectService.inspect(args.projectId));
+            const versions = await dsRegistry.listPublishedVersions(args.dsId);
+            if (versions.length === 0) {
+              throw new DesignSystemNotFoundError(args.dsId);
+            }
+            const version = args.version ?? versions[0]?.version;
+            if (!version) {
+              throw new DesignSystemNotFoundError(args.dsId);
+            }
+            const snapshot = await readRegistrySnapshot(homeDir, args.dsId, version);
+            if (!snapshot) {
+              throw new VersionNotFoundError(args.dsId, version);
+            }
+            const release = versions.find((item) => item.version === version) ?? null;
+            return okResult({ ok: true, dsId: args.dsId, version, snapshot, release });
           }
         }
       } catch (error) {
@@ -261,7 +262,7 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
     "murasaki_timeline",
     {
       description:
-        "Inspect the linear milestone timeline, uncommitted working changes, and recent auto-checkpoints for a Project or DesignSystem.",
+        "Inspect the linear milestone timeline, uncommitted working changes, and recent auto-checkpoints for a Workspace.",
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -269,16 +270,14 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
         openWorldHint: false,
       },
       inputSchema: {
-        assetKind: AssetKindSchema,
-        assetId: z.string().min(1),
+        workspaceId: z.string().min(1),
         limit: z.number().int().min(1).max(100).optional(),
       },
     },
     async (args) => {
       try {
         const timeline = await timelineService.listTimeline({
-          assetKind: args.assetKind,
-          assetId: args.assetId,
+          workspaceId: args.workspaceId,
           limit: args.limit,
         });
         return okResult({ ok: true, timeline });
@@ -301,14 +300,14 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
         openWorldHint: false,
       },
       inputSchema: {
-        projectId: z.string().min(1),
+        workspaceId: z.string().min(1),
         route: z.string().optional(),
       },
     },
     async (args) => {
       try {
         const result = await diagnostics.inspectConsole({
-          projectId: args.projectId,
+          workspaceId: args.workspaceId,
           route: args.route,
         });
         return okResult({ ok: result.ok, result });
@@ -331,7 +330,7 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
         openWorldHint: false,
       },
       inputSchema: {
-        projectId: z.string().min(1),
+        workspaceId: z.string().min(1),
         route: z.string().optional(),
         selector: z.string().optional(),
         paddingPx: z.number().int().min(0).max(120).optional(),
@@ -343,7 +342,7 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
     async (args) => {
       try {
         const result = await diagnostics.captureScreenshot({
-          projectId: args.projectId,
+          workspaceId: args.workspaceId,
           route: args.route,
           selector: args.selector,
           paddingPx: args.paddingPx,
@@ -371,7 +370,7 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
         openWorldHint: false,
       },
       inputSchema: {
-        projectId: z.string().min(1),
+        workspaceId: z.string().min(1),
         route: z.string().optional(),
         selector: z.string().min(1),
       },
@@ -379,7 +378,7 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
     async (args) => {
       try {
         const inspection = await diagnostics.inspectElement({
-          projectId: args.projectId,
+          workspaceId: args.workspaceId,
           route: args.route,
           selector: args.selector,
         });
@@ -402,7 +401,7 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
         openWorldHint: false,
       },
       inputSchema: {
-        projectId: z.string().min(1),
+        workspaceId: z.string().min(1),
         route: z.string().optional(),
         action: z.enum(["click", "fill", "select", "hover", "wait"]),
         selector: z.string().optional(),
@@ -413,7 +412,7 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
     async (args) => {
       try {
         const result = await diagnostics.interact({
-          projectId: args.projectId,
+          workspaceId: args.workspaceId,
           route: args.route,
           action: args.action,
           selector: args.selector,
@@ -427,7 +426,7 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
     },
   );
 
-  // 7. Deterministic Page Health Sensor (replaces legacy murasaki_run_audit)
+  // 7. Deterministic Page Health Sensor
   server.registerTool(
     "murasaki_check_page",
     {
@@ -440,7 +439,7 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
         openWorldHint: false,
       },
       inputSchema: {
-        projectId: z.string().min(1),
+        workspaceId: z.string().min(1),
         route: z.string().optional(),
         frameId: z.string().optional(),
         runTypecheck: z.boolean().optional(),
@@ -450,7 +449,7 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
     async (args) => {
       try {
         const report = await pageCheckService.checkPage({
-          projectId: args.projectId,
+          workspaceId: args.workspaceId,
           route: args.route,
           frameId: args.frameId,
           runTypecheck: args.runTypecheck,
@@ -468,7 +467,7 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
     "comment_list",
     {
       description:
-        "List persisted design review comments for a Project, optionally filtered by status or route.",
+        "List persisted design review comments for a Workspace, optionally filtered by status or route.",
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -476,17 +475,20 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
         openWorldHint: false,
       },
       inputSchema: {
-        projectId: z.string().min(1),
+        workspaceId: z.string().min(1),
         status: DesignCommentStatusSchema.optional(),
         route: z.string().optional(),
       },
     },
     async (args) => {
       try {
-        const comments = await commentService.list(args.projectId, "main", {
+        const listed = await commentService.list(args.workspaceId, {
           status: args.status,
           includeClosed: args.status === "closed",
         });
+        const comments = args.route
+          ? listed.filter((comment) => comment.route === args.route)
+          : listed;
         return okResult({ ok: true, comments });
       } catch (error) {
         return errorResult(error);
@@ -505,7 +507,7 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
         openWorldHint: false,
       },
       inputSchema: {
-        projectId: z.string().min(1),
+        workspaceId: z.string().min(1),
         commentId: z.string().min(1),
         body: z.string().min(1),
         nextStatus: z.enum(["open", "in_progress", "waiting_review"]).optional(),
@@ -513,14 +515,13 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
     },
     async (args) => {
       try {
-        const comment = await commentService.reply(args.projectId, "main", args.commentId, {
+        const comment = await commentService.reply(args.workspaceId, args.commentId, {
           authorRole: "agent",
           body: args.body,
           nextStatus: args.nextStatus ?? "waiting_review",
         });
         options.onCommentsChanged?.({
-          projectId: args.projectId,
-          draftId: "main",
+          workspaceId: args.workspaceId,
           commentId: comment.id,
         });
         return okResult({ ok: true, comment });
@@ -541,17 +542,16 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
         openWorldHint: false,
       },
       inputSchema: {
-        projectId: z.string().min(1),
+        workspaceId: z.string().min(1),
         commentId: z.string().min(1),
         note: z.string().optional(),
       },
     },
     async (args) => {
       try {
-        const comment = await commentService.resolve(args.projectId, "main", args.commentId);
+        const comment = await commentService.resolve(args.workspaceId, args.commentId);
         options.onCommentsChanged?.({
-          projectId: args.projectId,
-          draftId: "main",
+          workspaceId: args.workspaceId,
           commentId: comment.id,
         });
         return okResult({ ok: true, comment });
@@ -573,8 +573,7 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
         openWorldHint: false,
       },
       inputSchema: {
-        assetKind: AssetKindSchema,
-        assetId: z.string().min(1),
+        workspaceId: z.string().min(1),
         type: MilestoneTypeSchema.describe(
           "Milestone category: milestone | page | system | polish | refactor",
         ),
@@ -585,7 +584,6 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
         summary: z.string().min(1).describe("Concise summary of what changed and why."),
         pages: z.array(z.string().min(1)).optional(),
         systemUpdates: z.array(z.string().min(1)).optional(),
-        releaseBump: z.enum(["patch", "minor", "major"]).optional(),
         sessionKey: z.string().optional(),
       },
     },
@@ -599,8 +597,7 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
           ].join("\n");
           const approval = await options.requestInlineApproval({
             kind: "commit",
-            assetKind: args.assetKind,
-            assetId: args.assetId,
+            workspaceId: args.workspaceId,
             title: `定稿里程碑：${args.title}`,
             summary: detailLines,
             highImpact: true,
@@ -617,23 +614,19 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
         }
 
         const result = await timelineService.commitMilestone({
-          assetKind: args.assetKind,
-          assetId: args.assetId,
+          workspaceId: args.workspaceId,
           type: args.type,
           title: args.title,
           summary: args.summary,
           pages: args.pages,
           systemUpdates: args.systemUpdates,
-          releaseBump: args.releaseBump,
         });
 
         options.onTimelineChanged?.({
           action: "committed",
-          assetKind: args.assetKind,
-          assetId: args.assetId,
+          workspaceId: args.workspaceId,
           sha: result.sha,
           title: result.title,
-          releasedVersion: result.releasedVersion,
         });
 
         return okResult({ ok: true, milestone: result });
@@ -655,8 +648,7 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
         openWorldHint: false,
       },
       inputSchema: {
-        assetKind: AssetKindSchema,
-        assetId: z.string().min(1),
+        workspaceId: z.string().min(1),
         title: z.string().optional(),
         questions: z
           .array(
@@ -702,8 +694,7 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
           })),
         }));
         const result = await options.requestUserQuestions({
-          assetKind: args.assetKind,
-          assetId: args.assetId,
+          workspaceId: args.workspaceId,
           title: args.title?.trim() || undefined,
           questions: normalizedQuestions,
           sessionKey: args.sessionKey,
@@ -735,8 +726,7 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
         openWorldHint: false,
       },
       inputSchema: {
-        assetKind: AssetKindSchema,
-        assetId: z.string().min(1),
+        workspaceId: z.string().min(1),
         title: z.string().optional().describe("Short overall plan title in the user's language."),
         steps: z
           .array(
@@ -767,8 +757,7 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
 
         if (options.onUpdatePlan) {
           const res = await options.onUpdatePlan({
-            assetKind: args.assetKind,
-            assetId: args.assetId,
+            workspaceId: args.workspaceId,
             title: args.title?.trim() || undefined,
             steps: normalizedSteps,
             clear: cleared,
@@ -788,12 +777,12 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
     },
   );
 
-  // 12. Read-only Design System query (components, tokens, motions, whenToUse specs)
+  // 12. Read-only Design System query (assets, tokens, motions, whenToUse specs)
   server.registerTool(
     "murasaki_ds_query",
     {
       description:
-        "Query components (spec.json / *.component.json), tokens, and motions inside a Design System or Project local design-system layer.",
+        "Query Design System assets (components, patterns, exemplars, motions, custom collections) and tokens for a Workspace, optionally scoped by appId, dsId, collectionId, kind, or free-text query.",
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -801,24 +790,24 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
         openWorldHint: false,
       },
       inputSchema: {
-        assetKind: AssetKindSchema,
-        assetId: z.string().min(1),
+        workspaceId: z.string().min(1),
+        appId: z.string().min(1).optional(),
+        dsId: z.string().min(1).optional(),
+        collectionId: z.string().min(1).optional(),
+        kind: z.enum(["all", "asset", "token"]).optional(),
         query: z.string().optional(),
-        componentSlug: z.string().optional(),
       },
     },
     async (args) => {
       try {
-        const workspaceDir = await timelineService.resolveWorkspaceDir(
-          args.assetKind,
-          args.assetId,
-        );
-        const dsDir =
-          args.assetKind === "design-system" ? workspaceDir : `${workspaceDir}/design-system`;
+        await workspaceService.requireWorkspaceEntry(args.workspaceId);
         const items = await dsRegistry.queryDesignSystem({
-          dsDir,
+          workspaceId: args.workspaceId,
+          appId: args.appId,
+          dsId: args.dsId,
+          collectionId: args.collectionId,
+          kind: args.kind,
           query: args.query,
-          componentSlug: args.componentSlug,
         });
         return okResult({ ok: true, count: items.length, items });
       } catch (error) {
@@ -832,31 +821,37 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
     "murasaki_ds_publish",
     {
       description:
-        "Publish a Design System to the global immutable SemVer Registry (decoupled from daily commits, no git tags). Always triggers inline human confirmation.",
+        "Publish a Workspace local Design System to the global immutable SemVer Registry. Always triggers inline human confirmation. When the workspace contains exactly one local DesignSystem, dsId may be omitted.",
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
         openWorldHint: false,
       },
       inputSchema: {
-        designSystemId: z.string().min(1),
+        workspaceId: z.string().min(1),
+        dsId: z.string().min(1).optional(),
         bump: z.enum(["patch", "minor", "major"]).default("minor"),
         title: z.string().optional(),
-        notes: z.array(z.string()).optional(),
+        notes: z.string().optional(),
         sessionKey: z.string().optional(),
       },
     },
     async (args, extra) => {
       try {
-        const entry = await dsService.requireDesignSystemEntry(args.designSystemId);
-        const nextVersion = await dsRegistry.computeNextVersion(args.designSystemId, args.bump);
+        const preview = await workspaceService.previewLocalDesignSystemRelease(
+          args.workspaceId,
+          args.dsId,
+          args.bump,
+        );
+        const title = args.title?.trim() || preview.title;
+        const notes = args.notes?.trim() || preview.notes;
         if (options.requestInlineApproval) {
           const approval = await options.requestInlineApproval({
             kind: "commit",
-            assetKind: "design-system",
-            assetId: args.designSystemId,
-            title: `发布设计体系：${args.designSystemId} v${nextVersion}`,
-            summary: args.title ?? `发布 ${args.bump} 版本至全局 Design System Registry`,
+            workspaceId: args.workspaceId,
+            dsId: preview.dsId,
+            title: `发布设计体系：${preview.dsId} v${preview.nextVersion}`,
+            summary: [title, notes].filter(Boolean).join("\n"),
             highImpact: true,
             sessionKey: args.sessionKey,
             signal: extra?.signal,
@@ -870,23 +865,13 @@ export function createMurasakiMcpServer(options: CreateMurasakiMcpServerOptions 
           }
         }
 
-        const autoSummary = await summaryGenerator.generateReleaseSummary({
-          dsName: entry.name,
-          changedFiles: [],
-          isFirstRelease:
-            (await dsRegistry.getLatestPublishedVersion(args.designSystemId)) === null,
-        });
-        const record = await dsRegistry.publish({
-          dsId: args.designSystemId,
-          sourceDir: entry.sandboxPath,
-          bump: args.bump,
-          summary: {
-            ...autoSummary,
-            ...(args.title ? { title: args.title } : {}),
-            ...(args.notes?.length ? { notes: args.notes } : {}),
-          },
-        });
-        return okResult({ ok: true, release: record });
+        const record = await workspaceService.publishLocalDesignSystem(
+          args.workspaceId,
+          preview.dsId,
+          args.bump,
+          { title, ...(notes ? { notes } : {}) },
+        );
+        return okResult({ ok: true, release: record, summary: preview.summary });
       } catch (error) {
         return errorResult(error);
       }

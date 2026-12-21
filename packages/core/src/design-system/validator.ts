@@ -1,28 +1,36 @@
+import type { Dirent } from "node:fs";
+import { existsSync } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
+import path from "node:path";
 import type { z } from "zod";
 import type { ValidationIssue } from "../errors.js";
+import { isEnoentError } from "../infra/fs-errors.js";
 import {
   DdrIndexSchema,
   DEFAULT_DESIGN_COLLECTIONS,
+  DEFAULT_DESIGN_SYSTEM_FOUNDATION,
   type DesignAsset,
   DesignAssetSchema,
+  type DesignCollection,
   DesignSystemManifestSchema,
   type DesignSystemSnapshot,
   DtcgTokenTreeSchema,
-  ExemplarsIndexSchema,
   ExperimentsIndexSchema,
+  type Foundation,
   FoundationSchema,
   GlossaryIndexSchema,
-  type MotionAsset,
-  MotionsIndexSchema,
-  PatternsIndexSchema,
   PerceptualPatternsSchema,
-  ProductComponentSchema,
   validateDtcgAliases,
 } from "../schemas/design-system.js";
 
 export interface ValidationResult {
   valid: boolean;
   issues: ValidationIssue[];
+  snapshot?: DesignSystemSnapshot;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function collectZodIssues(layer: string, error: z.ZodError, issues: ValidationIssue[]): void {
@@ -35,326 +43,497 @@ function collectZodIssues(layer: string, error: z.ZodError, issues: ValidationIs
   }
 }
 
-/**
- * Validate a full in-memory DesignSystem snapshot across all layers, dynamic collections, DDR ledger, and cross-references.
- */
-export function validateDesignSystemSnapshot(raw: {
-  manifest: unknown;
-  foundation: unknown;
-  perceptual?: unknown;
-  principlesMarkdown: unknown;
-  tokens: unknown;
-  components: Array<{ file: string; data: unknown }>;
-  patterns: unknown;
-  exemplars: unknown;
-  motions?: unknown;
-  collectionAssets?: Array<{ file: string; collectionId: string; data: unknown }>;
-  ddrs: unknown;
-  glossary?: unknown;
-  experiments?: unknown;
-}): { valid: boolean; issues: ValidationIssue[]; snapshot?: DesignSystemSnapshot } {
-  const issues: ValidationIssue[] = [];
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
-  const manifestRes = DesignSystemManifestSchema.safeParse(raw.manifest);
-  if (!manifestRes.success) {
-    collectZodIssues("manifest", manifestRes.error, issues);
-  }
-
-  const foundationRes = FoundationSchema.safeParse(raw.foundation);
-  if (!foundationRes.success) {
-    collectZodIssues("foundation", foundationRes.error, issues);
-  }
-
-  if (typeof raw.principlesMarkdown !== "string" || raw.principlesMarkdown.trim().length === 0) {
+async function readDirectoryOrIssue(
+  absDir: string,
+  relDir: string,
+  layer: string,
+  issues: ValidationIssue[],
+): Promise<Dirent[]> {
+  try {
+    return await readdir(absDir, { withFileTypes: true });
+  } catch (error) {
+    if (isEnoentError(error)) return [];
     issues.push({
-      layer: "foundation",
-      path: "principles.md",
-      message: "Foundation principles.md must be a non-empty markdown document.",
+      layer,
+      path: relDir,
+      message: `Failed to read directory "${relDir}": ${errorMessage(error)}`,
+    });
+    return [];
+  }
+}
+
+async function readJsonIfExists(
+  rootDir: string,
+  relPath: string,
+  layer: string,
+  issues: ValidationIssue[],
+): Promise<unknown> {
+  const abs = path.join(rootDir, relPath);
+  if (!existsSync(abs)) return undefined;
+  try {
+    return JSON.parse(await readFile(abs, "utf8")) as unknown;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    issues.push({ layer, path: relPath, message: `Invalid JSON in "${relPath}": ${message}` });
+    return undefined;
+  }
+}
+
+function verifyReferencedFile(
+  rootDir: string,
+  layer: string,
+  itemPath: string,
+  relFile: string,
+  issues: ValidationIssue[],
+): void {
+  const clean = relFile.replace(/^\/+/, "").replace(/\\/g, "/");
+  const rootAbs = path.resolve(rootDir);
+  const abs = path.resolve(rootAbs, clean);
+  const rel = path.relative(rootAbs, abs);
+  if (!clean || rel.startsWith("..") || path.isAbsolute(rel)) {
+    issues.push({
+      layer,
+      path: itemPath,
+      message: `Referenced file "${relFile}" escapes the DesignSystem directory.`,
+    });
+    return;
+  }
+  if (!existsSync(abs)) {
+    issues.push({
+      layer,
+      path: itemPath,
+      message: `Referenced file "${relFile}" does not exist in the DesignSystem directory.`,
     });
   }
+}
 
-  const tokensRes = DtcgTokenTreeSchema.safeParse(raw.tokens);
-  if (!tokensRes.success) {
-    collectZodIssues("tokens", tokensRes.error, issues);
-  } else {
-    for (const aliasError of validateDtcgAliases(tokensRes.data)) {
-      issues.push({
-        layer: "tokens",
-        path: aliasError.path,
-        message: aliasError.message,
-      });
-    }
-  }
+interface ScannedAsset {
+  asset: DesignAsset;
+  file: string;
+  source: "builtin" | "collection";
+}
 
-  const parsedComponents = [];
-  const componentIds = new Set<string>();
-  for (const entry of raw.components) {
-    const compRes = ProductComponentSchema.safeParse(entry.data);
-    if (!compRes.success) {
-      collectZodIssues(`components:${entry.file}`, compRes.error, issues);
+async function scanJsonFilesAsAssets(
+  rootDir: string,
+  relDir: string,
+  collectionId: string,
+  source: "builtin" | "collection",
+  issues: ValidationIssue[],
+  seenKeys: Set<string>,
+): Promise<ScannedAsset[]> {
+  const absDir = path.join(rootDir, relDir);
+  if (!existsSync(absDir)) return [];
+  const entries = await readDirectoryOrIssue(absDir, relDir, `collections:${collectionId}`, issues);
+  const results: ScannedAsset[] = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+    // `index.json` uses the `{ assets: [...] }` aggregate format and is scanned separately.
+    if (source === "collection" && entry.name === "index.json") continue;
+    const relFile = `${relDir}/${entry.name}`;
+    const raw = await readJsonIfExists(rootDir, relFile, `collections:${collectionId}`, issues);
+    if (raw === undefined) continue;
+    const parsed = DesignAssetSchema.safeParse(isPlainObject(raw) ? { collectionId, ...raw } : raw);
+    if (!parsed.success) {
+      collectZodIssues(`collections:${collectionId}:${entry.name}`, parsed.error, issues);
       continue;
     }
-
-    const comp = compRes.data;
-    if (componentIds.has(comp.id)) {
+    const key = `${parsed.data.collectionId}:${parsed.data.id}`;
+    if (seenKeys.has(key)) {
       issues.push({
-        layer: "components",
-        path: `${entry.file}#${comp.id}`,
-        message: `Duplicate Product Component id "${comp.id}".`,
+        layer: `collections:${collectionId}`,
+        path: `${entry.name}#${parsed.data.id}`,
+        message: `Duplicate asset id "${parsed.data.id}" in collection "${collectionId}".`,
       });
     }
-    componentIds.add(comp.id);
-
-    const propNames = new Set<string>();
-    for (const prop of comp.props ?? []) {
-      if (propNames.has(prop.name)) {
-        issues.push({
-          layer: "components",
-          path: `${comp.id}.props.${prop.name}`,
-          message: `Duplicate prop "${prop.name}" on component "${comp.id}".`,
-        });
-      }
-      propNames.add(prop.name);
-    }
-
-    parsedComponents.push(comp);
+    seenKeys.add(key);
+    results.push({ asset: parsed.data, file: relFile, source });
   }
+  return results;
+}
 
-  const patternsRes = PatternsIndexSchema.safeParse(raw.patterns);
-  if (!patternsRes.success) {
-    collectZodIssues("patterns", patternsRes.error, issues);
-  } else {
-    const patternIds = new Set<string>();
-    for (const pattern of patternsRes.data.patterns) {
-      if (patternIds.has(pattern.id)) {
-        issues.push({
-          layer: "patterns",
-          path: pattern.id,
-          message: `Duplicate Pattern id "${pattern.id}".`,
-        });
-      }
-      patternIds.add(pattern.id);
-    }
-  }
-
-  const exemplarsRes = ExemplarsIndexSchema.safeParse(raw.exemplars);
-  if (!exemplarsRes.success) {
-    collectZodIssues("exemplars", exemplarsRes.error, issues);
-  } else {
-    const exemplarIds = new Set<string>();
-    for (const exemplar of exemplarsRes.data.exemplars) {
-      if (exemplarIds.has(exemplar.id)) {
-        issues.push({
-          layer: "exemplars",
-          path: exemplar.id,
-          message: `Duplicate Exemplar id "${exemplar.id}".`,
-        });
-      }
-      exemplarIds.add(exemplar.id);
-    }
-  }
-
-  const motionsRes = raw.motions !== undefined ? MotionsIndexSchema.safeParse(raw.motions) : null;
-  let parsedMotions: MotionAsset[] = [];
-  if (motionsRes) {
-    if (!motionsRes.success) {
-      collectZodIssues("motions", motionsRes.error, issues);
-    } else {
-      const motionIds = new Set<string>();
-      for (const motion of motionsRes.data.motions) {
-        if (motionIds.has(motion.id)) {
-          issues.push({
-            layer: "motions",
-            path: motion.id,
-            message: `Duplicate Motion id "${motion.id}".`,
-          });
-        }
-        motionIds.add(motion.id);
-
-        const propNames = new Set<string>();
-        for (const prop of motion.props ?? []) {
-          if (propNames.has(prop.name)) {
-            issues.push({
-              layer: "motions",
-              path: `${motion.id}.props.${prop.name}`,
-              message: `Duplicate prop "${prop.name}" on motion "${motion.id}".`,
-            });
-          }
-          propNames.add(prop.name);
-        }
-      }
-      parsedMotions = motionsRes.data.motions;
-    }
-  }
-
-  const ddrsRes = DdrIndexSchema.safeParse(raw.ddrs);
-  if (!ddrsRes.success) {
-    collectZodIssues("ddr", ddrsRes.error, issues);
-  } else {
-    const ddrIds = new Set<string>();
-    for (const ddr of ddrsRes.data.ddrs) {
-      if (ddrIds.has(ddr.id)) {
-        issues.push({
-          layer: "ddr",
-          path: ddr.id,
-          message: `Duplicate DDR id "${ddr.id}".`,
-        });
-      }
-      ddrIds.add(ddr.id);
-    }
-
-    for (const ddr of ddrsRes.data.ddrs) {
-      if (ddr.status === "Superseded") {
-        if (!ddr.supersededBy) {
-          issues.push({
-            layer: "ddr",
-            path: `${ddr.id}.supersededBy`,
-            message: `Superseded DDR "${ddr.id}" must declare supersededBy.`,
-          });
-        } else if (ddr.supersededBy === ddr.id) {
-          issues.push({
-            layer: "ddr",
-            path: `${ddr.id}.supersededBy`,
-            message: `DDR "${ddr.id}" cannot supersede itself.`,
-          });
-        } else if (!ddrIds.has(ddr.supersededBy)) {
-          issues.push({
-            layer: "ddr",
-            path: `${ddr.id}.supersededBy`,
-            message: `Superseded DDR "${ddr.id}" references missing successor "${ddr.supersededBy}".`,
-          });
-        }
-      }
-    }
-  }
-
-  const perceptualRes =
-    raw.perceptual !== undefined ? PerceptualPatternsSchema.safeParse(raw.perceptual) : null;
-  if (perceptualRes && !perceptualRes.success) {
-    collectZodIssues("perceptual", perceptualRes.error, issues);
-  }
-
-  const glossaryRes =
-    raw.glossary !== undefined ? GlossaryIndexSchema.safeParse(raw.glossary) : null;
-  if (glossaryRes && !glossaryRes.success) {
-    collectZodIssues("glossary", glossaryRes.error, issues);
-  }
-
-  const experimentsRes =
-    raw.experiments !== undefined ? ExperimentsIndexSchema.safeParse(raw.experiments) : null;
-  if (experimentsRes && !experimentsRes.success) {
-    collectZodIssues("experiments", experimentsRes.error, issues);
-  }
-
-  const parsedCollectionAssets: DesignAsset[] = [];
-  const collectionAssetKeys = new Set<string>();
-  for (const entry of raw.collectionAssets ?? []) {
-    const rawObj =
-      typeof entry.data === "object" && entry.data !== null && !Array.isArray(entry.data)
-        ? { collectionId: entry.collectionId, ...(entry.data as Record<string, unknown>) }
-        : entry.data;
-    const assetRes = DesignAssetSchema.safeParse(rawObj);
-    if (!assetRes.success) {
-      collectZodIssues(`collections:${entry.collectionId}:${entry.file}`, assetRes.error, issues);
+async function scanIndexAssets(
+  rootDir: string,
+  relFile: string,
+  arrayKey: string,
+  collectionId: string,
+  source: "builtin" | "collection",
+  issues: ValidationIssue[],
+  seenKeys: Set<string>,
+): Promise<ScannedAsset[]> {
+  const raw = await readJsonIfExists(rootDir, relFile, `collections:${collectionId}`, issues);
+  if (raw === undefined) return [];
+  const list = isPlainObject(raw) && Array.isArray(raw[arrayKey]) ? raw[arrayKey] : [];
+  const results: ScannedAsset[] = [];
+  for (const item of list) {
+    const parsed = DesignAssetSchema.safeParse(
+      isPlainObject(item) ? { collectionId, ...item } : item,
+    );
+    if (!parsed.success) {
+      collectZodIssues(`collections:${collectionId}:${relFile}`, parsed.error, issues);
       continue;
     }
-    const key = `${assetRes.data.collectionId}:${assetRes.data.id}`;
-    if (collectionAssetKeys.has(key)) {
+    const key = `${parsed.data.collectionId}:${parsed.data.id}`;
+    if (seenKeys.has(key)) {
       issues.push({
-        layer: `collections:${assetRes.data.collectionId}`,
-        path: `${entry.file}#${assetRes.data.id}`,
-        message: `Duplicate asset id "${assetRes.data.id}" in collection "${assetRes.data.collectionId}".`,
+        layer: `collections:${collectionId}`,
+        path: `${relFile}#${parsed.data.id}`,
+        message: `Duplicate asset id "${parsed.data.id}" in collection "${collectionId}".`,
       });
     }
-    collectionAssetKeys.add(key);
-    parsedCollectionAssets.push(assetRes.data);
+    seenKeys.add(key);
+    results.push({ asset: parsed.data, file: relFile, source });
+  }
+  return results;
+}
+
+async function scanCollectionAssets(
+  rootDir: string,
+  declaredCollections: DesignCollection[],
+  issues: ValidationIssue[],
+): Promise<ScannedAsset[]> {
+  const results: ScannedAsset[] = [];
+  const builtinSeenKeys = new Set<string>();
+  const collectionSeenKeys = new Set<string>();
+
+  // Built-in four directories (component-level shorthand).
+  results.push(
+    ...(await scanJsonFilesAsAssets(
+      rootDir,
+      "components",
+      "components",
+      "builtin",
+      issues,
+      builtinSeenKeys,
+    )),
+  );
+  results.push(
+    ...(await scanIndexAssets(
+      rootDir,
+      "patterns/index.json",
+      "patterns",
+      "patterns",
+      "builtin",
+      issues,
+      builtinSeenKeys,
+    )),
+  );
+  results.push(
+    ...(await scanIndexAssets(
+      rootDir,
+      "exemplars/index.json",
+      "exemplars",
+      "exemplars",
+      "builtin",
+      issues,
+      builtinSeenKeys,
+    )),
+  );
+  results.push(
+    ...(await scanIndexAssets(
+      rootDir,
+      "motions/index.json",
+      "motions",
+      "motions",
+      "builtin",
+      issues,
+      builtinSeenKeys,
+    )),
+  );
+
+  // Custom `collections/<colId>/` (takes priority over the built-in dirs on dedup).
+  const collectionsRoot = path.join(rootDir, "collections");
+  const colIds = new Set<string>(declaredCollections.map((c) => c.id));
+  if (existsSync(collectionsRoot)) {
+    const diskDirs = await readDirectoryOrIssue(
+      collectionsRoot,
+      "collections",
+      "collections",
+      issues,
+    );
+    for (const entry of diskDirs) {
+      if (entry.isDirectory()) colIds.add(entry.name);
+    }
   }
 
-  if (
-    issues.length > 0 ||
-    !manifestRes.success ||
-    !foundationRes.success ||
-    !tokensRes.success ||
-    !patternsRes.success ||
-    !exemplarsRes.success ||
-    !ddrsRes.success ||
-    typeof raw.principlesMarkdown !== "string"
-  ) {
+  for (const colId of Array.from(colIds).sort()) {
+    const colDir = path.join(collectionsRoot, colId);
+    if (!existsSync(colDir)) continue;
+    const entries = await readDirectoryOrIssue(
+      colDir,
+      `collections/${colId}`,
+      `collections:${colId}`,
+      issues,
+    );
+    // `collections/<colId>/<id>.json`
+    results.push(
+      ...(await scanJsonFilesAsAssets(
+        rootDir,
+        `collections/${colId}`,
+        colId,
+        "collection",
+        issues,
+        collectionSeenKeys,
+      )),
+    );
+    // `collections/<colId>/index.json` (assets array)
+    const indexRaw = await readJsonIfExists(
+      rootDir,
+      `collections/${colId}/index.json`,
+      `collections:${colId}`,
+      issues,
+    );
+    if (indexRaw !== undefined && isPlainObject(indexRaw) && Array.isArray(indexRaw.assets)) {
+      for (const item of indexRaw.assets) {
+        const parsed = DesignAssetSchema.safeParse(
+          isPlainObject(item) ? { collectionId: colId, ...item } : item,
+        );
+        if (!parsed.success) {
+          collectZodIssues(`collections:${colId}:index.json`, parsed.error, issues);
+          continue;
+        }
+        const key = `${parsed.data.collectionId}:${parsed.data.id}`;
+        if (collectionSeenKeys.has(key)) {
+          issues.push({
+            layer: `collections:${colId}`,
+            path: `index.json#${parsed.data.id}`,
+            message: `Duplicate asset id "${parsed.data.id}" in collection "${colId}".`,
+          });
+        } else {
+          collectionSeenKeys.add(key);
+          results.push({
+            asset: parsed.data,
+            file: `collections/${colId}/index.json`,
+            source: "collection",
+          });
+        }
+      }
+    }
+    // `collections/<colId>/<id>/spec.json`
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+      const specPath = path.join(colDir, entry.name, "spec.json");
+      if (!existsSync(specPath)) continue;
+      const specRaw = await readJsonIfExists(
+        rootDir,
+        `collections/${colId}/${entry.name}/spec.json`,
+        `collections:${colId}`,
+        issues,
+      );
+      if (specRaw === undefined) continue;
+      const parsed = DesignAssetSchema.safeParse(
+        isPlainObject(specRaw) ? { id: entry.name, collectionId: colId, ...specRaw } : specRaw,
+      );
+      if (!parsed.success) {
+        collectZodIssues(`collections:${colId}:${entry.name}/spec.json`, parsed.error, issues);
+        continue;
+      }
+      const key = `${parsed.data.collectionId}:${parsed.data.id}`;
+      if (collectionSeenKeys.has(key)) {
+        issues.push({
+          layer: `collections:${colId}`,
+          path: `${entry.name}/spec.json#${parsed.data.id}`,
+          message: `Duplicate asset id "${parsed.data.id}" in collection "${colId}".`,
+        });
+      } else {
+        collectionSeenKeys.add(key);
+        results.push({
+          asset: parsed.data,
+          file: `collections/${colId}/${entry.name}/spec.json`,
+          source: "collection",
+        });
+      }
+    }
+  }
+
+  // Final dedup across built-in + collection sources: `${collectionId}:${id}` with collections priority.
+  const byKey = new Map<string, ScannedAsset>();
+  for (const item of results) {
+    const key = `${item.asset.collectionId}:${item.asset.id}`;
+    const existing = byKey.get(key);
+    if (!existing || (item.source === "collection" && existing.source === "builtin")) {
+      byKey.set(key, item);
+    }
+  }
+  return Array.from(byKey.values());
+}
+
+/**
+ * Validate a DesignSystem directory. Only `ds.json` is strictly required; every other layer
+ * (`tokens`, `foundation`, `perceptual`, `principles.md`, `ddr`, `shared-language`) is validated
+ * strictly only when it exists, supporting progressive in-workspace design systems.
+ */
+export async function validateDesignSystemDir(dsDir: string): Promise<ValidationResult> {
+  const issues: ValidationIssue[] = [];
+
+  const manifestRaw = await readJsonIfExists(dsDir, "ds.json", "manifest", issues);
+  if (manifestRaw === undefined) {
+    issues.push({
+      layer: "manifest",
+      path: "ds.json",
+      message: 'Missing required "ds.json" manifest file.',
+    });
+    return { valid: false, issues };
+  }
+  const manifestRes = DesignSystemManifestSchema.safeParse(manifestRaw);
+  if (!manifestRes.success) {
+    collectZodIssues("manifest", manifestRes.error, issues);
     return { valid: false, issues };
   }
 
-  const effectiveCollections =
+  const tokensPath = existsSync(path.join(dsDir, "tokens", "tokens.dtcg.json"))
+    ? "tokens/tokens.dtcg.json"
+    : "tokens.json";
+  const tokensRaw = await readJsonIfExists(dsDir, tokensPath, "tokens", issues);
+  let tokens: DesignSystemSnapshot["tokens"] | undefined;
+  if (tokensRaw !== undefined) {
+    const tokensRes = DtcgTokenTreeSchema.safeParse(tokensRaw);
+    if (!tokensRes.success) {
+      collectZodIssues("tokens", tokensRes.error, issues);
+    } else {
+      tokens = tokensRes.data;
+      for (const aliasError of validateDtcgAliases(tokensRes.data)) {
+        issues.push({ layer: "tokens", path: aliasError.path, message: aliasError.message });
+      }
+    }
+  }
+
+  const foundationRaw = await readJsonIfExists(
+    dsDir,
+    "foundation/foundation.json",
+    "foundation",
+    issues,
+  );
+  let foundation: (Foundation & { principlesMarkdown: string }) | undefined;
+  if (foundationRaw !== undefined) {
+    const foundationRes = FoundationSchema.safeParse(foundationRaw);
+    if (!foundationRes.success) {
+      collectZodIssues("foundation", foundationRes.error, issues);
+    } else {
+      let principlesMarkdown = "";
+      const principlesPath = path.join(dsDir, "foundation", "principles.md");
+      try {
+        principlesMarkdown = await readFile(principlesPath, "utf8");
+      } catch (error) {
+        if (!isEnoentError(error)) {
+          issues.push({
+            layer: "foundation",
+            path: "foundation/principles.md",
+            message: `Failed to read "foundation/principles.md": ${errorMessage(error)}`,
+          });
+        }
+      }
+      foundation = { ...foundationRes.data, principlesMarkdown };
+    }
+  }
+
+  const perceptualRaw = await readJsonIfExists(
+    dsDir,
+    "foundation/perceptual.json",
+    "perceptual",
+    issues,
+  );
+  let perceptual: DesignSystemSnapshot["perceptual"];
+  if (perceptualRaw !== undefined) {
+    const perceptualRes = PerceptualPatternsSchema.safeParse(perceptualRaw);
+    if (!perceptualRes.success) {
+      collectZodIssues("perceptual", perceptualRes.error, issues);
+    } else {
+      perceptual = perceptualRes.data;
+    }
+  }
+
+  const ddrRaw = await readJsonIfExists(dsDir, "ddr/index.json", "ddr", issues);
+  let ddrs: DesignSystemSnapshot["ddrs"] = [];
+  if (ddrRaw !== undefined) {
+    const ddrRes = DdrIndexSchema.safeParse(ddrRaw);
+    if (!ddrRes.success) {
+      collectZodIssues("ddr", ddrRes.error, issues);
+    } else {
+      ddrs = ddrRes.data.ddrs;
+    }
+  }
+
+  const glossaryRaw = await readJsonIfExists(
+    dsDir,
+    "shared-language/glossary.json",
+    "glossary",
+    issues,
+  );
+  let glossary: DesignSystemSnapshot["glossary"];
+  if (glossaryRaw !== undefined) {
+    const glossaryRes = GlossaryIndexSchema.safeParse(glossaryRaw);
+    if (!glossaryRes.success) {
+      collectZodIssues("glossary", glossaryRes.error, issues);
+    } else {
+      glossary = glossaryRes.data.terms;
+    }
+  }
+
+  const experimentsRaw = await readJsonIfExists(
+    dsDir,
+    "shared-language/experiments.json",
+    "experiments",
+    issues,
+  );
+  let experiments: DesignSystemSnapshot["experiments"];
+  if (experimentsRaw !== undefined) {
+    const experimentsRes = ExperimentsIndexSchema.safeParse(experimentsRaw);
+    if (!experimentsRes.success) {
+      collectZodIssues("experiments", experimentsRes.error, issues);
+    } else {
+      experiments = experimentsRes.data.experiments;
+    }
+  }
+
+  const declaredCollections =
     manifestRes.data.collections && manifestRes.data.collections.length > 0
       ? manifestRes.data.collections
       : DEFAULT_DESIGN_COLLECTIONS;
+  const scanned = await scanCollectionAssets(dsDir, declaredCollections, issues);
+  const assets = scanned.map((s) => s.asset);
 
-  const unifiedAssets: DesignAsset[] = [
-    ...parsedComponents.map((c) => ({
-      id: c.id,
-      collectionId: "components",
-      name: c.name,
-      category: c.category,
-      description: c.description,
-      specimen: c.specimen,
-      sourceFile: c.sourceFile,
-      usage: c.usage,
-      related: c.related,
-    })),
-    ...patternsRes.data.patterns.map((p) => ({
-      id: p.id,
-      collectionId: "patterns",
-      name: p.name,
-      category: p.category,
-      description: p.description,
-      specimen: p.specimen,
-      usage: p.usage,
-      related: p.related,
-    })),
-    ...exemplarsRes.data.exemplars.map((e) => ({
-      id: e.id,
-      collectionId: "exemplars",
-      name: e.name,
-      category: e.category,
-      description: e.description,
-      specimen: e.specimen,
-      usage: e.usage,
-      related: e.related,
-    })),
-    ...parsedMotions.map((m) => ({
-      id: m.id,
-      collectionId: "motions",
-      name: m.name,
-      category: m.category,
-      description: m.description,
-      specimen: m.specimen,
-      usage: m.usage,
-      related: m.related,
-    })),
-    ...parsedCollectionAssets.filter(
-      (a) => !["components", "patterns", "exemplars", "motions"].includes(a.collectionId),
-    ),
-  ];
+  // Cross-reference specimen.file / sourceFile must stay inside the DS dir and physically exist.
+  for (const item of scanned) {
+    const a = item.asset;
+    if (a.specimen?.file) {
+      verifyReferencedFile(
+        dsDir,
+        `collections:${a.collectionId}`,
+        `${a.id}.specimen.file`,
+        a.specimen.file,
+        issues,
+      );
+    }
+    if (a.sourceFile) {
+      verifyReferencedFile(
+        dsDir,
+        `collections:${a.collectionId}`,
+        `${a.id}.sourceFile`,
+        a.sourceFile,
+        issues,
+      );
+    }
+  }
 
-  return {
-    valid: true,
-    issues: [],
-    snapshot: {
-      manifest: manifestRes.data,
-      collections: effectiveCollections,
-      foundation: {
-        ...foundationRes.data,
-        principlesMarkdown: raw.principlesMarkdown,
-      },
-      ...(perceptualRes?.success ? { perceptual: perceptualRes.data } : {}),
-      tokens: tokensRes.data,
-      components: parsedComponents.sort((a, b) => a.id.localeCompare(b.id)),
-      patterns: patternsRes.data.patterns,
-      exemplars: exemplarsRes.data.exemplars,
-      motions: parsedMotions,
-      assets: unifiedAssets,
-      ddrs: ddrsRes.data.ddrs,
-      ...(glossaryRes?.success ? { glossary: glossaryRes.data.terms } : {}),
-      ...(experimentsRes?.success ? { experiments: experimentsRes.data.experiments } : {}),
-    },
+  if (issues.length > 0) {
+    return { valid: false, issues };
+  }
+
+  const snapshot: DesignSystemSnapshot = {
+    manifest: manifestRes.data,
+    collections: declaredCollections,
+    foundation: foundation ?? DEFAULT_DESIGN_SYSTEM_FOUNDATION,
+    ...(perceptual ? { perceptual } : {}),
+    tokens: tokens ?? {},
+    assets,
+    ddrs,
+    ...(glossary ? { glossary } : {}),
+    ...(experiments ? { experiments } : {}),
   };
+
+  return { valid: true, issues: [], snapshot };
 }

@@ -196,10 +196,6 @@ export class ClaudeCliDriverSession implements AgentDriverSession {
     if (this.mcpConfigPath) {
       args.push("--mcp-config", this.mcpConfigPath);
     }
-    if (this.sandboxPolicy?.isBaseline || this.sandboxPolicy?.permissionMode === "ask") {
-      args.push("--permission-mode", "plan");
-      args.push("--disallowedTools", "Edit,Write,MultiEdit,NotebookEdit,Bash");
-    }
     const extraReadDirs = (this.sandboxPolicy?.allowedReadRoots ?? []).filter(
       (dir) => dir && dir !== this.cwd && existsSync(dir),
     );

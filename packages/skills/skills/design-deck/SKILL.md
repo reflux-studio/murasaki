@@ -1,6 +1,6 @@
 ---
 name: design-deck
-description: "Design multi-slide 16:9 PPT/Keynote presentations and 3:4/4:5 campaign poster series on the Murasaki Canvas using clean grid layouts and borderless Present Mode playback."
+description: "Design multi-slide 16:9 PPT/Keynote presentations and 3:4/4:5 campaign poster series on the Murasaki Canvas using clean grid layouts and Focus Preview."
 ---
 
 # design-deck: Multi-Medium Slide Decks & Visual Posters
@@ -10,8 +10,8 @@ Use this skill whenever the user asks to design a **PPT / Keynote slide deck**, 
 ## Core Principles
 
 - **Skip B-end App chrome**: Presentations and posters are standalone visual mediums. Do NOT wrap slides in SaaS sidebars or browser frames.
-- **Visual direction first on Canvas**: Render 2–3 distinct cover/style direction slides side-by-side inside a `choose: true` Canvas group so the user picks the visual direction directly before you author the full deck.
-- **One slide / poster = one Canvas frame**: Place each slide or poster as its own fixed-size frame in `canvas.json`.
+- **Visual direction first on Canvas (Gate 1 — MANDATORY STOP & WAIT)**: Render 2–3 distinct cover/style direction slides side-by-side inside a `choose: true` Canvas group, verify live via `preview_console` / `preview_screenshot`, then **STOP / END YOUR TURN** and wait for the user's Canvas choice or reply. NEVER self-select `recommend` or author the full deck in the same turn.
+- **One slide / poster = one Canvas frame**: Place each slide or poster as its own fixed-size frame in `canvas.json`, authored in its own TSX file under `apps/<appId>/src/pages/`.
 
 ## Canvas Grid & Proportion Rules
 
@@ -23,4 +23,12 @@ Use this skill whenever the user asks to design a **PPT / Keynote slide deck**, 
 
 ## Verification & UAT
 
-- Verify live rendering via `preview_console` and `preview_screenshot`, present the deck on Canvas for Human UAT, and finalize via `murasaki_commit` once approved.
+- **Focus Preview**: Slides play in Focus Preview; keep each slide/poster frame clean and borderless.
+- **Final Full-Deck Human UAT (Gate 3 — MANDATORY STOP & WAIT)**: After authoring the full deck, verify live rendering via `preview_console` and `preview_screenshot` (`{ workspaceId, ... }`), present the deck on Canvas, and **STOP / END YOUR TURN** for the user to inspect and explicitly approve.
+- **NEVER call `murasaki_commit`, `design-distill`, or `murasaki_ds_publish` before explicit user UAT approval.** After approval, finalize via `murasaki_commit` (`{ workspaceId, ... }`).
+
+## Workspace Contract
+
+- All Murasaki MCP tools take `{ workspaceId }` as the workspace key.
+- **HARD RULE**: Split every distinct screen/page into its own TSX file under `apps/<appId>/src/pages/`, registered as an individual frame in `canvas.json` and connected via `@murasaki/runtime` (`Link` / `useRouter`); never simulate multi-page navigation inside one frame with `useState`.
+- **First-Round Naming**: On the first build round of a newly created workspace, refine `workspace.json#name` into a concise 4–14 character formal title in the same step you first edit the workspace.

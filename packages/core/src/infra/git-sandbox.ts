@@ -45,22 +45,18 @@ export function resolveExternalGitDir(workTreeDir: string): string | null {
     return registered;
   }
 
-  // Deterministic layout: <homeDir>/(projects|design-systems)/<id>/main -> <homeDir>/git-stores/<kind>-<id>.git
-  if (path.basename(absWorkTree) === "main") {
-    const workspaceDir = path.dirname(absWorkTree);
-    const id = path.basename(workspaceDir);
-    const groupDir = path.dirname(workspaceDir);
-    const groupName = path.basename(groupDir);
-    if (groupName === "projects" || groupName === "design-systems") {
-      const parentOfGroup = path.dirname(groupDir);
-      const homeDir =
-        path.basename(parentOfGroup) === ".trash" ? path.dirname(parentOfGroup) : parentOfGroup;
-      const assetKind = groupName === "projects" ? "project" : "design-system";
-      const candidate = path.join(homeDir, "git-stores", `${assetKind}-${id}.git`);
-      if (existsSync(candidate)) {
-        externalGitDirRegistry.set(absWorkTree, candidate);
-        return candidate;
-      }
+  // Deterministic layout: <homeDir>/(workspaces|.trash/workspaces)/<id> -> <homeDir>/git-stores/<id>.git
+  const id = path.basename(absWorkTree);
+  const groupDir = path.dirname(absWorkTree);
+  const groupName = path.basename(groupDir);
+  if (groupName === "workspaces") {
+    const parentOfGroup = path.dirname(groupDir);
+    const homeDir =
+      path.basename(parentOfGroup) === ".trash" ? path.dirname(parentOfGroup) : parentOfGroup;
+    const candidate = path.join(homeDir, "git-stores", `${id}.git`);
+    if (existsSync(candidate)) {
+      externalGitDirRegistry.set(absWorkTree, candidate);
+      return candidate;
     }
   }
 
@@ -177,34 +173,6 @@ export async function commitAll(dir: string, message: string): Promise<string> {
 }
 
 /**
- * Create an annotated git tag pointing to HEAD.
- */
-export async function createAnnotatedTag(dir: string, tag: string, message: string): Promise<void> {
-  await runGit(dir, ["tag", "-a", tag, "-m", message]);
-}
-
-/**
- * Delete a tag if it exists.
- */
-export async function deleteTag(dir: string, tag: string): Promise<void> {
-  const existing = await listTags(dir);
-  if (existing.includes(tag)) {
-    await runGit(dir, ["tag", "-d", tag]);
-  }
-}
-
-/**
- * List tags sorted by version-aware refname order.
- */
-export async function listTags(dir: string): Promise<string[]> {
-  const stdout = await runGit(dir, ["tag", "-l", "--sort=v:refname"]);
-  return stdout
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
-}
-
-/**
  * Resolve the current HEAD commit SHA.
  */
 export async function getHeadSha(dir: string): Promise<string> {
@@ -250,7 +218,6 @@ export interface DetailedGitCommit {
   subject: string;
   body: string;
   committedAt: string;
-  tags: string[];
 }
 
 /**
@@ -261,28 +228,21 @@ export async function listDetailedCommits(dir: string, limit = 30): Promise<Deta
     "log",
     "-n",
     String(limit),
-    "--format=%H%x1f%h%x1f%s%x1f%b%x1f%cI%x1f%D%x1e",
+    "--format=%H%x1f%h%x1f%s%x1f%b%x1f%cI%x1e",
   ]).catch(() => "");
   return stdout
     .split("\x1e")
     .map((chunk) => chunk.trim())
     .filter((chunk) => chunk.length > 0)
     .map((chunk) => {
-      const [sha = "", shortSha = "", subject = "", body = "", committedAt = "", decorations = ""] =
+      const [sha = "", shortSha = "", subject = "", body = "", committedAt = ""] =
         chunk.split("\x1f");
-      const tags = decorations
-        .split(",")
-        .map((part) => part.trim())
-        .filter((part) => part.startsWith("tag: "))
-        .map((part) => part.slice(5).trim())
-        .filter(Boolean);
       return {
         sha: sha.trim(),
         shortSha: shortSha.trim(),
         subject: subject.trim(),
         body: body.trim(),
         committedAt: committedAt.trim(),
-        tags,
       };
     })
     .filter((c) => c.sha.length > 0);

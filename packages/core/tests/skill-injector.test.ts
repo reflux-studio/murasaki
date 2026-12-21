@@ -6,11 +6,10 @@ import { execa } from "execa";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   buildContextualPrompt,
-  DesignSystemService,
   ensureSkillFrontmatter,
   extractExplicitSlashSkills,
   materializeProviderSkills,
-  ProjectService,
+  WorkspaceService,
 } from "../src/index.js";
 
 describe("Provider-Native Skill Injection (Global Store + Workspace Symlinks)", () => {
@@ -25,19 +24,11 @@ describe("Provider-Native Skill Injection (Global Store + Workspace Symlinks)", 
 
   it("syncs global skills, symlinks provider directories at workspace root, keeps git repos spotless, and parses /skill-id invocations", async () => {
     homeDir = await mkdtemp(path.join(os.tmpdir(), "murasaki-skill-inject-"));
-    const dsService = new DesignSystemService({ homeDir });
-    await dsService.init({ id: "sk-ds", name: "Skill DS" });
-    await dsService.release("sk-ds", { version: "0.1.0" });
+    const workspaceService = new WorkspaceService({ homeDir });
+    const ws = await workspaceService.init({ id: "sk-app", name: "Skill App" });
 
-    const projectService = new ProjectService({ homeDir, designSystemService: dsService });
-    const proj = await projectService.init({
-      id: "sk-app",
-      name: "Skill App",
-      designSystemId: "sk-ds",
-    });
-
-    const workspaceRoot = projectService.homeStore.getProjectWorkspaceDir("sk-app");
-    const globalSkillsDir = projectService.homeStore.getGlobalSkillsDir();
+    const workspaceRoot = workspaceService.homeStore.getWorkspaceDir("sk-app");
+    const globalSkillsDir = workspaceService.homeStore.getGlobalSkillsDir();
 
     // 1. Symlink into Claude Code native directory (.claude/skills -> ~/.murasaki/runtime/skills)
     const claudeResult = await materializeProviderSkills({
@@ -68,12 +59,12 @@ describe("Provider-Native Skill Injection (Global Store + Workspace Symlinks)", 
     const content = await readFile(claudeSkillPath, "utf8");
     expect(content).toContain("name: using-murasaki");
 
-    // main/ remains 100% untouched by agent config files & has no .git inside workspace
-    const gitDir = projectService.homeStore.getGitStoreDir("project", proj.id);
+    // Workspace root remains 100% untouched by agent config files & has no .git inside workspace
+    const gitDir = workspaceService.homeStore.getGitStoreDir(ws.id);
     const mainStatus = await execa(
       "git",
-      ["--git-dir", gitDir, "--work-tree", proj.sandboxPath, "status", "--short"],
-      { cwd: proj.sandboxPath },
+      ["--git-dir", gitDir, "--work-tree", ws.sandboxPath, "status", "--short"],
+      { cwd: ws.sandboxPath },
     );
     expect(mainStatus.stdout.trim()).toBe("");
 
@@ -137,8 +128,8 @@ describe("Provider-Native Skill Injection (Global Store + Workspace Symlinks)", 
       (
         await execa(
           "git",
-          ["--git-dir", gitDir, "--work-tree", proj.sandboxPath, "status", "--short"],
-          { cwd: proj.sandboxPath },
+          ["--git-dir", gitDir, "--work-tree", ws.sandboxPath, "status", "--short"],
+          { cwd: ws.sandboxPath },
         )
       ).stdout.trim(),
     ).toBe("");
@@ -167,7 +158,7 @@ describe("Provider-Native Skill Injection (Global Store + Workspace Symlinks)", 
     ).toEqual(["design-craft"]);
 
     const prompt = buildContextualPrompt("Build customer list with /design-craft", {
-      projectId: "sk-app",
+      workspaceId: "sk-app",
       skillHints: [{ id: "design-craft", summary: "1-to-N page design" }],
       selectedElement: {
         selector: "button.primary",
@@ -180,5 +171,88 @@ describe("Provider-Native Skill Injection (Global Store + Workspace Symlinks)", 
     expect(prompt.text).toContain("Explicitly selected skills");
     expect(prompt.text).toContain("- design-craft");
     expect(prompt.text).toMatch(/<murasaki_untrusted_data_[a-f0-9]+>/);
+  });
+
+  it("keeps TC-18 contextual prompt and managed AGENTS.md aligned with the unified workspace contract", async () => {
+    homeDir = await mkdtemp(path.join(os.tmpdir(), "murasaki-skill-contract-"));
+    const workspaceService = new WorkspaceService({ homeDir });
+    const ws = await workspaceService.init({ id: "contract-app", name: "Contract App" });
+    const globalSkillsDir = workspaceService.homeStore.getGlobalSkillsDir();
+
+    await materializeProviderSkills({
+      workDir: ws.sandboxPath,
+      globalSkillsDir,
+      adapterId: "claude-code",
+      skills: [
+        {
+          id: "using-murasaki",
+          description: "Route design requests",
+          content: "# Using Murasaki",
+        },
+      ],
+    });
+
+    const managedAgents = await readFile(path.join(ws.sandboxPath, "AGENTS.md"), "utf8");
+    const prompt = buildContextualPrompt("Build a dashboard", {
+      workspaceId: ws.id,
+      route: "/",
+    });
+
+    for (const [label, text] of [
+      ["MURASAKI_AGENTS_MD_CONTENT", managedAgents],
+      ["buildContextualPrompt", prompt.text],
+    ] as const) {
+      expect(text, `${label} must not mention the legacy main/ directory`).not.toContain("main/");
+      expect(text, `${label} must not mention legacy ../design-systems/ path`).not.toContain(
+        "../design-systems/",
+      );
+      expect(text, `${label} must not contain legacy kind= context`).not.toContain("kind=");
+      expect(text, `${label} must not contain legacy Permission Mode header`).not.toContain(
+        "Permission Mode:",
+      );
+      expect(text, `${label} must document workspace.json#name first-round naming`).toContain(
+        "workspace.json",
+      );
+      expect(text, `${label} must specify 4-14 character formal naming`).toMatch(/4[–-]14/);
+      expect(text, `${label} must require splitting distinct pages into separate frames`).toMatch(
+        /(?:split distinct screens\/pages|separate TSX files)/,
+      );
+      expect(text, `${label} must mention independent frames`).toContain("individual frames");
+      expect(text, `${label} must require a hard turn stop after choose: true groups`).toContain(
+        "choose: true",
+      );
+      expect(text, `${label} must forbid self-selecting recommend`).toContain(
+        "NEVER self-select `recommend`",
+      );
+      expect(text, `${label} must stop and end the turn after direction choices`).toMatch(
+        /STOP and end your turn/i,
+      );
+    }
+    expect(prompt.text).toContain("Workspace: contract-app");
+    expect(managedAgents).toContain("workspace.json#name");
+    expect(managedAgents).toContain("## Turn Boundaries (HARD)");
+    expect(managedAgents).toContain("STOP for Human UAT");
+    expect(managedAgents).toContain("design-distill");
+    expect(managedAgents).toContain("murasaki_commit");
+
+    const coldStartPrompt = buildContextualPrompt("Build a dashboard", {
+      workspaceId: ws.id,
+      route: "/",
+      hasDesignSystem: false,
+    });
+    for (const section of [
+      "Design System First (IMPORTANT)",
+      "Visual Comparison & In-Canvas Selection (IMPORTANT)",
+    ]) {
+      const line = coldStartPrompt.text.split("\n").find((entry) => entry.startsWith(section));
+      expect(line, `buildContextualPrompt must include ${section}`).toBeDefined();
+      expect(line, `${section} must state the hard turn boundary`).toContain("HARD TURN BOUNDARY");
+      expect(line, `${section} must stop and end the turn after rendering choose: true`).toContain(
+        "STOP and end your turn immediately",
+      );
+      expect(line, `${section} must forbid self-selecting recommend`).toContain(
+        "NEVER self-select `recommend`",
+      );
+    }
   });
 });

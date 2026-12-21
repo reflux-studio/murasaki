@@ -29,7 +29,7 @@ export interface CanvasCommentPinProps {
   onSelect: (commentId: string) => void;
   onExpandChange: (commentId: string, expanded: boolean) => void;
   onReply: (commentId: string, body: string) => void;
-  onRunEdit: (prompt: string) => void;
+  onRunEdit: (prompt: string, commentId: string) => void;
   onToggleStatus: (comment: DesignComment) => Promise<void>;
   onDelete: (commentId: string) => Promise<void>;
 }
@@ -236,7 +236,7 @@ export function CanvasCommentPin({
                 <button
                   type="button"
                   onClick={() => {
-                    onRunEdit(`请处理画布评论「${anchorLabel}」：${comment.body}`);
+                    onRunEdit(`请处理画布评论「${anchorLabel}」：${comment.body}`, comment.id);
                     setPinnedOpen(false);
                     setHoverOpen(false);
                   }}

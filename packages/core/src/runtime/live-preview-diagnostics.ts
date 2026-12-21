@@ -46,8 +46,7 @@ export interface PreviewConsoleResult {
 }
 
 export interface PreviewScreenshotInput {
-  projectId: string;
-  draftId?: string;
+  workspaceId: string;
   route?: string;
   selector?: string;
   paddingPx?: number;
@@ -79,8 +78,7 @@ export interface PreviewInspectElementResult {
 }
 
 export interface PreviewInteractInput {
-  projectId: string;
-  draftId?: string;
+  workspaceId: string;
   route?: string;
   action: "click" | "fill" | "select" | "hover" | "wait";
   selector?: string;
@@ -161,8 +159,7 @@ export class LivePreviewDiagnostics {
 
   private async withPage<T>(
     input: {
-      projectId: string;
-      draftId?: string;
+      workspaceId: string;
       route?: string;
       viewport?: { width: number; height: number };
     },
@@ -184,8 +181,7 @@ export class LivePreviewDiagnostics {
     ) => Promise<T>,
   ): Promise<T> {
     const server = await this.previewManager.start({
-      projectId: input.projectId,
-      draftId: input.draftId,
+      workspaceId: input.workspaceId,
     });
     const route = normalizeRoute(input.route);
     const targetUrl = `${server.url}${route === "/" ? "" : route}`;
@@ -255,8 +251,7 @@ export class LivePreviewDiagnostics {
   }
 
   async inspectConsole(input: {
-    projectId: string;
-    draftId?: string;
+    workspaceId: string;
     route?: string;
     waitMs?: number;
   }): Promise<PreviewConsoleResult> {
@@ -284,8 +279,7 @@ export class LivePreviewDiagnostics {
   async captureScreenshot(input: PreviewScreenshotInput): Promise<PreviewScreenshotResult> {
     return this.withPage(
       {
-        projectId: input.projectId,
-        draftId: input.draftId,
+        workspaceId: input.workspaceId,
         route: input.route,
         viewport: input.viewport,
       },
@@ -340,8 +334,7 @@ export class LivePreviewDiagnostics {
 
         const persisted = await persistAttachmentImage({
           homeDir: this.homeDir,
-          projectId: input.projectId,
-          draftId: input.draftId ?? "main",
+          workspaceId: input.workspaceId,
           label: input.selector
             ? `preview-crop-${ctx.route.replace(/[^a-zA-Z0-9_-]/g, "_")}`
             : `preview-${ctx.route.replace(/[^a-zA-Z0-9_-]/g, "_")}`,
@@ -364,8 +357,7 @@ export class LivePreviewDiagnostics {
   }
 
   async inspectElement(input: {
-    projectId: string;
-    draftId?: string;
+    workspaceId: string;
     route?: string;
     selector: string;
   }): Promise<PreviewInspectElementResult> {

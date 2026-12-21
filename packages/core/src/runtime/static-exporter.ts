@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { compile as compileTailwind } from "@tailwindcss/node";
@@ -7,6 +7,7 @@ import { resolveCodeReactFile, resolveWorkspaceDesignSystem } from "../design-sy
 import { exportDtcgTokens } from "../design-system/token-exporter.js";
 import { readJsonFile } from "../infra/atomic-file.js";
 import { CanvasDocumentSchema } from "../schemas/canvas.js";
+import { findDefaultAppEntry, getDeclaredWorkspaceAppIds } from "./default-app-entry.js";
 import { getMurasakiCorePackageDir, getUiSdkReactSubpaths } from "./runtime-bundle.js";
 
 const IGNORED_DIRS = new Set(["node_modules", "dist", ".git", ".vite", ".murasaki"]);
@@ -114,11 +115,15 @@ export async function exportStaticHtmlBundle(options: {
   }
 
   if (targets.length === 0) {
-    for (const candidate of ["apps/main/src/App.tsx", "apps/main/src/pages/HomePage.tsx"]) {
-      if (existsSync(path.join(workspaceDir, candidate))) {
-        targets.push({ id: "index", title: "App", file: candidate, appId: "main" });
-        break;
-      }
+    const declaredAppIds = await getDeclaredWorkspaceAppIds(workspaceDir);
+    const appEntry = await findDefaultAppEntry(workspaceDir, declaredAppIds);
+    if (appEntry) {
+      targets.push({
+        id: "index",
+        title: "App",
+        file: appEntry.file,
+        appId: appEntry.appId,
+      });
     }
   }
 
@@ -282,7 +287,7 @@ export async function exportStaticHtmlBundle(options: {
       path.join(baseAbs, "index.js"),
     ];
     for (const candidate of candidates) {
-      if (existsSync(candidate)) {
+      if (existsSync(candidate) && statSync(candidate).isFile()) {
         return candidate;
       }
     }
