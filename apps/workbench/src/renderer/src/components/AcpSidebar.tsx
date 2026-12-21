@@ -18,7 +18,7 @@ import { type ClipboardEvent, type DragEvent, useMemo, useRef, useState } from "
 import { toast } from "sonner";
 import { AgentHarnessPicker } from "@/components/AgentHarnessPicker";
 import { AgentPlanCard } from "@/components/AgentPlanCard";
-import { ChatTimeline } from "@/components/ChatTimeline";
+import { ChatTimeline, getIntentCardMeta } from "@/components/ChatTimeline";
 import { ComposerAttachmentTray } from "@/components/ComposerAttachmentTray";
 import { DecisionCard } from "@/components/DecisionCard";
 import { PermissionRequestCard } from "@/components/PermissionRequestCard";
@@ -619,28 +619,54 @@ export function AcpSidebar({ width }: AcpSidebarProps) {
             <div className="flex items-center justify-between text-[11px] font-medium text-muted-foreground">
               <span>{t("acp.queuedCount", { count: session.queuedPrompts.length })}</span>
             </div>
-            {session.queuedPrompts.map((item) => (
-              <div
-                key={item.id}
-                className="flex items-center gap-1.5 rounded-md border bg-background px-2 py-1 text-xs"
-              >
-                <span className="min-w-0 flex-1 truncate text-foreground">{item.text}</span>
-                <button
-                  type="button"
-                  onClick={() => void promoteQueuedPrompt(item.id)}
-                  className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/10"
+            {session.queuedPrompts.map((item) => {
+              const intentMeta = getIntentCardMeta(item.intent);
+              const isChoiceCard = item.text.startsWith("<!-- murasaki:choice-card ");
+              const displaySummary = isChoiceCard
+                ? "已确认画布方案选择"
+                : item.intent?.type === "fix-issue"
+                  ? item.text.replace(/^请修复问题[：:]\s*/u, "")
+                  : item.text;
+              const isActionItem = Boolean(intentMeta) || isChoiceCard;
+              return (
+                <div
+                  key={item.id}
+                  className={cn(
+                    "flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs",
+                    isActionItem
+                      ? "border-border/90 bg-muted/50"
+                      : "border-border/70 bg-background",
+                  )}
                 >
-                  {t("acp.promoteQueuedBtn")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void removeQueuedPrompt(item.id)}
-                  className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
-                >
-                  {t("acp.cancelQueuedBtn")}
-                </button>
-              </div>
-            ))}
+                  {isActionItem && (
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded border border-border/70 bg-background px-1.5 py-0.5 text-[10px] font-medium text-foreground/85">
+                      {intentMeta ? intentMeta.icon : <CheckIcon className="size-2.5" />}
+                      <span>{intentMeta ? intentMeta.label : "方案选择"}</span>
+                    </span>
+                  )}
+                  <span
+                    title={displaySummary}
+                    className="min-w-0 flex-1 truncate text-foreground/90"
+                  >
+                    {displaySummary}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void promoteQueuedPrompt(item.id)}
+                    className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/10"
+                  >
+                    {t("acp.promoteQueuedBtn")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void removeQueuedPrompt(item.id)}
+                    className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+                  >
+                    {t("acp.cancelQueuedBtn")}
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
 

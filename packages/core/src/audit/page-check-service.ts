@@ -16,6 +16,10 @@ import {
 } from "../schemas/design-system.js";
 import { WorkspaceService } from "../workspace/service.js";
 import {
+  auditWorkspaceCanvasLayout,
+  type CanvasLayoutWarning,
+} from "./canvas-layout-audit.js";
+import {
   analyzeCssSource,
   analyzeTsxSource,
   collectWorkspaceSourceFiles,
@@ -55,6 +59,7 @@ export interface PageCheckFloor {
   brokenImages: BrokenImageFinding[];
   horizontalOverflows: HorizontalOverflowFinding[];
   lowContrastTexts: LowContrastFinding[];
+  canvasLayoutWarnings?: CanvasLayoutWarning[];
 }
 
 export interface PageCheckReflex {
@@ -252,6 +257,7 @@ export class PageCheckService {
 
     const changedFiles = await listChangedWorkingFiles(targetDir);
     const changedPages = changedFiles.filter((f) => /^apps\/[^/]+\/src\/pages\//.test(f));
+    const canvasLayoutWarnings = await auditWorkspaceCanvasLayout(targetDir);
 
     const consoleErrors: string[] = [];
     const pageErrors: string[] = [];
@@ -480,6 +486,7 @@ export class PageCheckService {
         brokenImages,
         horizontalOverflows,
         lowContrastTexts,
+        ...(canvasLayoutWarnings.length > 0 ? { canvasLayoutWarnings } : {}),
       },
       reflex: {
         rawStyleHardcodes,

@@ -28,6 +28,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { CanvasCommentPin } from "@/components/canvas/CanvasCommentPin";
@@ -37,6 +38,7 @@ import {
   commentPinColorClass,
   commentRegionColorClass,
   computePageBounds,
+  computeSmartEdgePath,
   type InlineDraftPopover,
   type PresentHistoryEntry,
   type WorldRegionDragState,
@@ -110,6 +112,17 @@ function buildBuiltinBoardUrl(
   params.set("rev", String(rev));
   return `${serverUrl.replace(/\/+$/, "")}/__murasaki/render?${params.toString()}`;
 }
+
+const CanvasZoomPercent = memo(function CanvasZoomPercent({
+  subscribe,
+  getView,
+}: {
+  subscribe: (listener: () => void) => () => void;
+  getView: () => { k: number };
+}) {
+  const k = useSyncExternalStore(subscribe, () => getView().k);
+  return <span className="w-9 text-right font-mono tabular-nums">{Math.round(k * 100)}%</span>;
+});
 
 function ColdStartCover({ previewDataUrl, ready }: { previewDataUrl?: string; ready: boolean }) {
   const [mounted, setMounted] = useState(Boolean(previewDataUrl));
@@ -778,9 +791,12 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
 
   const {
     viewportRef,
+    worldRef,
     getViewportRect,
     viewportSize,
     view,
+    getView,
+    subscribeView,
     isHandActive,
     panning,
     gesturing,
@@ -791,6 +807,16 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
     fitBounds,
     handlers,
   } = usePanZoomCanvas({ handTool: canvasTool === "hand" });
+
+  // Track frames that have entered the viewport on the current page so panning off-screen
+  // hides them with CSS display:none instead of unmounting/reloading their iframes.
+  const mountedFrameIdsRef = useRef<Set<string>>(new Set());
+  const mountedFramesPageKeyRef = useRef<string>("");
+  const currentFramesPageKey = `${activeWorkspaceId ?? ""}::${currentPageId ?? ""}`;
+  if (mountedFramesPageKeyRef.current !== currentFramesPageKey) {
+    mountedFramesPageKeyRef.current = currentFramesPageKey;
+    mountedFrameIdsRef.current = new Set();
+  }
 
   // Fit canvas cleanly whenever page / workspace / frame count updates
   const fitKey = `${activeWorkspaceId ?? ""}::${currentPageId ?? ""}::${pageFrames.length}`;
@@ -1189,9 +1215,10 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
   const clientToWorldPoint = (clientX: number, clientY: number) => {
     const vpRect = getViewportRect();
     if (!vpRect) return null;
+    const liveView = getView();
     return {
-      x: (clientX - vpRect.left - view.x) / view.k,
-      y: (clientY - vpRect.top - view.y) / view.k,
+      x: (clientX - vpRect.left - liveView.x) / liveView.k,
+      y: (clientY - vpRect.top - liveView.y) / liveView.k,
     };
   };
 
@@ -1901,7 +1928,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
           handlers.onPointerUp();
         }}
         className={cn(
-          "canvas-dot-grid relative min-w-0 flex-1 overflow-hidden select-none",
+          "canvas-dot-grid relative min-w-0 flex-1 overflow-clip select-none",
           isHandActive
             ? panning
               ? "cursor-grabbing"
@@ -1911,188 +1938,12 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
               : "cursor-default",
         )}
       >
-        {/* Top-Left Floating Studio Chrome Pill (hidden when the workspace canvas is empty) */}
-        {!isEmptyCanvas && (
-          <div
-            data-canvas-chrome
-            onPointerDown={(e) => e.stopPropagation()}
-            className="studio-pill absolute top-3 left-3 z-20 flex h-10 items-center gap-1 rounded-xl px-2"
-          >
-            <CanvasPageTreeMenu
-              pages={treePages}
-              apps={workspaceApps}
-              currentPageId={currentPageId}
-              onSelectPage={setActiveCanvasPageId}
-              onMenuOpenChange={(open) => {
-                if (!open) menuClosedAtRef.current = Date.now();
-              }}
-              fallbackLabel={t("canvas.overviewFallback")}
-            />
-
-            <span className="mx-0.5 h-4 w-px bg-border" />
-
-            {(
-              [
-                { id: "interact", icon: MousePointer2Icon, label: "交互 (V)" },
-                { id: "hand", icon: HandIcon, label: t("canvas.toolHand") },
-                { id: "inspect", icon: CrosshairIcon, label: t("canvas.toolInspect") },
-                { id: "comment", icon: MessageCirclePlusIcon, label: t("canvas.toolComment") },
-              ] as Array<{ id: CanvasTool; icon: typeof HandIcon; label: string }>
-            ).map((tool) => {
-              const Icon = tool.icon;
-              const active =
-                (tool.id === "hand" && isHandActive) ||
-                (tool.id !== "hand" && !isHandActive && canvasTool === tool.id);
-              return (
-                <button
-                  key={tool.id}
-                  type="button"
-                  data-canvas-tool={tool.id}
-                  title={tool.label}
-                  aria-label={tool.label}
-                  aria-pressed={active}
-                  onClick={() => setCanvasTool(tool.id)}
-                  className={cn(
-                    "flex size-7 items-center justify-center rounded-lg transition-colors",
-                    active
-                      ? "bg-accent text-foreground"
-                      : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
-                  )}
-                >
-                  <Icon className="size-3.5" />
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {isEmptyCanvas && (
-          <div
-            data-canvas-empty-state
-            className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-8"
-          >
-            <div className="flex max-w-sm flex-col items-center gap-2.5 text-center">
-              <span className="flex size-11 items-center justify-center rounded-2xl border bg-card/85 text-muted-foreground shadow-2xs">
-                <FrameIcon className="size-5" />
-              </span>
-              <div className="text-sm font-medium text-foreground">{t("canvas.emptyTitle")}</div>
-              <p className="text-xs leading-relaxed text-muted-foreground">
-                {t("canvas.emptyDesc")}
-              </p>
-            </div>
-          </div>
-        )}
-
-        {/* Top-Right Floating Zoom, Inspect, Comments & Present Pill */}
-        {!isEmptyCanvas && (
-          <div
-            data-canvas-chrome
-            onPointerDown={(e) => e.stopPropagation()}
-            className="studio-pill absolute top-3 right-3 z-20 flex h-10 items-center gap-1 rounded-xl px-1.5"
-          >
-            {/* Zoom Dropdown */}
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  className="flex h-7 items-center gap-1 rounded-lg px-2 text-xs text-foreground transition-colors hover:bg-accent"
-                  title={t("canvas.zoomTooltip")}
-                >
-                  <span className="w-9 text-right font-mono tabular-nums">
-                    {Math.round(view.k * 100)}%
-                  </span>
-                  <ChevronDownIcon className="size-3 text-muted-foreground" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent
-                align="end"
-                className="w-44"
-                onCloseAutoFocus={(e) => e.preventDefault()}
-              >
-                <DropdownMenuItem onClick={() => zoomBy(1.2)} className="justify-between">
-                  {t("canvas.zoomIn")} <Kbd>⌘ +</Kbd>
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => zoomBy(1 / 1.2)} className="justify-between">
-                  {t("canvas.zoomOut")} <Kbd>⌘ −</Kbd>
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => fitBounds(pageBounds)} className="justify-between">
-                  {t("canvas.fitAll")} <Kbd>⇧ 1</Kbd>
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => zoomTo(1)} className="justify-between">
-                  {t("canvas.actualSize")} <Kbd>⇧ 0</Kbd>
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-
-            <span className="h-4 w-px bg-border" />
-
-            {/* Collapsible Right Inspector Sidebar Toggle (D11/D12) */}
-            <button
-              type="button"
-              data-inspect-drawer-toggle
-              onClick={() => setRightDrawer(rightDrawer === "inspect" ? null : "inspect")}
-              title="元素检视与 AI 上下文"
-              aria-pressed={rightDrawer === "inspect"}
-              className={cn(
-                "relative flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs transition-colors",
-                rightDrawer === "inspect"
-                  ? "bg-accent font-medium text-foreground"
-                  : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
-              )}
-            >
-              <CrosshairIcon className="size-3.5" />
-              <span>检视</span>
-              {selectedElements.length > 0 && (
-                <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-[#0D99FF] px-1 text-[10px] font-semibold tabular-nums text-white">
-                  {selectedElements.length}
-                </span>
-              )}
-            </button>
-
-            {/* Focused Comments Drawer Toggle with Active Count Badge */}
-            <button
-              type="button"
-              data-comments-drawer-toggle
-              onClick={() => setRightDrawer(rightDrawer === "comments" ? null : "comments")}
-              title={t("canvas.toggleInspector")}
-              aria-pressed={rightDrawer === "comments"}
-              className={cn(
-                "relative flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs transition-colors",
-                rightDrawer === "comments"
-                  ? "bg-accent font-medium text-foreground"
-                  : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
-              )}
-            >
-              <MessageSquareIcon className="size-3.5" />
-              <span>{t("canvas.commentsPill")}</span>
-              {activeComments.length > 0 && (
-                <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold tabular-nums text-primary-foreground">
-                  {activeComments.length}
-                </span>
-              )}
-            </button>
-
-            <span className="h-4 w-px bg-border" />
-
-            {/* Figma-style Dedicated Present Button (Interactive Prototype Mode) */}
-            <Button
-              size="xs"
-              disabled={!activeServer}
-              onClick={() => openPresentMode()}
-              title={t("canvas.presentTooltip")}
-              className="h-7 gap-1 rounded-lg px-2.5"
-            >
-              <PlayIcon className="size-3 fill-current" />
-              {t("canvas.present")}
-            </Button>
-          </div>
-        )}
-
-        {/* GPU-Transformed Infinite World */}
+        {/* GPU-Transformed Infinite World (strictly isolated from HUD overlays) */}
         <div
+          ref={worldRef}
           className="absolute top-0 left-0 origin-top-left"
           style={{
-            transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})`,
+            transform: `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.k})`,
           }}
         >
           {/* Page Heading inside World */}
@@ -2105,7 +1956,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
             </div>
           )}
 
-          {/* Group Headers */}
+          {/* Group Headers (clean titles; no noisy raw "flow" badge) */}
           {pageGroups.map(([groupId, group]) => {
             const memberRects = group.frames
               .map((fid) => {
@@ -2116,98 +1967,121 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
             if (memberRects.length === 0) return null;
             const gx = Math.min(...memberRects.map((r) => r.x));
             const gy = Math.min(...memberRects.map((r) => r.y)) - 92;
+            const semanticBadge = group.choose
+              ? "方案比选"
+              : group.kind === "verify"
+                ? "验收对比"
+                : null;
             return (
               <div
                 key={groupId}
-                className="pointer-events-none absolute flex items-center gap-3"
+                className="pointer-events-none absolute flex items-center gap-2.5"
                 style={{ left: gx, top: gy, whiteSpace: "nowrap" }}
               >
-                <span className="rounded-md bg-foreground px-2.5 py-1 font-mono text-[15px] font-medium text-background">
-                  {group.kind}
-                </span>
                 <span className="text-[22px] font-semibold tracking-tight text-foreground">
                   {group.title}
                 </span>
+                {semanticBadge && (
+                  <span
+                    className={cn(
+                      "rounded-full border px-2.5 py-0.5 text-[12px] font-medium",
+                      group.choose
+                        ? "border-[#c65d3b]/30 bg-[#c65d3b]/10 text-[#c65d3b]"
+                        : "border-border bg-card/90 text-muted-foreground",
+                    )}
+                  >
+                    {semanticBadge}
+                  </span>
+                )}
               </div>
             );
           })}
 
-          {/* SVG Flow Connector Edges */}
-          {pageEdges.length > 0 && (
-            <svg
-              aria-hidden="true"
-              className="pointer-events-none absolute top-0 left-0 overflow-visible"
-              width={1}
-              height={1}
-            >
-              <defs>
-                <marker
-                  id="murasaki-arrow"
-                  viewBox="0 0 10 10"
-                  refX="8"
-                  refY="5"
-                  markerWidth="7"
-                  markerHeight="7"
-                  orient="auto-start-reverse"
-                >
-                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="currentColor" />
-                </marker>
-              </defs>
-              {pageEdges.map((edge) => {
-                const fromFrame = canvasDoc?.frames[edge.from];
-                const toFrame = canvasDoc?.frames[edge.to];
-                if (!fromFrame || !toFrame) return null;
-                const r1 = effectiveFrameRect(edge.from, fromFrame);
-                const r2 = effectiveFrameRect(edge.to, toFrame);
-                const x1 = r1.x + r1.w;
-                const y1 = r1.y + r1.h / 2;
-                const x2 = r2.x;
-                const y2 = r2.y + r2.h / 2;
-                const midX = (x1 + x2) / 2;
-                const d = `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`;
-                return (
-                  <g key={edge.id} className="text-muted-foreground/70">
-                    <path
-                      d={d}
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth={2}
-                      strokeDasharray="6 4"
-                      markerEnd="url(#murasaki-arrow)"
-                    />
-                    {edge.label && (
-                      <g transform={`translate(${midX}, ${(y1 + y2) / 2 - 14})`}>
-                        <rect
-                          x={-edge.label.length * 4.5 - 12}
-                          y={-12}
-                          width={edge.label.length * 9 + 24}
-                          height={24}
-                          rx={6}
-                          fill="var(--card)"
-                          stroke="var(--border)"
-                          strokeWidth={1}
-                        />
-                        <text
-                          textAnchor="middle"
-                          dominantBaseline="central"
-                          fontSize={12}
-                          fill="var(--foreground)"
-                          fontFamily="Inter, system-ui, sans-serif"
-                        >
-                          {edge.label}
-                        </text>
-                      </g>
-                    )}
-                  </g>
+          {/* SVG Flow Connector Edges + Adaptive Non-Overflowing HTML Label Pills */}
+          {pageEdges.length > 0 &&
+            (() => {
+              const computedEdges = pageEdges
+                .map((edge) => {
+                  const fromFrame = canvasDoc?.frames[edge.from];
+                  const toFrame = canvasDoc?.frames[edge.to];
+                  if (!fromFrame || !toFrame) return null;
+                  const r1 = effectiveFrameRect(edge.from, fromFrame);
+                  const r2 = effectiveFrameRect(edge.to, toFrame);
+                  return { edge, ...computeSmartEdgePath(r1, r2) };
+                })
+                .filter(
+                  (
+                    item,
+                  ): item is {
+                    edge: (typeof pageEdges)[number];
+                    d: string;
+                    labelX: number;
+                    labelY: number;
+                  } => Boolean(item),
                 );
-              })}
-            </svg>
-          )}
+              if (computedEdges.length === 0) return null;
+              return (
+                <>
+                  <svg
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-0 left-0 overflow-visible"
+                    width={1}
+                    height={1}
+                  >
+                    <defs>
+                      <marker
+                        id="murasaki-arrow"
+                        viewBox="0 0 10 10"
+                        refX="8"
+                        refY="5"
+                        markerWidth="7"
+                        markerHeight="7"
+                        orient="auto-start-reverse"
+                      >
+                        <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="currentColor" />
+                      </marker>
+                    </defs>
+                    {computedEdges.map(({ edge, d }) => (
+                      <path
+                        key={edge.id}
+                        d={d}
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth={2}
+                        strokeDasharray="6 4"
+                        markerEnd="url(#murasaki-arrow)"
+                        className="text-muted-foreground/70"
+                      />
+                    ))}
+                  </svg>
+                  {computedEdges.map(({ edge, labelX, labelY }) =>
+                    edge.label ? (
+                      <div
+                        key={`edge-label-${edge.id}`}
+                        title={edge.label}
+                        className="pointer-events-none absolute max-w-[220px] truncate rounded-md border border-border bg-card/95 px-2.5 py-0.5 text-[12px] leading-snug text-foreground shadow-2xs"
+                        style={{
+                          left: labelX,
+                          top: labelY,
+                          transform: "translate(-50%, -50%)",
+                        }}
+                      >
+                        {edge.label}
+                      </div>
+                    ) : null,
+                  )}
+                </>
+              );
+            })()}
 
           {/* Live Preview Frames (Unified SandboxRenderer: UI = f(props), isolated per frame) */}
           {pageFrames.map(([frameId, frame]) => {
             const rect = effectiveFrameRect(frameId, frame);
             const visible = isFrameVisible(rect);
+            if (visible) {
+              mountedFrameIdsRef.current.add(frameId);
+            }
+            const shouldMountFrame = mountedFrameIdsRef.current.has(frameId);
             const dsLangFrame = dsLanguageFrameById.get(frameId);
             const builtinBoardSrc =
               dsLangFrame && activeServer
@@ -2330,14 +2204,10 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
 
                   <div
                     className="pointer-events-auto flex shrink-0 items-center gap-1"
-                    style={
-                      view.k < 0.75
-                        ? {
-                            transform: `scale(${Math.min(2.2, 1 / Math.max(view.k, 0.35))})`,
-                            transformOrigin: "right center",
-                          }
-                        : undefined
-                    }
+                    style={{
+                      transform: "scale(var(--canvas-ctrl-scale, 1))",
+                      transformOrigin: "right center",
+                    }}
                     onPointerDown={(e) => e.stopPropagation()}
                   >
                     {activeServer && (
@@ -2371,8 +2241,11 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                             : "ring-1 ring-border",
                   )}
                 >
-                  {activeServer && visible ? (
-                    <>
+                  {activeServer && shouldMountFrame ? (
+                    <div
+                      className="relative h-full w-full"
+                      style={visible ? undefined : { display: "none" }}
+                    >
                       {(() => {
                         const sandboxNode = (
                           <SandboxRenderer
@@ -2476,7 +2349,7 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                         />
                       )}
                       <ColdStartCover previewDataUrl={workspacePreviewDataUrl} ready={frameReady} />
-                    </>
+                    </div>
                   ) : (
                     <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-card p-8 text-center">
                       <span className="font-mono text-xs text-muted-foreground">
@@ -2490,7 +2363,6 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
                     </div>
                   )}
                 </div>
-
                 {/* Active (non-closed) Canvas Comment Pins & Region Boxes (outside overflow-hidden so right-edge docked pins & inline cards never clip — D18) */}
                 {activeServer && visible && (
                   <div className="pointer-events-none absolute inset-0 z-25 overflow-visible">
@@ -2769,8 +2641,185 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
             );
           })}
         </div>
+      </div>
 
-        {/* Unified Screen-Projected Inline Comment Popover (always above frames, clamped inside viewport) */}
+      {/* HUD / Chrome Overlay Layer (strictly sibling to viewportRef — immune to world transforms or focus scrolling) */}
+      {/* Top-Left Floating Studio Chrome Pill (hidden when the workspace canvas is empty) */}
+      {!isEmptyCanvas && (
+        <div
+          data-canvas-chrome
+          onPointerDown={(e) => e.stopPropagation()}
+          className="studio-pill absolute top-3 left-3 z-20 flex h-10 items-center gap-1 rounded-xl px-2"
+        >
+          <CanvasPageTreeMenu
+            pages={treePages}
+            apps={workspaceApps}
+            currentPageId={currentPageId}
+            onSelectPage={setActiveCanvasPageId}
+            onMenuOpenChange={(open) => {
+              if (!open) menuClosedAtRef.current = Date.now();
+            }}
+            fallbackLabel={t("canvas.overviewFallback")}
+          />
+
+          <span className="mx-0.5 h-4 w-px bg-border" />
+
+          {(
+            [
+              { id: "interact", icon: MousePointer2Icon, label: "交互 (V)" },
+              { id: "hand", icon: HandIcon, label: t("canvas.toolHand") },
+              { id: "inspect", icon: CrosshairIcon, label: t("canvas.toolInspect") },
+              { id: "comment", icon: MessageCirclePlusIcon, label: t("canvas.toolComment") },
+            ] as Array<{ id: CanvasTool; icon: typeof HandIcon; label: string }>
+          ).map((tool) => {
+            const Icon = tool.icon;
+            const active =
+              (tool.id === "hand" && isHandActive) ||
+              (tool.id !== "hand" && !isHandActive && canvasTool === tool.id);
+            return (
+              <button
+                key={tool.id}
+                type="button"
+                data-canvas-tool={tool.id}
+                title={tool.label}
+                aria-label={tool.label}
+                aria-pressed={active}
+                onClick={() => setCanvasTool(tool.id)}
+                className={cn(
+                  "flex size-7 items-center justify-center rounded-lg transition-colors",
+                  active
+                    ? "bg-accent text-foreground"
+                    : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+                )}
+              >
+                <Icon className="size-3.5" />
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {isEmptyCanvas && (
+        <div
+          data-canvas-empty-state
+          className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-8"
+        >
+          <div className="flex max-w-sm flex-col items-center gap-2.5 text-center">
+            <span className="flex size-11 items-center justify-center rounded-2xl border bg-card/85 text-muted-foreground shadow-2xs">
+              <FrameIcon className="size-5" />
+            </span>
+            <div className="text-sm font-medium text-foreground">{t("canvas.emptyTitle")}</div>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              {t("canvas.emptyDesc")}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Top-Right Floating Zoom, Inspect, Comments & Present Pill */}
+      {!isEmptyCanvas && (
+        <div
+          data-canvas-chrome
+          onPointerDown={(e) => e.stopPropagation()}
+          className="studio-pill absolute top-3 right-3 z-20 flex h-10 items-center gap-1 rounded-xl px-1.5"
+        >
+          {/* Zoom Dropdown */}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                className="flex h-7 items-center gap-1 rounded-lg px-2 text-xs text-foreground transition-colors hover:bg-accent"
+                title={t("canvas.zoomTooltip")}
+              >
+                <CanvasZoomPercent subscribe={subscribeView} getView={getView} />
+                <ChevronDownIcon className="size-3 text-muted-foreground" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="end"
+              className="w-44"
+              onCloseAutoFocus={(e) => e.preventDefault()}
+            >
+              <DropdownMenuItem onClick={() => zoomBy(1.2)} className="justify-between">
+                {t("canvas.zoomIn")} <Kbd>⌘ +</Kbd>
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => zoomBy(1 / 1.2)} className="justify-between">
+                {t("canvas.zoomOut")} <Kbd>⌘ −</Kbd>
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => fitBounds(pageBounds)} className="justify-between">
+                {t("canvas.fitAll")} <Kbd>⇧ 1</Kbd>
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => zoomTo(1)} className="justify-between">
+                {t("canvas.actualSize")} <Kbd>⇧ 0</Kbd>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <span className="h-4 w-px bg-border" />
+
+          {/* Collapsible Right Inspector Sidebar Toggle (D11/D12) */}
+          <button
+            type="button"
+            data-inspect-drawer-toggle
+            onClick={() => setRightDrawer(rightDrawer === "inspect" ? null : "inspect")}
+            title="元素检视与 AI 上下文"
+            aria-pressed={rightDrawer === "inspect"}
+            className={cn(
+              "relative flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs transition-colors",
+              rightDrawer === "inspect"
+                ? "bg-accent font-medium text-foreground"
+                : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+            )}
+          >
+            <CrosshairIcon className="size-3.5" />
+            <span>检视</span>
+            {selectedElements.length > 0 && (
+              <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-[#0D99FF] px-1 text-[10px] font-semibold tabular-nums text-white">
+                {selectedElements.length}
+              </span>
+            )}
+          </button>
+
+          {/* Focused Comments Drawer Toggle with Active Count Badge */}
+          <button
+            type="button"
+            data-comments-drawer-toggle
+            onClick={() => setRightDrawer(rightDrawer === "comments" ? null : "comments")}
+            title={t("canvas.toggleInspector")}
+            aria-pressed={rightDrawer === "comments"}
+            className={cn(
+              "relative flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs transition-colors",
+              rightDrawer === "comments"
+                ? "bg-accent font-medium text-foreground"
+                : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+            )}
+          >
+            <MessageSquareIcon className="size-3.5" />
+            <span>{t("canvas.commentsPill")}</span>
+            {activeComments.length > 0 && (
+              <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold tabular-nums text-primary-foreground">
+                {activeComments.length}
+              </span>
+            )}
+          </button>
+
+          <span className="h-4 w-px bg-border" />
+
+          {/* Figma-style Dedicated Present Button (Interactive Prototype Mode) */}
+          <Button
+            size="xs"
+            disabled={!activeServer}
+            onClick={() => openPresentMode()}
+            title={t("canvas.presentTooltip")}
+            className="h-7 gap-1 rounded-lg px-2.5"
+          >
+            <PlayIcon className="size-3 fill-current" />
+            {t("canvas.present")}
+          </Button>
+        </div>
+      )}
+
+      {/* Unified Screen-Projected Inline Comment Popover (always above frames, clamped inside viewport) */}
         {!isPresentOpen &&
           inlineDraft &&
           inlineDraft.worldX !== undefined &&
@@ -3568,7 +3617,6 @@ export const CanvasPreviewView = memo(function CanvasPreviewView() {
             </div>
           </section>
         )}
-      </div>
 
       {rightDrawerNode}
     </div>

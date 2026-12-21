@@ -332,23 +332,37 @@ describe("store atomic clear on send & dispatchAgentAction (TC-23)", () => {
       expect(sentContext).not.toHaveProperty(retiredKey);
     }
 
-    // Atomic clear happens synchronously BEFORE the IPC prompt resolves.
-    expect(stateWhileSending.checkedCommentIds).toEqual([]);
-    expect(stateWhileSending.selectedElement).toBeNull();
-    expect(stateWhileSending.selectedElements).toEqual([]);
-    expect(stateWhileSending.pendingAttachmentsByWorkspace["ws-test"]).toEqual([]);
-    // Other workspace drafts stay untouched.
+    // Structured kernel actions preserve untouched composer drafts (selected elements, attachments, unrelated comments).
+    if (expected.intentType) {
+      expect(stateWhileSending.selectedElement).not.toBeNull();
+      expect(stateWhileSending.selectedElements).toHaveLength(2);
+      expect(stateWhileSending.pendingAttachmentsByWorkspace["ws-test"]).toHaveLength(2);
+      if (expected.intentType === "review-comments") {
+        expect(stateWhileSending.checkedCommentIds).toEqual([]);
+      } else {
+        expect(stateWhileSending.checkedCommentIds).toEqual(["c1", "c2"]);
+      }
+    } else {
+      // Composer / choice submissions clear composer draft synchronously BEFORE the IPC prompt resolves.
+      expect(stateWhileSending.checkedCommentIds).toEqual([]);
+      expect(stateWhileSending.selectedElement).toBeNull();
+      expect(stateWhileSending.selectedElements).toEqual([]);
+      expect(stateWhileSending.pendingAttachmentsByWorkspace["ws-test"]).toEqual([]);
+    }
+    // Other workspace drafts always stay untouched.
     expect(stateWhileSending.pendingAttachmentsByWorkspace["ws-other"]).toHaveLength(1);
 
     resolveSend?.({ queued: false });
     await pending;
     const after = store.getState();
-    expect(after.checkedCommentIds).toEqual([]);
-    expect(after.selectedElements).toEqual([]);
-    expect(after.pendingAttachmentsByWorkspace["ws-test"]).toEqual([]);
+    if (!expected.intentType) {
+      expect(after.checkedCommentIds).toEqual([]);
+      expect(after.selectedElements).toEqual([]);
+      expect(after.pendingAttachmentsByWorkspace["ws-test"]).toEqual([]);
+    }
   }
 
-  it("clears all pending selections/comments/attachments for fix-issue", async () => {
+  it("preserves composer drafts while dispatching fix-issue", async () => {
     await assertDispatchClears(
       { type: "fix-issue", frameId: "f1", errorSummary: "render failed" },
       { textIncludes: "render failed", intentType: "fix-issue" },
@@ -365,7 +379,7 @@ describe("store atomic clear on send & dispatchAgentAction (TC-23)", () => {
     );
   });
 
-  it("clears all pending selections/comments for review-comments", async () => {
+  it("consumes only targeted comments for review-comments while preserving composer elements/attachments", async () => {
     await assertDispatchClears(
       { type: "review-comments", commentIds: ["c1", "c2"] },
       { textIncludes: "2 条画布评论", intentType: "review-comments" },
@@ -374,14 +388,14 @@ describe("store atomic clear on send & dispatchAgentAction (TC-23)", () => {
     expect(context.comments?.map((comment) => comment.id)).toEqual(["c1", "c2"]);
   });
 
-  it("clears all pending selections for commit-milestone", async () => {
+  it("preserves composer drafts while dispatching commit-milestone", async () => {
     await assertDispatchClears(
       { type: "commit-milestone", suggestedTitle: "首页定稿" },
       { textIncludes: "murasaki_commit", intentType: "commit-milestone" },
     );
   });
 
-  it("clears all pending selections for publish-ds", async () => {
+  it("preserves composer drafts while dispatching publish-ds", async () => {
     await assertDispatchClears(
       { type: "publish-ds", dsId: "ink-ui", bump: "patch" },
       { textIncludes: "ink-ui", intentType: "publish-ds" },

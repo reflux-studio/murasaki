@@ -252,7 +252,7 @@ function parseCanvasChoiceCard(text: string): ParsedCanvasChoiceCard | null {
   return null;
 }
 
-function getIntentCardMeta(intent: AcpChatMessage["intent"]): {
+export function getIntentCardMeta(intent: AcpChatMessage["intent"]): {
   label: string;
   icon: ReactNode;
 } | null {
@@ -261,26 +261,87 @@ function getIntentCardMeta(intent: AcpChatMessage["intent"]): {
     case "review-comments":
       return {
         label: `处理 ${intent.commentIds.length} 条评论`,
-        icon: <MessageSquareIcon className="size-3.5" />,
+        icon: <MessageSquareIcon className="size-3" />,
       };
     case "commit-milestone":
       return {
         label: "发起定稿",
-        icon: <CheckCircle2Icon className="size-3.5" />,
+        icon: <CheckCircle2Icon className="size-3" />,
       };
     case "publish-ds":
       return {
         label: "发布设计体系",
-        icon: <UploadCloudIcon className="size-3.5" />,
+        icon: <UploadCloudIcon className="size-3" />,
       };
     case "fix-issue":
       return {
         label: "体检修复",
-        icon: <WrenchIcon className="size-3.5" />,
+        icon: <WrenchIcon className="size-3" />,
       };
     default:
       return null;
   }
+}
+
+function parseFixIssueText(text: string): { fileBadge?: string; detail: string } {
+  const stripped = text.replace(/^请修复问题[：:]\s*/u, "").trim();
+  const dashMatch = /^([^\s]+\.[a-zA-Z0-9]+)\s+-\s+([\s\S]+)$/.exec(stripped);
+  if (dashMatch?.[1] && dashMatch[2]) {
+    return {
+      fileBadge: basenameOf(dashMatch[1]),
+      detail: dashMatch[2].trim(),
+    };
+  }
+  return { detail: stripped || text };
+}
+
+function IntentActionBody({
+  intent,
+  text,
+}: {
+  intent: AcpChatMessage["intent"];
+  text: string;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const isFix = intent?.type === "fix-issue";
+  const parsed = isFix ? parseFixIssueText(text) : { detail: text };
+  const isLong = parsed.detail.length > 140 || parsed.detail.split("\n").length > 3;
+
+  return (
+    <div className="mt-1.5 min-w-0">
+      {parsed.fileBadge && (
+        <div className="mb-1.5 flex items-center">
+          <span
+            title={text}
+            className="inline-flex max-w-full items-center truncate rounded-md border border-border/70 bg-background/80 px-1.5 py-0.5 font-mono text-[10.5px] text-foreground/80"
+          >
+            {parsed.fileBadge}
+          </span>
+        </div>
+      )}
+      <p
+        data-selectable="true"
+        className={cn(
+          "min-w-0 leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] select-text",
+          isFix
+            ? "rounded-md border border-border/60 bg-background/75 px-2 py-1.5 font-mono text-[11px] text-muted-foreground"
+            : "text-[12.5px] text-foreground/85",
+          !expanded && isLong && "line-clamp-3",
+        )}
+      >
+        {parsed.detail}
+      </p>
+      {isLong && (
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="mt-1 text-[10.5px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+        >
+          {expanded ? "收起详情" : "展开全部"}
+        </button>
+      )}
+    </div>
+  );
 }
 
 function resolveOrderedParts(msg: AcpChatMessage): AcpMessagePart[] {
@@ -686,23 +747,18 @@ export function ChatTimeline({
           if (intentCard) {
             return (
               <MessageScrollerItem key={msg.id} scrollAnchor={isLastMessage}>
-                <div className="group/message rounded-xl border bg-card p-3 shadow-2xs">
-                  <div className="flex items-start gap-2.5">
-                    <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg border bg-muted/50 text-muted-foreground">
-                      {intentCard.icon}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="inline-flex items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[10.5px] font-medium text-primary">
-                          <span>{intentCard.label}</span>
+                <Message align="end">
+                  <MessageContent className="gap-1">
+                    <div className="group/message ml-auto w-full max-w-[92%] min-w-0 overflow-hidden rounded-xl border border-border/80 bg-muted/45 px-3 py-2.5">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-md border border-border/70 bg-background text-foreground/80">
+                          {intentCard.icon}
+                        </span>
+                        <span className="truncate text-[11.5px] font-medium text-foreground">
+                          {intentCard.label}
                         </span>
                       </div>
-                      <p
-                        data-selectable="true"
-                        className="mt-1.5 text-[12.5px] leading-relaxed whitespace-pre-wrap text-muted-foreground select-text"
-                      >
-                        {msg.text}
-                      </p>
+                      <IntentActionBody intent={msg.intent} text={msg.text} />
                       {echoedElements.length > 0 && (
                         <div className="mt-2 flex flex-wrap gap-1">
                           {echoedElements.map((el) => {
@@ -736,30 +792,30 @@ export function ChatTimeline({
                         />
                       )}
                     </div>
-                  </div>
-                  {!isTurnBusy && (
-                    <div className="mt-2 flex items-center gap-1 opacity-0 transition-opacity group-hover/message:opacity-100 focus-within:opacity-100">
-                      <button
-                        type="button"
-                        onClick={() => void onRollback(msg.id)}
-                        title={t("acp.rollbackTooltip")}
-                        className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[10.5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                      >
-                        <RotateCcwIcon className="size-2.5" />
-                        {t("acp.rollbackBtn")}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void onRetry(msg.id)}
-                        title={t("acp.retryTooltip")}
-                        className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[10.5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                      >
-                        <RefreshCwIcon className="size-2.5" />
-                        {t("acp.retryBtn")}
-                      </button>
-                    </div>
-                  )}
-                </div>
+                    {!isTurnBusy && (
+                      <MessageFooter className="gap-1 px-0 opacity-0 transition-opacity group-hover/message:opacity-100 focus-within:opacity-100">
+                        <button
+                          type="button"
+                          onClick={() => void onRollback(msg.id)}
+                          title={t("acp.rollbackTooltip")}
+                          className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[10.5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                        >
+                          <RotateCcwIcon className="size-2.5" />
+                          {t("acp.rollbackBtn")}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void onRetry(msg.id)}
+                          title={t("acp.retryTooltip")}
+                          className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[10.5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                        >
+                          <RefreshCwIcon className="size-2.5" />
+                          {t("acp.retryBtn")}
+                        </button>
+                      </MessageFooter>
+                    )}
+                  </MessageContent>
+                </Message>
               </MessageScrollerItem>
             );
           }
@@ -803,7 +859,7 @@ export function ChatTimeline({
                   <Bubble variant="muted" align="end">
                     <BubbleContent
                       data-selectable="true"
-                      className="text-[13px] whitespace-pre-wrap text-foreground select-text"
+                      className="text-[13px] whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-foreground select-text"
                     >
                       {msg.text}
                     </BubbleContent>
@@ -930,7 +986,7 @@ export function ChatTimeline({
                       <Bubble key={seg.id} variant="destructive" className="max-w-full">
                         <BubbleContent
                           data-selectable="true"
-                          className="text-xs whitespace-pre-wrap select-text"
+                          className="text-xs whitespace-pre-wrap break-words [overflow-wrap:anywhere] select-text"
                         >
                           {seg.text}
                         </BubbleContent>

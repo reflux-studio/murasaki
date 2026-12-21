@@ -640,6 +640,7 @@ export class AcpSessionManager {
       queuedPrompts: state.queue.map((q) => ({
         id: q.id,
         text: q.userText,
+        ...(q.context.intent ? { intent: q.context.intent } : {}),
         createdAt: q.createdAt,
       })),
       activeModel: state.activeModel,
@@ -1408,6 +1409,18 @@ export class AcpSessionManager {
           cwd: state.cwd,
         });
       }
+    }
+
+    if (state?.isRunning) {
+      const queueId = `q-${randomUUID().slice(0, 8)}`;
+      state.queue.push({
+        id: queueId,
+        userText,
+        context: { ...context },
+        createdAt: new Date().toISOString(),
+      });
+      this.emitState(state);
+      return { queued: true, queueId };
     }
 
     if (!state?.driver.isAlive() || (desiredAdapterId && state.adapterId !== desiredAdapterId)) {

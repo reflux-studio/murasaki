@@ -547,22 +547,33 @@ export function createAcpSlice(
         selectedFrameId,
       } = state;
       const targetWorkspaceId = workspaceId;
+      const isStructuredAction = Boolean(options?.intent && options.intent.type !== "chat");
 
+      // Only composer submissions harvest and clear composer drafts (attachments, selected elements, checked comments).
+      // External kernel actions carry only their own scoped payload so they never clobber the user's in-progress draft.
       const requestedCommentIds =
-        options?.intent?.type === "review-comments" && options.intent.commentIds.length > 0
-          ? options.intent.commentIds
-          : checkedCommentIds;
+        options?.intent?.type === "review-comments"
+          ? options.intent.commentIds.length > 0
+            ? options.intent.commentIds
+            : checkedCommentIds
+          : isStructuredAction
+            ? []
+            : checkedCommentIds;
       const checkedComments = comments.filter(
         (c) => requestedCommentIds.includes(c.id) && c.status !== "closed",
       );
       const allSkillIds = skills.map((s) => s.id);
-      const pendingAttachments = state.pendingAttachmentsByWorkspace[targetWorkspaceId] ?? [];
+      const pendingAttachments = isStructuredAction
+        ? []
+        : (state.pendingAttachmentsByWorkspace[targetWorkspaceId] ?? []);
+      const scopedSelectedElement = isStructuredAction ? null : selectedElement;
+      const scopedSelectedElements = isStructuredAction ? [] : selectedElements;
       const referenceDirs = state.referenceDirsByWorkspace[targetWorkspaceId] ?? [];
       const resolvedText =
         userText.trim() ||
         (checkedComments.length > 0
           ? `请处理已勾选的 ${checkedComments.length} 条画布评论。`
-          : selectedElements.length > 0
+          : scopedSelectedElements.length > 0
             ? "请根据已选中的画布元素进行优化调整。"
             : pendingAttachments.length > 0
               ? "请参考附带的图片/文件进行设计调整。"
@@ -604,8 +615,8 @@ export function createAcpSlice(
         effort: selectedEffortByAdapter[selectedAdapterId],
         skillIds: allSkillIds,
         route: activeRoute,
-        selectedElement,
-        selectedElements: selectedElements.length > 0 ? selectedElements : undefined,
+        selectedElement: scopedSelectedElement,
+        selectedElements: scopedSelectedElements.length > 0 ? scopedSelectedElements : undefined,
         elementContextOptions,
         ...(options?.intent ? { intent: options.intent } : {}),
         comments: checkedComments,
@@ -624,16 +635,26 @@ export function createAcpSlice(
         Boolean(existingSnap?.connected) && existingSnap?.adapterId === selectedAdapterId;
       const isAlreadyRunning = Boolean(existingSnap?.isRunning);
 
-      // Atomic clear of attachments, checked comments, and selected elements on send (D8)
+      // Clear composer draft only for composer submissions (or only consumed commentIds for review-comments).
       set((prev) => ({
         acpError: null,
-        checkedCommentIds: [],
-        selectedElement: null,
-        selectedElements: [],
-        pendingAttachmentsByWorkspace: {
-          ...prev.pendingAttachmentsByWorkspace,
-          [targetWorkspaceId]: [],
-        },
+        ...(!isStructuredAction
+          ? {
+              checkedCommentIds: [],
+              selectedElement: null,
+              selectedElements: [],
+              pendingAttachmentsByWorkspace: {
+                ...prev.pendingAttachmentsByWorkspace,
+                [targetWorkspaceId]: [],
+              },
+            }
+          : options?.intent?.type === "review-comments"
+            ? {
+                checkedCommentIds: prev.checkedCommentIds.filter(
+                  (id) => !requestedCommentIds.includes(id),
+                ),
+              }
+            : {}),
         ...(!hasLiveMatchingSession && !isAlreadyRunning
           ? { acpConnecting: true, connectingAdapterId: selectedAdapterId }
           : {}),

@@ -178,6 +178,7 @@ export interface AcpChatMessage {
 export interface AcpQueuedPromptView {
   id: string;
   text: string;
+  intent?: UserTurnIntent;
   createdAt: string;
 }
 

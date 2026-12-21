@@ -76,6 +76,12 @@ export {
   type SkillMaterializeItem,
 } from "./acp/skill-injector.js";
 export {
+  auditCanvasDocumentLayout,
+  auditWorkspaceCanvasLayout,
+  type CanvasLayoutWarning,
+  type CanvasLayoutWarningKind,
+} from "./audit/canvas-layout-audit.js";
+export {
   type BrokenImageFinding,
   type CheckPageInput,
   type HorizontalOverflowFinding,
