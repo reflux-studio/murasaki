@@ -22,8 +22,24 @@ describe("auditCanvasDocumentLayout", () => {
         g2: { page: "main", title: "Canvas", kind: "flow", frames: ["f2"] },
       },
       frames: {
-        f1: { page: "main", title: "Home", file: "apps/main/src/pages/Home.tsx", x: 0, y: 0, w: 1440, h: 900 },
-        f2: { page: "main", title: "Canvas", file: "apps/main/src/pages/Canvas.tsx", x: 0, y: 1000, w: 1440, h: 900 },
+        f1: {
+          page: "main",
+          title: "Home",
+          file: "apps/main/src/pages/Home.tsx",
+          x: 0,
+          y: 0,
+          w: 1440,
+          h: 900,
+        },
+        f2: {
+          page: "main",
+          title: "Canvas",
+          file: "apps/main/src/pages/Canvas.tsx",
+          x: 0,
+          y: 1000,
+          w: 1440,
+          h: 900,
+        },
       },
     });
     const warnings = auditCanvasDocumentLayout(doc);
@@ -39,7 +55,15 @@ describe("auditCanvasDocumentLayout", () => {
       frames: {
         f1: { page: "main", title: "Step 1", file: "a.tsx", x: 0, y: 0, w: 800, h: 600 },
         f2: { page: "main", title: "Step 2", file: "b.tsx", x: 960, y: 200, w: 800, h: 600 },
-        f3: { page: "main", title: "Step 3 (Right-to-Left)", file: "c.tsx", x: 0, y: 920, w: 800, h: 600 },
+        f3: {
+          page: "main",
+          title: "Step 3 (Right-to-Left)",
+          file: "c.tsx",
+          x: 0,
+          y: 920,
+          w: 800,
+          h: 600,
+        },
         f4: { page: "main", title: "Settings", file: "d.tsx", x: 0, y: 1800, w: 800, h: 600 },
       },
     });

@@ -84,7 +84,8 @@ export function computeSmartEdgePath(r1: EdgeRect, r2: EdgeRect): ComputedEdgePa
     r2.y >= r1.y + r1.h ? r2.y - (r1.y + r1.h) : r1.y >= r2.y + r2.h ? r1.y - (r2.y + r2.h) : -1;
 
   const useVertical =
-    vertGap >= 0 && (horizGap < 0 || Math.abs(dy) / Math.max(1, r1.h) > Math.abs(dx) / Math.max(1, r1.w));
+    vertGap >= 0 &&
+    (horizGap < 0 || Math.abs(dy) / Math.max(1, r1.h) > Math.abs(dx) / Math.max(1, r1.w));
 
   let x1: number;
   let y1: number;

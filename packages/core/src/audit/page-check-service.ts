@@ -15,10 +15,7 @@ import {
   type DesignSystemSnapshot,
 } from "../schemas/design-system.js";
 import { WorkspaceService } from "../workspace/service.js";
-import {
-  auditWorkspaceCanvasLayout,
-  type CanvasLayoutWarning,
-} from "./canvas-layout-audit.js";
+import { auditWorkspaceCanvasLayout, type CanvasLayoutWarning } from "./canvas-layout-audit.js";
 import {
   analyzeCssSource,
   analyzeTsxSource,

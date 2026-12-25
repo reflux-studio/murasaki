@@ -295,13 +295,7 @@ function parseFixIssueText(text: string): { fileBadge?: string; detail: string }
   return { detail: stripped || text };
 }
 
-function IntentActionBody({
-  intent,
-  text,
-}: {
-  intent: AcpChatMessage["intent"];
-  text: string;
-}) {
+function IntentActionBody({ intent, text }: { intent: AcpChatMessage["intent"]; text: string }) {
   const [expanded, setExpanded] = useState(false);
   const isFix = intent?.type === "fix-issue";
   const parsed = isFix ? parseFixIssueText(text) : { detail: text };
