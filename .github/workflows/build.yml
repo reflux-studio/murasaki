@@ -117,7 +117,8 @@ jobs:
             if [ "$SIGN_IDENTITY" = "-" ]; then
               pnpm exec electron-builder --publish never -c.extraMetadata.version=$VERSION -c.mac.identity="-"
             else
-              pnpm exec electron-builder --publish never -c.extraMetadata.version=$VERSION -c.mac.identity="$SIGN_IDENTITY" -c.mac.forceCodeSigning=true
+              EB_IDENTITY="${SIGN_IDENTITY#Developer ID Application: }"
+              pnpm exec electron-builder --publish never -c.extraMetadata.version=$VERSION -c.mac.identity="$EB_IDENTITY" -c.mac.forceCodeSigning=true
             fi
           else
             pnpm exec electron-builder --publish never -c.extraMetadata.version=$VERSION
